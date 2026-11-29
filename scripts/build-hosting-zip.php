@@ -358,7 +358,7 @@ try {
         "*\n!.gitignore\n",
     );
 
-    foreach (['.env.example', 'CHANGELOG.md', 'artisan', 'composer.json', 'composer.lock'] as $file) {
+    foreach (['.env.example', 'README-INSTALL.txt', 'CHANGELOG.md', 'artisan', 'composer.json', 'composer.lock'] as $file) {
         if (! is_file($repo . '/' . $file) || ! copy($repo . '/' . $file, $stage . '/' . $file)) {
             throw new RuntimeException("Нет входного файла: {$file}");
         }

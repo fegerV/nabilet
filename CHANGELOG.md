@@ -42,6 +42,8 @@
 - Живой хендшейк MCP через `@modelcontextprotocol/sdk` 1.30.1 на чистой
   установке: `connect → tools/list → tools/call`, `/mcp` отдаёт инструменты
   страницами по 15 (`nextCursor`).
+- `README-INSTALL.txt` в корне архива: распаковка в каталог сайта (НЕ в
+  `public_html`), диагноз и лечение удвоенного `public_html/public_html`.
 
 ### Tests
 
