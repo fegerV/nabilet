@@ -34,21 +34,22 @@
 `.env` отсутствует. Manifest содержит версию, `commit_sha`, дату, SHA-256.
 
 Итоговый артефакт 1.16.3 собран и подписан **только после** полного зелёного
-прогона workflow на финальной ревизии `389b9622aa87a61feab8193230b811d1c7239d64`:
+прогона workflow на финальной ревизии `7728c11ac7b0b1d2196303e12cdb3704a60c827c`:
 
 ```
-releases/nabilet-hosting-v1.16.3-20261129-141005.zip
-SHA-256: 7ac8d3ec1d80bea1b0c87f8189f579ab70d75be9209e9626f71d63bd43065bf6
-CI:      https://github.com/fegerV/nabilet/actions/runs/46270909310 (success, все job'ы)
+releases/nabilet-hosting-v1.16.3-20261129-160535.zip
+SHA-256: 67d36fcac62c85d58f16b4bdc67f9d3a13065a73b713318c3e9482ca78998705
+CI:      https://github.com/fegerV/nabilet/actions/runs/46281632502 (success, все job'ы)
 ```
 
 Хэш сверен с `.sha256` и `manifest.json`, подпись проверена
 `tools/verify-release-artifact.php --check-signature`, распакованный архив прошёл
 smoke 52/52 и браузерный E2E в CI. Ранее подписанные архивы 1.16.2 (`...-20261128-142812.zip`) и ранние сборки
 1.16.3 (`...-20261128-164832.zip`, `...-20261129-135511.zip`) удалены из
-`releases/`: они не содержат `README-INSTALL.txt` и легко приводят к
-удвоенному `public_html/public_html`. Рекомендуемая сборка — только та, что
-содержит README в корне.
+`releases/`: в них нет поля ключа на шаге БД и/или `README-INSTALL.txt`, что
+приводило к удвоенному `public_html/public_html` и «молчащей» проверке БД.
+Рекомендуемая сборка — только та, что содержит README в корне и дубль поля
+ключа на шаге 2.
 Приватный ключ находится только в
 секрете GitHub `NABILET_UPDATE_PRIVATE_KEY_PEM`; для автоматических обновлений
 владелец задаёт `NABILET_UPDATE_PUBLIC_KEY` на сайте (мастер 1.16.3 умеет
