@@ -274,6 +274,7 @@
                             <p class="mt-1 text-xs text-amber-700 dark:text-amber-300">{{ $installKey['hint'] }}</p>
                             <input id="install-key" autocomplete="off" spellcheck="false"
                                    placeholder="Содержимое {{ $installKey['file'] }}"
+                                   oninput="syncInstallKey(this.value)"
                                    class="field mt-3 font-mono text-xs">
                             <p id="install-key-error" class="mt-2 hidden text-xs text-rose-600"></p>
                             @if (!empty($partialInstall))
@@ -472,6 +473,14 @@
                                 </div>
                             </details>
 
+                            <div class="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-500/30 dark:bg-amber-500/10">
+                                <label for="install-key-step2" class="text-sm font-semibold text-amber-800 dark:text-amber-200">Ключ установки (обязательно)</label>
+                                <p class="mt-1 text-xs text-amber-700 dark:text-amber-300">{{ $installKey['hint'] }}</p>
+                                <input id="install-key-step2" autocomplete="off" spellcheck="false"
+                                       oninput="syncInstallKey(this.value)"
+                                       placeholder="Содержимое {{ $installKey['file'] }}"
+                                       class="field mt-3 font-mono text-xs">
+                            </div>
                             <div id="db-error" class="hidden rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"></div>
                             <div id="db-warning" role="status" class="hidden rounded-xl border border-sun-400/40 bg-sun-400/10 p-3 text-sm text-sun-800 dark:text-sun-300"></div>
                         </form>
@@ -613,24 +622,56 @@
 
         const state = { step: 1, passed: false, dbTested: false };
 
+        // Ключ дублируется на шаге 1 и шаге 2: на втором шаге панель с полем
+        // шага 1 уже скрыта, и без дубля ошибка «введите ключ» была невидима —
+        // кнопка проверки БД просто ничего не делала.
+        function syncInstallKey(value) {
+            const a = $('#install-key');
+            const b = $('#install-key-step2');
+            if (a && a.value !== value) a.value = value;
+            if (b && b.value !== value) b.value = value;
+            if (value.trim()) {
+                $('#install-key-error')?.classList.add('hidden');
+                $('#db-error')?.classList.add('hidden');
+            }
+        }
+
+        function installKeyValue() {
+            return ((($('#install-key-step2')?.value || '').trim())
+                || (($('#install-key')?.value || '').trim()));
+        }
+
         function apiHeaders(extra) {
             return Object.assign({
                 'Accept': 'application/json',
                 'X-Requested-With': 'XMLHttpRequest',
                 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
-                'X-Install-Key': ($('#install-key')?.value || '').trim()
+                'X-Install-Key': installKeyValue()
             }, extra || {});
         }
 
         function requireInstallKey() {
-            const key = ($('#install-key')?.value || '').trim();
+            const key = installKeyValue();
             const box = $('#install-key-error');
             if (!key) {
-                box.textContent = 'Введите ключ из storage/install.key.';
-                box.classList.remove('hidden');
+                const msg = 'Введите ключ из storage/install.key — без него проверка БД и установка не работают.';
+                if (box) {
+                    box.textContent = msg;
+                    box.classList.remove('hidden');
+                }
+                $('#install-key')?.classList.add('is-invalid');
+                $('#install-key-step2')?.classList.add('is-invalid');
+                // На шаге 2 блок ошибки шага 1 скрыт — показываем здесь.
+                if (state.step !== 1) {
+                    const dbErr = $('#db-error');
+                    dbErr.textContent = msg;
+                    dbErr.classList.remove('hidden');
+                }
                 return false;
             }
-            box.classList.add('hidden');
+            box?.classList.add('hidden');
+            $('#install-key')?.classList.remove('is-invalid');
+            $('#install-key-step2')?.classList.remove('is-invalid');
             return true;
         }
 
@@ -660,6 +701,13 @@
 
         /* ---------- Навигация по шагам ---------- */
         function goToStep(step) {
+            // Не пускаем дальше без ключа: иначе на шаге 2 проверка БД молча
+            // ничего не делает, а поле с ключом уже скрыто.
+            if (step > 1 && !installKeyValue()) {
+                requireInstallKey();
+                if (step === 2) $('#install-key')?.focus();
+                return;
+            }
             if (step > 2 && !validateDb()) return;
 
             state.step = step;
@@ -789,7 +837,7 @@
                     method: 'POST',
                     headers: apiHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({
-                        install_key: ($('#install-key')?.value || '').trim(),
+                        install_key: installKeyValue(),
                         db_host: f.elements['db_host'].value,
                         db_port: parseInt(f.elements['db_port'].value, 10),
                         db_database: f.elements['db_database'].value,
@@ -879,7 +927,7 @@
             const db = $('#db-form');
             const adm = $('#admin-form');
             const payload = {
-                install_key: ($('#install-key')?.value || '').trim(),
+                install_key: installKeyValue(),
                 app_name: db.elements['app_name'].value,
                 app_url: db.elements['app_url'].value,
                 timezone: db.elements['timezone'].value,

@@ -40,6 +40,18 @@ final class InstallerKeySecurityTest extends TestCase
         $this->assertStringNotContainsString($key, (string) $response->getContent());
     }
 
+    public function test_install_key_field_is_visible_on_the_database_step(): void
+    {
+        // Регрессия: ключ был только на шаге 1; на шаге 2 панель скрыта, и
+        // «Проверить подключение» молча ничего не делала без ключа.
+        $html = (string) $this->get('/install')->getContent();
+
+        $this->assertStringContainsString('id="install-key"', $html);
+        $this->assertStringContainsString('id="install-key-step2"', $html);
+        $this->assertStringContainsString('function syncInstallKey', $html);
+        $this->assertStringContainsString('function installKeyValue', $html);
+    }
+
     public function test_install_rejects_missing_and_wrong_keys(): void
     {
         $payload = $this->payload();
