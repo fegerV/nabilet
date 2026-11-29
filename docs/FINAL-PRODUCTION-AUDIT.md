@@ -30,22 +30,25 @@
 | Clean install из ZIP (распакован, отдельная БД `install_smoke`) | **52/52**, health 1.16.3, `/install` → 404/405 |
 
 Сборка архива: `scripts/build-hosting-zip.php` (портативная, без robocopy),
-8690 записей, production `vendor` по `composer.lock`, пустое `storage/`,
+8691 запись, production `vendor` по `composer.lock`, пустое `storage/`,
 `.env` отсутствует. Manifest содержит версию, `commit_sha`, дату, SHA-256.
 
 Итоговый артефакт 1.16.3 собран и подписан **только после** полного зелёного
-прогона workflow на финальной ревизии `53617b90ec41aaba9e5f661e8f0f02945ea938e3`:
+прогона workflow на финальной ревизии `389b9622aa87a61feab8193230b811d1c7239d64`:
 
 ```
-releases/nabilet-hosting-v1.16.3-20261128-164832.zip
-SHA-256: e3cd3a69e86de492cb0ee4881dbfc5164435a45dcdac44ff07d9fbb16db5f335
-CI:      https://github.com/fegerV/nabilet/actions/runs/46166730927 (success, все job'ы)
+releases/nabilet-hosting-v1.16.3-20261129-141005.zip
+SHA-256: 7ac8d3ec1d80bea1b0c87f8189f579ab70d75be9209e9626f71d63bd43065bf6
+CI:      https://github.com/fegerV/nabilet/actions/runs/46270909310 (success, все job'ы)
 ```
 
 Хэш сверен с `.sha256` и `manifest.json`, подпись проверена
 `tools/verify-release-artifact.php --check-signature`, распакованный архив прошёл
-smoke 52/52 и браузерный E2E в CI. Ранее подписанный архив 1.16.2 (`...-20261128-142812.zip`) остаётся в
-`releases/` только как точка отката и больше не является рекомендуемым.
+smoke 52/52 и браузерный E2E в CI. Ранее подписанные архивы 1.16.2 (`...-20261128-142812.zip`) и ранние сборки
+1.16.3 (`...-20261128-164832.zip`, `...-20261129-135511.zip`) удалены из
+`releases/`: они не содержат `README-INSTALL.txt` и легко приводят к
+удвоенному `public_html/public_html`. Рекомендуемая сборка — только та, что
+содержит README в корне.
 Приватный ключ находится только в
 секрете GitHub `NABILET_UPDATE_PRIVATE_KEY_PEM`; для автоматических обновлений
 владелец задаёт `NABILET_UPDATE_PUBLIC_KEY` на сайте (мастер 1.16.3 умеет
