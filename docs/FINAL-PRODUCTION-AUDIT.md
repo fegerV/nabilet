@@ -30,21 +30,24 @@
 | Clean install из ZIP (распакован, отдельная БД `install_smoke`) | **52/52**, health 1.16.3, `/install` → 404/405 |
 
 Сборка архива: `scripts/build-hosting-zip.php` (портативная, без robocopy),
-8691 запись, production `vendor` по `composer.lock`, пустое `storage/`,
+8696 записей, production `vendor` по `composer.lock`, пустое `storage/`,
 `.env` отсутствует. Manifest содержит версию, `commit_sha`, дату, SHA-256.
 
-Итоговый артефакт 1.16.3 собран и подписан **только после** полного зелёного
-прогона workflow на финальной ревизии `7728c11ac7b0b1d2196303e12cdb3704a60c827c`:
+**Локальный релиз 1.16.3** собран на этой машине из ревизии
+`95f8f550caf2ccaa0a9450eba50619222ef8680e` (код исправления ключа —
+`7728c11ac7b0b1d2196303e12cdb3704a60c827c`; между ними только коммиты
+документации и публикации артефакта). Полный CI по коду был зелёным:
+https://github.com/fegerV/nabilet/actions/runs/46281632502
 
 ```
-releases/nabilet-hosting-v1.16.3-20261129-160535.zip
-SHA-256: 67d36fcac62c85d58f16b4bdc67f9d3a13065a73b713318c3e9482ca78998705
-CI:      https://github.com/fegerV/nabilet/actions/runs/46281632502 (success, все job'ы)
+releases/nabilet-hosting-v1.16.3-20261129-181750.zip
+SHA-256: ef3258530b6abdcb3d6abdcc3928684cc763d21dc4d4eb333aab648f26e37c08
 ```
 
-Хэш сверен с `.sha256` и `manifest.json`, подпись проверена
-`tools/verify-release-artifact.php --check-signature`, распакованный архив прошёл
-smoke 52/52 и браузерный E2E в CI. Ранее подписанные архивы 1.16.2 (`...-20261128-142812.zip`) и ранние сборки
+Локальный архив подписан тем же ключом, что и CI. Хэш сверен с `.sha256` и
+`manifest.json`, подпись проверена `tools/verify-release-artifact.php
+--check-signature`, распакованный архив прошёл smoke 52/52. Браузерный E2E
+выполнялся в CI на том же коде. Ранее подписанные архивы 1.16.2 (`...-20261128-142812.zip`) и ранние сборки
 1.16.3 (`...-20261128-164832.zip`, `...-20261129-135511.zip`) удалены из
 `releases/`: в них нет поля ключа на шаге БД и/или `README-INSTALL.txt`, что
 приводило к удвоенному `public_html/public_html` и «молчащей» проверке БД.
