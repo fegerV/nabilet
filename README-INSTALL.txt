@@ -17,7 +17,7 @@ NABILET 1.16.3 — установка на TimeWeb (shared hosting)
 Распаковка:
 
   cd /home/c/ce99429/DarAgent
-  unzip -q ~/nabilet-hosting-v1.16.3-20261128-164832.zip
+  unzip -q ~/nabilet-hosting-v1.16.3-*.zip
   rm -f public_html/index.html
   chmod -R ug+w storage bootstrap/cache
 
@@ -69,7 +69,11 @@ JSON с "version":"1.16.3".
 Подробная документация: https://github.com/fegerV/nabilet/tree/main/docs
 (в архив каталог docs/ не входит намеренно).
 
-Артефакт подписан. Проверка (нужен публичный ключ update-public.pem):
+Проверка целостности (файл .sha256 лежит рядом с ZIP):
+
+  sha256sum -c nabilet-hosting-v1.16.3-*.zip.sha256
+
+Манифест подписан в CI (`signed=true`). Проверка подписи доступна в репозитории:
 
   php tools/verify-release-artifact.php \
     --manifest=manifest.json --expected-version=1.16.3 \
