@@ -230,7 +230,9 @@ zip (мастер не запускается), та же зачистка вы�
   `installer-tailwind.js`, `images/`, `assets/`); приложение (`app/`, `config/`,
   `vendor/`, `storage/`, `dist/`, …) лежит на уровень выше — вне DocumentRoot.
   Хранилище новой установки пустое (только `.gitignore`), рабочих файлов и
-  резервных копий в архиве нет. Пример для `/home/c/ce99429/vertex-art.ru/`:
+  резервных копий в архиве нет. В корне лежит `README-INSTALL.txt` — краткая
+  инструкция распаковки и лечения удвоенного `public_html`. Пример для
+  `/home/c/ce99429/vertex-art.ru/`:
 
   ```bash
   cd /home/c/ce99429/vertex-art.ru                 # НЕ public_html!
