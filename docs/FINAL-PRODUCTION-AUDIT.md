@@ -34,16 +34,16 @@ production `vendor` по `composer.lock`, пустое `storage/`,
 `.env` отсутствует. Manifest содержит версию, `commit_sha`, дату, SHA-256.
 
 **Артефакт 1.17.0** собран и подписан полным зелёным CI на финальной ревизии
-`dcd7315927f8aeeb6b7d6cd911e1265757addf0c`:
+`bfb8bc72eb74353cb37f3bd089fa994fe0b2f22e`:
 
 ```
-releases/nabilet-hosting-v1.17.0-20261130-113658.zip
-SHA-256: 45d8343624601b09cf63c0341f8f2bcb872aaf27bafb094b077710fbc91fd175
-CI:      https://github.com/fegerV/nabilet/actions/runs/46410254956 (success, все job'ы)
+releases/nabilet-hosting-v1.17.0-20261130-124939.zip
+SHA-256: ae7312cb45cba11a22673df48b7333f6494404e7860a5c792a4c22f9097ca352
+CI:      https://github.com/fegerV/nabilet/actions/runs/46421733353 (success, все job'ы)
 ```
 
 Хэш сверен с `.sha256` и `manifest.json`, подпись проверена
-`tools/verify-release-artifact.php --check-signature`. Распакованный ZIP прошёл
+`tools/verify-release-artifact.php --check-signature`. В архиве исправлен `.htaccess` (разрешён `/.well-known/*`), распакованный ZIP прошёл
 smoke 52/52, в нём зарегистрированы все OAuth-маршруты (`route:list`).
 Архив 1.16.3 снят с публикации.
 
