@@ -39,6 +39,12 @@ Route::middleware(['web'])->group(function () {
         ->middleware('throttle:5,1')
         ->name('installer.install');
 
+    // Ранняя проверка одноразового ключа: вызывается на первом шаге мастера,
+    // чтобы не заставлять пользователя заполнять БД и админа перед отказом.
+    Route::post('/install/verify-key', [InstallerController::class, 'verifyKey'])
+        ->middleware('throttle:20,1')
+        ->name('installer.verify-key');
+
     Route::post('/install/test-database', [InstallerController::class, 'testDatabase'])
         ->middleware('throttle:20,1')
         ->name('installer.test-database');

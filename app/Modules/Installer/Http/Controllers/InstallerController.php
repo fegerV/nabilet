@@ -206,6 +206,28 @@ ENV;
         return $result;
     }
 
+    /**
+     * Ранняя проверка ключа прямо на первом шаге мастера.
+     *
+     * Раньше неверный ключ обнаруживался только при POST /install или
+     * /install/test-database — то есть после заполнения всех полей БД и админа.
+     */
+    public function verifyKey(Request $request): JsonResponse
+    {
+        if ($this->isInstalled()) {
+            return response()->json(['error' => [
+                'code' => 'ALREADY_INSTALLED',
+                'message' => 'Система уже установлена',
+                'details' => [],
+            ]], 403);
+        }
+        if ($denied = $this->guardInstallKey($request)) {
+            return $denied;
+        }
+
+        return response()->json(['success' => true, 'message' => 'Ключ принят']);
+    }
+
     /** @return JsonResponse|null Ответ-отказ или null, если ключ корректен. */
     private function guardInstallKey(Request $request): ?JsonResponse
     {

@@ -52,6 +52,21 @@ final class InstallerKeySecurityTest extends TestCase
         $this->assertStringContainsString('function installKeyValue', $html);
     }
 
+    public function test_key_is_verified_on_the_first_step_before_database_form(): void
+    {
+        $key = InstallKey::ensure();
+
+        $this->postJson('/install/verify-key', ['install_key' => $key])
+            ->assertOk()->assertJsonPath('success', true);
+
+        $this->postJson('/install/verify-key', ['install_key' => str_repeat('0', 64)])
+            ->assertStatus(403)
+            ->assertJsonPath('error.code', 'INSTALL_KEY_INVALID');
+        $this->postJson('/install/verify-key', [])
+            ->assertStatus(403)
+            ->assertJsonPath('error.code', 'INSTALL_KEY_INVALID');
+    }
+
     public function test_install_rejects_missing_and_wrong_keys(): void
     {
         $payload = $this->payload();

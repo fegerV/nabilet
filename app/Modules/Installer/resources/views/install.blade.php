@@ -275,6 +275,7 @@
                             <input id="install-key" autocomplete="off" spellcheck="false"
                                    placeholder="Содержимое {{ $installKey['file'] }}"
                                    oninput="syncInstallKey(this.value)"
+                                   onblur="if (this.value.trim()) checkInstallKey()"
                                    class="field mt-3 font-mono text-xs">
                             <p id="install-key-error" class="mt-2 hidden text-xs text-rose-600"></p>
                             @if (!empty($partialInstall))
@@ -478,6 +479,7 @@
                                 <p class="mt-1 text-xs text-amber-700 dark:text-amber-300">{{ $installKey['hint'] }}</p>
                                 <input id="install-key-step2" autocomplete="off" spellcheck="false"
                                        oninput="syncInstallKey(this.value)"
+                                       onblur="if (this.value.trim()) checkInstallKey()"
                                        placeholder="Содержимое {{ $installKey['file'] }}"
                                        class="field mt-3 font-mono text-xs">
                             </div>
@@ -650,29 +652,61 @@
             }, extra || {});
         }
 
-        function requireInstallKey() {
-            const key = installKeyValue();
+        function showInstallKeyError(msg) {
             const box = $('#install-key-error');
-            if (!key) {
-                const msg = 'Введите ключ из storage/install.key — без него проверка БД и установка не работают.';
-                if (box) {
-                    box.textContent = msg;
-                    box.classList.remove('hidden');
-                }
-                $('#install-key')?.classList.add('is-invalid');
-                $('#install-key-step2')?.classList.add('is-invalid');
-                // На шаге 2 блок ошибки шага 1 скрыт — показываем здесь.
-                if (state.step !== 1) {
-                    const dbErr = $('#db-error');
-                    dbErr.textContent = msg;
-                    dbErr.classList.remove('hidden');
-                }
+            if (box) {
+                box.textContent = msg;
+                box.classList.remove('hidden');
+            }
+            $('#install-key')?.classList.add('is-invalid');
+            $('#install-key-step2')?.classList.add('is-invalid');
+            // На шаге 2 блок ошибки шага 1 скрыт — показываем здесь.
+            if (state.step !== 1) {
+                const dbErr = $('#db-error');
+                dbErr.textContent = msg;
+                dbErr.classList.remove('hidden');
+            }
+        }
+
+        function requireInstallKey() {
+            if (!installKeyValue()) {
+                showInstallKeyError('Введите ключ из storage/install.key — без него проверка БД и установка не работают.');
                 return false;
             }
-            box?.classList.add('hidden');
+            $('#install-key-error')?.classList.add('hidden');
             $('#install-key')?.classList.remove('is-invalid');
             $('#install-key-step2')?.classList.remove('is-invalid');
             return true;
+        }
+
+        // Ключ проверяем СРАЗУ на первом шаге, а не после заполнения
+        // всех полей БД и администратора, как было раньше.
+        async function checkInstallKey() {
+            const key = installKeyValue();
+            if (!key) {
+                requireInstallKey();
+                return false;
+            }
+            try {
+                const res = await fetch('/install/verify-key', {
+                    method: 'POST',
+                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ install_key: key })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
+                    $('#install-key-error')?.classList.add('hidden');
+                    $('#db-error')?.classList.add('hidden');
+                    $('#install-key')?.classList.remove('is-invalid');
+                    $('#install-key-step2')?.classList.remove('is-invalid');
+                    return true;
+                }
+                showInstallKeyError(data.error?.message || 'Неверный ключ установки. Проверьте содержимое storage/install.key.');
+                return false;
+            } catch (e) {
+                showInstallKeyError('Не удалось проверить ключ. Обновите страницу и попробуйте снова.');
+                return false;
+            }
         }
 
         /* ---------- Тема ---------- */
@@ -700,11 +734,10 @@
         }
 
         /* ---------- Навигация по шагам ---------- */
-        function goToStep(step) {
-            // Не пускаем дальше без ключа: иначе на шаге 2 проверка БД молча
-            // ничего не делает, а поле с ключом уже скрыто.
-            if (step > 1 && !installKeyValue()) {
-                requireInstallKey();
+        async function goToStep(step) {
+            // Проверяем ключ на первом шаге — ошибка показывается сразу,
+            // пользователь не заполняет БД и админа впустую.
+            if (step > 1 && !await checkInstallKey()) {
                 if (step === 2) $('#install-key')?.focus();
                 return;
             }
