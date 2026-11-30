@@ -25,6 +25,9 @@ final class ReleaseExtractor
     /** Корневые файлы релиза. */
     private const ROOT_FILES = [
         'artisan', 'composer.json', 'composer.lock', '.env.example', 'CHANGELOG.md',
+        // cron.php — обёртка schedule:run для форм Timeweb без аргументов;
+        // README-INSTALL.txt — инструкция распаковки в корне архива (1.17.0).
+        'cron.php', 'README-INSTALL.txt',
     ];
 
     /** В docroot обновляем только код входа и собранные ассеты. */

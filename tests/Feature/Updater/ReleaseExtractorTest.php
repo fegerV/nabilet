@@ -54,6 +54,8 @@ final class ReleaseExtractorTest extends TestCase
             'public_html/index.php' => '<?php // docroot entry',
             'vendor/autoload.php' => '<?php // autoload',
             'artisan' => '<?php // console entry',
+            'cron.php' => '<?php // scheduler wrapper',
+            'README-INSTALL.txt' => 'install instructions',
             'app/Modules/Demo/NewController.php' => '<?php // application code',
             'config/new.php' => '<?php // new config',
             'public_html/assets/app.js' => 'console.log("new");',
@@ -64,9 +66,9 @@ final class ReleaseExtractorTest extends TestCase
 
         $result = app(ReleaseExtractor::class)->extract($zip, self::UPDATE_ID);
 
-        // Одиннадцать записей в архиве, но распаковано десять: кэш пропущен
+        // Тринадцать записей в архиве, но распаковано двенадцать: кэш пропущен
         // намеренно.
-        $this->assertSame(10, $result['entries'], 'В staging должны попасть только разрешённые файлы');
+        $this->assertSame(12, $result['entries'], 'В staging должны попасть только разрешённые файлы');
         $this->assertGreaterThan(0, $result['bytes'], 'Распакованные байты должны учитываться');
 
         $staging = app(UpdateStorage::class)->staging(self::UPDATE_ID);
@@ -77,6 +79,8 @@ final class ReleaseExtractorTest extends TestCase
             'public_html/index.php',
             'vendor/autoload.php',
             'artisan',
+            'cron.php',
+            'README-INSTALL.txt',
             'app/Modules/Demo/NewController.php',
             'config/new.php',
             'public_html/assets/app.js',
