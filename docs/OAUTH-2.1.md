@@ -166,6 +166,12 @@ IP и User-Agent. Открытые токены, коды, `state` и `client_se
   авторизацию с объединением прежних и новых scope.
 - `invalid_grant` на обмене — код/refresh уже использован или истёк.
 - `invalid_client` — `client_id` не найден и не является валидным CIMD URL.
+- `403 Forbidden` от Apache на `/.well-known/*` (а не JSON от Laravel) — в
+  `public_html/.htaccess` стоял blanket-запрет `<FilesMatch "^\.">`, который
+  ловил компонент `.well-known`. С 1.17.0 запрет сужен до конкретных
+  чувствительных файлов, а discovery явно проксируется на `index.php`. Если на
+  уже установленном сайте остался старый `.htaccess`, замените только этот
+  файл — миграции и код перезаливать не нужно.
 - Если ChatGPT не показывает окно привязки — проверьте, что в `tools/list`
   у инструментов есть `_meta.securitySchemes` и что discovery отдаёт JSON,
   а не SPA-оболочку.

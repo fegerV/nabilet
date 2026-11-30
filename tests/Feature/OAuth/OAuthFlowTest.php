@@ -52,6 +52,18 @@ final class OAuthFlowTest extends TestCase
         $this->assertSame(OAuthIssuer::tokenEndpoint(), $server['token_endpoint']);
     }
 
+    public function test_hosting_htaccess_permits_oauth_discovery_but_blocks_secrets(): void
+    {
+        $htaccess = (string) file_get_contents(dirname(__DIR__, 3) . '/public_html/.htaccess');
+
+        // Apache-level 403 на /.well-known/* ломает discovery раньше Laravel —
+        // именно это произошло на battle-хостинге после релиза 1.17.0.
+        $this->assertStringContainsString('\\.well-known/oauth-', $htaccess);
+        $this->assertStringNotContainsString('<FilesMatch "^\\.">', $htaccess);
+        $this->assertStringContainsString('\\.env', $htaccess);
+        $this->assertStringContainsString('Require all denied', $htaccess);
+    }
+
     public function test_unauthenticated_mcp_request_carries_resource_metadata_challenge(): void
     {
         $response = $this->postJson('/mcp', [

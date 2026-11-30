@@ -23,14 +23,20 @@
     RewriteCond %{REQUEST_URI} (.+)/$
     RewriteRule ^ %1 [L,R=301]
 
+    # OAuth 2.1 discovery MUST be reachable at /.well-known/* (RFC 8414/9728).
+    # Без явного правила blanket-запрет точечных файлов ниже совпадает с
+    # компонентом `.well-known` и Apache отдаёт 403 раньше, чем запустится Laravel.
+    RewriteRule ^\.well-known/oauth-(protected-resource|authorization-server)(/.*)?$ index.php [L]
+
     # Send all other requests to the front controller.
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteRule ^ index.php [L]
 </IfModule>
 
-# Block dotfiles (e.g. stray .env copies, .git, .user.ini itself) from being served.
+# Блокируем ЧУВСТВИТЕЛЬНЫЕ точечные ФАЙЛЫ, но не точечные ДИРЕКТОРИИ:
+# `.well-known` — публичный каталог OAuth discovery для MCP/ChatGPT/Codex.
 # Apache 2.4 syntax.
-<FilesMatch "^\.">
+<FilesMatch "^(\.env|\.env\..*|\.git|\.gitignore|\.gitattributes|\.htaccess|\.htpasswd|\.user\.ini|\.DS_Store)$">
     Require all denied
 </FilesMatch>
