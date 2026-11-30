@@ -236,7 +236,7 @@ zip (мастер не запускается), та же зачистка вы�
 
   ```bash
   cd /home/c/ce99429/vertex-art.ru                 # НЕ public_html!
-  unzip -q ~/nabilet-hosting-v1.17.2-20261130-165943.zip  # создаст/перезапишет public_html/ и соседние каталоги
+  unzip -q ~/nabilet-hosting-v1.17.2-20261130-213016.zip  # создаст/перезапишет public_html/ и соседние каталоги
   rm -f public_html/index.html                     # заглушка хостинга, если есть
   # проверка: ./app/, ./vendor/, ./storage/ лежат ЗДЕСЬ; ./public_html/index.php — внутри docroot; .env нет
   chmod -R ug+w storage bootstrap/cache
