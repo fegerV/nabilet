@@ -191,6 +191,8 @@ interface ApiOptions {
    * см. `logoutCustomer()`.
    */
   as?: TokenAudience
+  /** Таймаут для медленных операций (загрузка/запуск обновления). */
+  timeoutMs?: number
   /** Дополнительные заголовки: embed-режим кладёт сюда Idempotency-Key. */
   headers?: Record<string, string>
   /** Дополнительные query-параметры: embed_token на каждом embed-запросе. */
@@ -272,9 +274,9 @@ function extractErrorMeta(payload: unknown, status: number): { message: string; 
 const REQUEST_TIMEOUT_MS = 20_000
 
 /** fetch с AbortController: сетевой отказ и таймаут — одно и то же сообщение. */
-async function fetchJson(url: string, init: RequestInit): Promise<Response> {
+async function fetchJson(url: string, init: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     return await fetch(url, { ...init, signal: controller.signal })
   } catch (e) {
@@ -332,7 +334,7 @@ export async function request<T = unknown>(path: string, options: ApiOptions = {
     method: options.method ?? 'GET',
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  })
+  }, options.timeoutMs)
 
   // Сервер мог выдать новый токен (первый запрос без валидного) — сохраняем.
   const echoed = res.headers.get('X-Cart-Token')
@@ -367,8 +369,8 @@ export async function get<D, M extends PageMeta = PageMeta>(path: string, silent
 }
 
 /** POST/PUT/PATCH/DELETE → { data } */
-export async function send<D>(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', body?: unknown): Promise<{ data: D }> {
-  return request<{ data: D }>(path, { method, body })
+export async function send<D>(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', body?: unknown, timeoutMs?: number): Promise<{ data: D }> {
+  return request<{ data: D }>(path, { method, body, timeoutMs })
 }
 
 /**
@@ -382,7 +384,9 @@ export async function upload<D>(path: string, formData: FormData, method: 'POST'
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (token) headers.Authorization = `Bearer ${token}`
 
-  const res = await fetchJson(`${BASE_URL}${path}`, { method, headers, body: formData })
+  // ZIP обновления ~15 МБ: на шаред-хостинге загрузка легко занимает больше
+  // 20 с, и общий таймаут превращал успешную загрузку в «Сервер не ответил».
+  const res = await fetchJson(`${BASE_URL}${path}`, { method, headers, body: formData }, 180_000)
 
   let payload: unknown = null
   try {

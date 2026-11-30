@@ -323,7 +323,8 @@ async function confirmUpdate(): Promise<void> {
 
   starting.value = true
   try {
-    const res = await send<Wrapped<StartResponse>>('/admin/system/update/start', 'POST', body)
+    // Preflight проверяет файл БД и бэкап — на шаред-хостинге это дольше 20 с.
+    const res = await send<Wrapped<StartResponse>>('/admin/system/update/start', 'POST', body, 180_000)
     const started = unwrap(res.data)
     status.value = {
       update_id: started.update_id,
