@@ -34,12 +34,12 @@ production `vendor` по `composer.lock`, пустое `storage/`,
 `.env` отсутствует. Manifest содержит версию, `commit_sha`, дату, SHA-256.
 
 **Артефакт 1.17.1** собран и подписан полным зелёным CI на финальной ревизии
-`acca9fa19e5f4eed023ca664ca2fb1574b86eae5`:
+`cd0e748fd2321be44af7b35e4096ecae97b44303`:
 
 ```
-releases/nabilet-hosting-v1.17.1-20261130-150859.zip
-SHA-256: fca821fbf73ec8864a131ca481632d211dd3ffa75c3bc790613374d295964945
-CI:      https://github.com/fegerV/nabilet/actions/runs/46446182569 (success, все job'ы)
+releases/nabilet-hosting-v1.17.1-20261130-165943.zip
+SHA-256: 223f598d766b13e26cc23a8179b5d659caa59ff1d63833787f05604195d8653c
+CI:      https://github.com/fegerV/nabilet/actions/runs/46467499708 (success, все job'ы)
 ```
 
 Хэш сверен с `.sha256` и `manifest.json`, подпись проверена
