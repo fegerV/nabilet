@@ -1,4 +1,4 @@
-# OAuth 2.1 для MCP-сервера NABILET (1.17.3)
+# OAuth 2.1 для MCP-сервера NABILET (1.17.4)
 
 Сервер MCP может подключаться к ChatGPT и Codex через OAuth 2.1 без ручного
 Bearer-токена. Старый способ (`Authorization: Bearer <PAT>` с `agent:read`)
@@ -135,7 +135,7 @@ IP и User-Agent. Открытые токены, коды, `state` и `client_se
 
 ## Обновление существующей установки
 
-1. Обновите код до 1.17.3.
+1. Обновите код до 1.17.4.
 2. Выполните миграции: `php artisan migrate --force`. Создадутся пять таблиц
    `oauth_*`; существующие данные и билетная система не затрагиваются.
 3. `php artisan config:clear` — чтобы подхватить новый `config/oauth.php`.
@@ -178,7 +178,7 @@ IP и User-Agent. Открытые токены, коды, `state` и `client_se
 - `invalid_client` — `client_id` не найден и не является валидным CIMD URL.
 - `403 Forbidden` от Apache на `/.well-known/*` (а не JSON от Laravel) — в
   `public_html/.htaccess` стоял blanket-запрет `<FilesMatch "^\.">`, который
-  ловил компонент `.well-known`. С 1.17.3 запрет сужен до конкретных
+  ловил компонент `.well-known`. С 1.17.4 запрет сужен до конкретных
   чувствительных файлов, а discovery явно проксируется на `index.php`. Если на
   уже установленном сайте остался старый `.htaccess`, замените только этот
   файл — миграции и код перезаливать не нужно.

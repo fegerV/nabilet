@@ -42,6 +42,8 @@ final class OAuthClientResolver
         }
 
         if (! self::isCimdUrl($clientId)) {
+            self::audit($clientId, 'client.unknown', 'not_registered_and_not_cimd_url');
+
             return null;
         }
         if (! OAuthSettings::enabled(OAuthSettings::CIMD)) {
@@ -117,8 +119,20 @@ final class OAuthClientResolver
     public static function isCimdUrl(string $clientId): bool
     {
         $parts = parse_url($clientId);
-        if (! is_array($parts) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
-            || empty($parts['host']) || empty($parts['path']) || $parts['path'] === '/') {
+        if (! self::urlIsSafe($clientId) || empty($parts['path']) || $parts['path'] === '/') {
+            return false;
+        }
+
+        return true;
+    }
+
+    /** HTTPS, без фрагмента и с публичным хостом — используется и для редиректов. */
+    private static function urlIsSafe(string $url): bool
+    {
+        $parts = parse_url($url);
+        if (! is_array($parts)
+            || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
+            || empty($parts['host']) || isset($parts['fragment'])) {
             return false;
         }
 
@@ -128,34 +142,52 @@ final class OAuthClientResolver
     /** @return array<string, mixed>|null */
     private static function fetchCimd(string $clientId): ?array
     {
-        try {
-            $response = Http::withHeaders([
-                'Accept' => 'application/json',
-                // Некоторые CDN отвечают 403 на безличный Guzzle-UA.
-                'User-Agent' => 'NABILET-OAuth-CIMD/1.0',
-            ])
-                ->timeout((int) config('oauth.cimd_timeout_seconds', 5))
-                ->get($clientId);
-        } catch (\Throwable $e) {
-            // В журнал не пишем текст исключения: он может содержать URL с
-            // токеном. Фиксируем только код ошибки.
-            self::audit($clientId, 'cimd.fetch_failed', 'network_error');
-            Log::warning('OAuth CIMD: документ недоступен', ['host' => parse_url($clientId, PHP_URL_HOST)]);
+        // Ручное следование редиректам: каждый адрес проверяется ДО запроса.
+        // Авто-redirect Guzzle пропустил бы приватный промежуточный хост.
+        $url = $clientId;
+        for ($hop = 0; $hop <= 3; $hop++) {
+            if (! self::urlIsSafe($url)) {
+                self::audit($clientId, 'cimd.unsafe_host', 'hop_' . $hop);
 
-            return null;
+                return null;
+            }
+            try {
+                $response = Http::withHeaders([
+                    'Accept' => 'application/json',
+                    'User-Agent' => 'NABILET-OAuth-CIMD/1.0',
+                ])
+                    ->withoutRedirecting()
+                    ->timeout((int) config('oauth.cimd_timeout_seconds', 5))
+                    ->get($url);
+            } catch (\Throwable $e) {
+                self::audit($clientId, 'cimd.fetch_failed', 'network_error_hop_' . $hop);
+                Log::warning('OAuth CIMD: документ недоступен', [
+                    'host' => (string) (parse_url($url, PHP_URL_HOST) ?? ''),
+                ]);
+
+                return null;
+            }
+
+            $status = $response->status();
+            if ($status >= 300 && $status < 400 && $response->hasHeader('Location')) {
+                $next = trim((string) $response->header('Location'));
+                if ($next === '') {
+                    self::audit($clientId, 'cimd.unsafe_host', 'empty_redirect');
+
+                    return null;
+                }
+                $resolved = \GuzzleHttp\Psr7\UriResolver::resolve(
+                    new \GuzzleHttp\Psr7\Uri($url),
+                    new \GuzzleHttp\Psr7\Uri($next),
+                );
+                $url = (string) $resolved;
+                continue;
+            }
+            break;
         }
 
         if (! $response->successful()) {
             self::audit($clientId, 'cimd.fetch_failed', 'http_' . $response->status());
-
-            return null;
-        }
-
-        // Редирект не должен уводить запрос на приватный адрес.
-        $effective = (string) $response->effectiveUri();
-        $effectiveHost = (string) (parse_url($effective, PHP_URL_HOST) ?? '');
-        if (! self::hostIsPublic($effectiveHost)) {
-            self::audit($clientId, 'cimd.unsafe_host', 'redirect_to_private_host');
 
             return null;
         }

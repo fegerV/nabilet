@@ -40,6 +40,13 @@ final class OAuthAdminController extends Controller
             ],
             'scopes' => OAuthScopeService::labels(OAuthScope::all()),
             'features' => OAuthSettings::all(),
+            // Только факты конфигурации сессий — без значения cookie и ключей.
+            'session' => [
+                'driver' => (string) config('session.driver'),
+                'domain' => (string) (config('session.domain') ?? ''),
+                'secure' => (bool) config('session.secure'),
+                'same_site' => (string) config('session.same_site'),
+            ],
             'checks' => [
                 'mcp' => Route::has('mcp.oauth.protected-resource.nested'),
                 'discovery' => Route::has('mcp.oauth.authorization-server'),

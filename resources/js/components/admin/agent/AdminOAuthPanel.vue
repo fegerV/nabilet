@@ -20,6 +20,7 @@ interface Settings {
   scopes: Record<string, string>
   checks: Record<string, boolean>
   features: Record<string, boolean>
+  session: { driver: string; domain: string; secure: boolean; same_site: string }
 }
 interface Client {
   id: number
@@ -258,6 +259,18 @@ onMounted(load)
             {{ name }}: {{ ok ? 'OK' : 'нет' }}
           </NBadge>
         </div>
+        <h4 class="mt-5 text-sm font-semibold text-content">Сессии consent</h4>
+        <p class="mt-1 text-xs text-subtle">
+          driver: <code>{{ settings.session.driver }}</code> ·
+          domain: <code>{{ settings.session.domain || '(текущий хост)' }}</code> ·
+          secure: <code>{{ settings.session.secure ? 'on' : 'off' }}</code> ·
+          SameSite: <code>{{ settings.session.same_site }}</code>
+        </p>
+        <p v-if="settings.session.driver === 'file'" class="mt-1 text-xs text-sun-300">
+          На шаред-хостинге надёжнее <code>database</code>: файловые сессии не работают
+          при нескольких PHP-воркерах.
+        </p>
+
         <h4 class="mt-5 text-sm font-semibold text-content">Механизмы регистрации клиентов</h4>
         <div class="mt-2 space-y-2 text-sm">
           <label class="flex items-center gap-3 rounded-lg bg-surface-2 p-3">

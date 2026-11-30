@@ -4,7 +4,7 @@
 
 - Endpoint: `POST https://ваш-домен/mcp` (Streamable HTTP, одного сервера —
   второго параллельного MCP нет).
-- Два способа аутентификации (с 1.17.3):
+- Два способа аутентификации (с 1.17.4):
   1. **OAuth 2.1** — рекомендуемый для ChatGPT/Codex. Authorization Code +
      PKCE S256, discovery и все endpoint'ы описаны в `docs/OAUTH-2.1.md`.
      Access token приходит в `Authorization: Bearer mcp_at_…`.

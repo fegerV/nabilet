@@ -114,6 +114,19 @@ final class OAuthAdminTest extends TestCase
         ])->assertOk();
     }
 
+    public function test_cimd_redirect_to_private_host_is_rejected_before_request(): void
+    {
+        $url = 'https://chatgpt.com/oauth/client.json';
+        \Illuminate\Support\Facades\Http::fakeSequence()
+            ->push('', 302, ['Location' => 'http://127.0.0.1/admin/secret.json'])
+            ->push('{"client_id":"https://chatgpt.com/oauth/client.json","redirect_uris":["https://chatgpt.com/cb"]}', 200);
+
+        $this->assertNull(OAuthClientResolver::resolve($url));
+        $this->assertDatabaseHas('oauth_audit', [
+            'event' => 'cimd.unsafe_host',
+        ]);
+    }
+
     public function test_cimd_document_with_mismatched_client_id_is_rejected(): void
     {
         $url = 'https://chatgpt.com/oauth/evil.json';

@@ -42,7 +42,9 @@ return [
 
     'http_only' => true,
 
-    'same_site' => 'lax',
+    // OAuth consent переживает cross-site redirect из ChatGPT: `lax` отправляет
+    // cookie на top-level GET, но не на встроенные запросы — это нужный баланс.
+    'same_site' => env('SESSION_SAME_SITE', 'lax'),
 
     'partitioned' => false,
 

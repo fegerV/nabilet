@@ -99,6 +99,54 @@ final class OAuthFlowTest extends TestCase
         $this->assertNotEmpty($tokens['access_token']);
     }
 
+    public function test_lost_pending_session_is_not_reported_as_unknown_client(): void
+    {
+        $response = $this->get('/oauth/authorize?nonce=' . str_repeat('a', 32));
+        $response->assertOk();
+        $this->assertStringContainsString('Сессия авторизации истекла', (string) $response->getContent());
+        $this->assertStringNotContainsString('Неизвестный OAuth-клиент', (string) $response->getContent());
+        $this->assertStringContainsString(OAuthIssuer::issuer(), (string) $response->getContent());
+        $this->assertDatabaseHas('oauth_audit', ['event' => 'authorize.session_lost']);
+    }
+
+    public function test_preregistered_public_client_completes_full_pkce_flow(): void
+    {
+        $clientId = 'nbc_preregistered_' . bin2hex(random_bytes(6));
+        $client = \Nabilet\Modules\OAuth\Models\OAuthClient::query()->create([
+            'public_id' => \Nabilet\Modules\Core\Support\PublicId::generate(),
+            'client_id' => $clientId,
+            'client_id_hash' => OAuthClientResolver::hash($clientId),
+            'name' => 'Pre-registered',
+            'type' => 'registered',
+            'redirect_uris' => [self::REDIRECT],
+            'grant_types' => ['authorization_code', 'refresh_token'],
+            'response_types' => ['code'],
+            'token_endpoint_auth_method' => 'none',
+        ]);
+
+        // Тот же хэш, что и у клиента из запроса, — проверка сохранения.
+        $this->assertSame(
+            $client->client_id_hash,
+            OAuthClientResolver::hash((string) $client->client_id),
+        );
+
+        $verifier = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        [$nonce, $params] = $this->startAuthorization(['client_id' => $clientId], Pkce::challenge($verifier), 'mcp:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+
+        $tokens = $this->exchange(['client_id' => $clientId], (string) $query['code'], $verifier, $params['resource'])
+            ->assertOk()->json();
+        $this->assertNotEmpty($tokens['access_token']);
+
+        // В журнале нет ни кода, ни токена, ни пароля.
+        $journal = json_encode(DB::table('oauth_audit')->get(['details'])->all());
+        $this->assertStringNotContainsString((string) $query['code'], (string) $journal);
+        $this->assertStringNotContainsString($tokens['access_token'], (string) $journal);
+        $this->assertStringNotContainsString(self::PASSWORD, (string) $journal);
+    }
+
     public function test_cimd_and_dcr_toggles_change_advertised_metadata(): void
     {
         OAuthSettings::set(OAuthSettings::CIMD, false);

@@ -40,8 +40,21 @@ final class OAuthAuthorizeController extends Controller
         }
 
         $nonce = trim((string) $request->query('nonce', ''));
-        $params = $nonce === '' ? null : $this->pending($nonce);
-        if ($params === null) {
+        if ($nonce !== '') {
+            $params = $this->pending($nonce);
+            if ($params === null) {
+                // nonce есть, а сохранённого запроса нет: это потерянная сессия,
+                // а НЕ «неизвестный клиент». Повторная валидация параметров
+                // после логина давала именно это неверное сообщение.
+                OAuthAuditService::record('authorize.session_lost', null, null, [
+                    'error' => 'pending_request_missing',
+                ], $request);
+
+                return $this->errorPage(
+                    'Сессия авторизации истекла или потеряна. Начните подключение заново из ChatGPT.',
+                );
+            }
+        } else {
             $params = $this->validateRequest($request);
             if ($params instanceof View) {
                 return $params;
@@ -150,8 +163,19 @@ final class OAuthAuthorizeController extends Controller
     private function validateRequest(Request $request): array|View
     {
         $clientId = trim((string) $request->query('client_id', ''));
+        if ($clientId === '') {
+            OAuthAuditService::record('authorize.client_failed', null, null, [
+                'error' => 'missing_client_id',
+            ], $request);
+
+            return $this->errorPage('Не указан client_id.');
+        }
         $client = OAuthClientResolver::resolve($clientId);
         if ($client === null) {
+            OAuthAuditService::record('authorize.client_failed', null, OAuthClientResolver::hash($clientId), [
+                'error' => 'unknown_client',
+            ], $request);
+
             return $this->errorPage('Неизвестный OAuth-клиент.');
         }
 
@@ -166,22 +190,38 @@ final class OAuthAuthorizeController extends Controller
         }
 
         if ((string) $request->query('response_type', '') !== 'code') {
+            OAuthAuditService::record('authorize.invalid_request', null, (string) $client->client_id_hash, [
+                'error' => 'unsupported_response_type',
+            ], $request);
+
             return $this->errorPage('Поддерживается только response_type=code.');
         }
 
         $challenge = trim((string) $request->query('code_challenge', ''));
         if ((string) $request->query('code_challenge_method', '') !== Pkce::METHOD
             || ! Pkce::challengeIsValid($challenge)) {
+            OAuthAuditService::record('authorize.invalid_request', null, (string) $client->client_id_hash, [
+                'error' => 'pkce_s256_required',
+            ], $request);
+
             return $this->errorPage('Требуется PKCE S256 с корректным code_challenge.');
         }
 
         $resource = trim((string) $request->query('resource', ''));
         if (! ResourceIdentifier::matches($resource, OAuthIssuer::resource())) {
+            OAuthAuditService::record('authorize.invalid_request', null, (string) $client->client_id_hash, [
+                'error' => 'invalid_resource',
+            ], $request);
+
             return $this->errorPage('Некорректный параметр resource.');
         }
 
         $scopes = OAuthScope::parse((string) $request->query('scope', OAuthScope::CHALLENGE));
         if ($scopes === []) {
+            OAuthAuditService::record('authorize.invalid_request', null, (string) $client->client_id_hash, [
+                'error' => 'invalid_scope',
+            ], $request);
+
             return $this->errorPage('Не запрошено ни одного известного scope.');
         }
 

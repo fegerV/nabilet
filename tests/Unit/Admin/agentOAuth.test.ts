@@ -17,6 +17,8 @@ const settings = {
   ttl: { access_token_seconds: 900, refresh_token_seconds: 1209600, authorization_code_seconds: 60 },
   scopes: { 'mcp:read': 'Чтение данных' },
   checks: { token: true, authorize: true },
+  features: { cimd_enabled: true, dcr_enabled: true },
+  session: { driver: 'database', domain: '', secure: true, same_site: 'lax' },
 }
 
 const instructions = {
