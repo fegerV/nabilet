@@ -312,13 +312,16 @@ async function confirmUpdate(): Promise<void> {
     return
   }
 
-  const body: { version: string; confirm_phrase: 'UPDATE'; source: 'feed' | 'upload'; file?: string } = {
+  const body: { version: string; confirm_phrase: 'UPDATE'; source: 'feed' | 'upload'; file?: string; checksum?: string } = {
     version,
     confirm_phrase: 'UPDATE',
     source: pendingSource.value,
   }
   if (pendingSource.value === 'upload' && uploaded.value) {
     body.file = uploaded.value.file
+    // Backend `start()` требует checksum и для source=upload — без него
+    // приходит 422 «The given data was invalid» после ввода UPDATE.
+    body.checksum = uploaded.value.checksum
   }
 
   starting.value = true

@@ -34,6 +34,9 @@ OAuth 2.1 для MCP-сервера: подключение ChatGPT и Codex б�
 
 ### Fixed
 
+- Ручное обновление из ZIP: форма админки теперь передаёт в `/update/start`
+  checksum загруженного архива. Без него сервер отклонял старт с 422
+  «The given data was invalid» после ввода фразы `UPDATE`.
 - `cron.php` в корне архива: запуск `schedule:run` через форму TimeWeb, где
   можно указать только путь до файла и интерпретатор PHP (без аргументов).
 - `public_html/.htaccess` больше не блокирует `/.well-known/*`: blanket-запрет
