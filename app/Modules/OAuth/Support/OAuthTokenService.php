@@ -118,7 +118,9 @@ final class OAuthTokenService
             }
 
             $scopes = $scopeOverride ?? (array) $old->scopes;
-            if ($old->refresh_expires_at !== null && $old->refresh_expires_at->gt(now()->addMinutes(5))) {
+            if ($old->refresh_expires_at !== null
+                && $old->refresh_expires_at->gt(now()->addMinutes(5))
+                && ! in_array('offline_access', $scopes, true)) {
                 $scopes[] = 'offline_access';
             }
 
