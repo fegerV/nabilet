@@ -49,12 +49,7 @@ class EnsureAgentAbility
         }
 
         if (! StaffRole::isStaff($user)) {
-            return response()->json([
-                'error' => [
-                    'code' => 'FORBIDDEN',
-                    'message' => 'Agent tokens may only be issued to staff members.',
-                ],
-            ], 403);
+            return $this->forbidden($request, 'Agent tokens may only be issued to staff members.');
         }
 
         // Разные группы инструментов требуют разных полномочий: бизнес-чтение,
@@ -65,14 +60,38 @@ class EnsureAgentAbility
             $user,
             \Nabilet\Modules\Agent\Support\AgentCapabilities::all(),
         )) {
-            return response()->json([
-                'error' => [
-                    'code' => 'FORBIDDEN',
-                    'message' => 'Токен не несёт ни одного agent-полномочия. Перевыпустите его в разделе «ИИ-агент».',
-                ],
-            ], 403);
+            return $this->forbidden(
+                $request,
+                'Токен не несёт ни одного agent-полномочия. Перевыпустите его в разделе «ИИ-агент».',
+            );
         }
 
         return $next($request);
+    }
+
+    /**
+     * Для OAuth-токена insufficient scope — это не «перевыпустите PAT», а
+     * сигнал клиенту запустить step-up авторизацию с нужными scope.
+     */
+    private function forbidden(Request $request, string $message): \Illuminate\Http\JsonResponse
+    {
+        $response = response()->json([
+            'error' => [
+                'code' => 'FORBIDDEN',
+                'message' => $message,
+            ],
+        ], 403);
+
+        if ($request->attributes->has('oauth_access_token')) {
+            $response->withHeaders([
+                'WWW-Authenticate' => sprintf(
+                    'Bearer error="insufficient_scope", scope="%s", resource_metadata="%s"',
+                    'mcp:read mcp:content:read',
+                    \Nabilet\Modules\OAuth\Support\OAuthIssuer::protectedResourceMetadata(),
+                ),
+            ]);
+        }
+
+        return $response;
     }
 }

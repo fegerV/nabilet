@@ -1,0 +1,320 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\OAuth;
+
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
+use Nabilet\Modules\Core\Users\Models\User;
+use Nabilet\Modules\OAuth\Domain\Pkce;
+use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
+use Nabilet\Modules\OAuth\Support\OAuthIssuer;
+use Nabilet\Modules\OAuth\Support\OAuthTokenService;
+use Tests\TestCase;
+
+/**
+ * OAuth 2.1 для MCP: discovery, DCR, PKCE, одноразовый код, ротация refresh,
+ * отзыв, audience и обратная совместимость с Sanctum-токенами.
+ */
+final class OAuthFlowTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const EMAIL = 'oauth-owner@example.test';
+    private const PASSWORD = 'long-enough-password';
+    private const REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config([
+            'nabilet.platform_admins' => [self::EMAIL],
+            'nabilet.single_tenant_admin' => false,
+        ]);
+        $this->staff();
+    }
+
+    public function test_discovery_documents_are_public_and_built_from_app_url(): void
+    {
+        $resource = $this->getJson('/.well-known/oauth-protected-resource')->assertOk()->json();
+        $this->assertSame(OAuthIssuer::resource(), $resource['resource']);
+        $this->assertSame([OAuthIssuer::issuer()], $resource['authorization_servers']);
+        $this->assertContains('mcp:read', $resource['scopes_supported']);
+
+        $server = $this->getJson('/.well-known/oauth-authorization-server')->assertOk()->json();
+        $this->assertSame(OAuthIssuer::issuer(), $server['issuer']);
+        $this->assertSame(['S256'], $server['code_challenge_methods_supported']);
+        $this->assertTrue($server['authorization_response_iss_parameter_supported']);
+        $this->assertTrue($server['client_id_metadata_document_supported']);
+        $this->assertSame(OAuthIssuer::tokenEndpoint(), $server['token_endpoint']);
+    }
+
+    public function test_unauthenticated_mcp_request_carries_resource_metadata_challenge(): void
+    {
+        $response = $this->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => new \stdClass(),
+        ], ['Accept' => 'application/json, text/event-stream']);
+
+        $response->assertStatus(401);
+        $this->assertStringContainsString(
+            OAuthIssuer::protectedResourceMetadata(),
+            (string) $response->headers->get('WWW-Authenticate'),
+        );
+    }
+
+    public function test_dynamic_client_registration_and_full_authorization_code_flow(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:read mcp:content:read offline_access');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $this->assertNotEmpty($query['code']);
+        $this->assertSame('xyz', $query['state']);
+        $this->assertSame(OAuthIssuer::issuer(), $query['iss']);
+
+        $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
+        $this->assertNotEmpty($tokens['access_token']);
+        $this->assertNotEmpty($tokens['refresh_token']);
+        $this->assertSame('Bearer', $tokens['token_type']);
+
+        // Инструменты видны вместе с объявленной схемой безопасности.
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $tools = $this->mcp($tokens['access_token'], 'tools/list', []);
+        $tools->assertOk();
+        $names = array_column((array) $tools->json('result.tools'), 'name');
+        $this->assertContains('sales_summary', $names);
+        $this->assertContains('search_pages', $names);
+        $this->assertNotContains('get_system_status', $names);
+        $first = $tools->json('result.tools.0');
+        $this->assertSame('oauth2', $first['_meta']['securitySchemes'][0]['type']);
+        $this->assertContains('mcp:read', $first['_meta']['securitySchemes'][0]['scopes']);
+
+        // Повтор кода не даёт второй токен.
+        $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])
+            ->assertStatus(400)
+            ->assertJsonPath('error', 'invalid_grant');
+    }
+
+    public function test_refresh_token_rotates_and_old_refresh_cannot_be_reused(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:read offline_access');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $first = $this->exchange($client, (string) $query['code'], $verifier, $params['resource']);
+
+        $second = $this->postJson('/oauth/token', [
+            'grant_type' => 'refresh_token',
+            'client_id' => $client['client_id'],
+            'refresh_token' => $first['refresh_token'],
+            'resource' => $params['resource'],
+        ])->assertOk()->json();
+        $this->assertNotEmpty($second['access_token']);
+
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'refresh_token',
+            'client_id' => $client['client_id'],
+            'refresh_token' => $first['refresh_token'],
+            'resource' => $params['resource'],
+        ])->assertStatus(400)->assertJsonPath('error', 'invalid_grant');
+
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $this->mcp($first['access_token'], 'tools/list', [])->assertStatus(401)
+            ->assertHeader('WWW-Authenticate');
+    }
+
+    public function test_revoked_access_token_is_no_longer_accepted(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
+
+        $this->postJson('/oauth/revoke', [
+            'token' => $tokens['access_token'],
+            'client_id' => $client['client_id'],
+        ])->assertOk();
+
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $this->mcp($tokens['access_token'], 'tools/list', [])->assertStatus(401);
+    }
+
+    public function test_wrong_audience_is_rejected(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
+
+        DB::table('oauth_access_tokens')
+            ->where('token_hash', OAuthTokenService::hash($tokens['access_token']))
+            ->update(['audience' => 'https://evil.example/mcp']);
+
+        // Токен выдан для другого ресурса — MCP обязан отвергнуть его.
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'resource' => $params['resource'],
+        ])->assertStatus(400);
+
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $this->mcp($tokens['access_token'], 'tools/list', [])->assertStatus(401);
+    }
+
+    public function test_ordinary_org_admin_cannot_get_system_scope(): void
+    {
+        config(['nabilet.platform_admins' => [], 'nabilet.single_tenant_admin' => false]);
+        [$client, $verifier, $challenge] = $this->newClient();
+
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:read mcp:system:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
+
+        $this->assertSame('mcp:read', $tokens['scope']);
+        $this->assertStringNotContainsString('mcp:system:read', $tokens['scope']);
+    }
+
+    public function test_token_without_any_capability_is_forbidden_with_challenge(): void
+    {
+        $client = $this->newClient()[0];
+        $clientHash = OAuthClientResolver::hash((string) $client['client_id']);
+        $plain = OAuthTokenService::issue($clientHash, (int) User::query()->where('email', self::EMAIL)->value('id'), [], OAuthIssuer::resource());
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+
+        $response = $this->mcp($plain['access_token'], 'tools/list', []);
+        $response->assertStatus(403);
+        $this->assertStringContainsString('insufficient_scope', (string) $response->headers->get('WWW-Authenticate'));
+    }
+
+    public function test_sanctum_bearer_tokens_still_work(): void
+    {
+        $user = User::query()->where('email', self::EMAIL)->firstOrFail();
+        $token = $user->createToken('legacy', ['agent:read'])->plainTextToken;
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+
+        $this->mcp($token, 'tools/list', [])->assertOk();
+    }
+
+    /** @return array{0: array<string, mixed>, 1: string, 2: string} */
+    private function newClient(): array
+    {
+        $response = $this->postJson('/oauth/register', [
+            'client_name' => 'Test MCP client',
+            'redirect_uris' => [self::REDIRECT],
+            'grant_types' => ['authorization_code', 'refresh_token'],
+            'token_endpoint_auth_method' => 'none',
+        ])->assertCreated()->json();
+
+        $verifier = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        $challenge = Pkce::challenge($verifier);
+
+        return [$response, $verifier, $challenge];
+    }
+
+    /** @return array{0: string, 1: array<string, string>} */
+    private function startAuthorization(array $client, string $challenge, string $scopes): array
+    {
+        $params = [
+            'client_id' => (string) $client['client_id'],
+            'redirect_uri' => self::REDIRECT,
+            'response_type' => 'code',
+            'code_challenge' => $challenge,
+            'code_challenge_method' => 'S256',
+            'resource' => OAuthIssuer::resource(),
+            'scope' => $scopes,
+            'state' => 'xyz',
+        ];
+        $response = $this->get('/oauth/authorize?' . http_build_query($params))->assertOk();
+        preg_match('/name="nonce" value="([a-f0-9]{32})"/', (string) $response->getContent(), $match);
+        $this->assertNotEmpty($match[1], 'nonce not rendered');
+
+        return [$match[1], $params];
+    }
+
+    private function login(string $nonce): void
+    {
+        $this->post('/oauth/authorize/login', [
+            'nonce' => $nonce,
+            'email' => self::EMAIL,
+            'password' => self::PASSWORD,
+        ])->assertRedirect();
+    }
+
+    /** @param array<string, string> $params */
+    private function approve(string $nonce, array $params): string
+    {
+        $response = $this->post('/oauth/authorize', [
+            'nonce' => $nonce,
+            'decision' => 'approve',
+        ]);
+        $response->assertRedirect();
+        $location = (string) $response->headers->get('Location');
+        $this->assertStringStartsWith(self::REDIRECT, $location);
+
+        return $location;
+    }
+
+    private function exchange(array $client, string $code, string $verifier, string $resource): \Illuminate\Testing\TestResponse
+    {
+        return $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+            'resource' => $resource,
+        ]);
+    }
+
+    private function mcp(string $token, string $method, array $params): \Illuminate\Testing\TestResponse
+    {
+        return $this->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => random_int(100, 999), 'method' => $method,
+            'params' => $params === [] ? new \stdClass() : $params,
+        ], [
+            'Authorization' => 'Bearer ' . $token,
+            'Accept' => 'application/json, text/event-stream',
+        ]);
+    }
+
+    private function staff(): User
+    {
+        $orgId = (int) DB::table('organizations')->insertGetId([
+            'public_id' => (string) Str::ulid()->toBase32(),
+            'name' => 'OAuth Org', 'slug' => 'oauth-org-' . Str::random(6),
+            'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $userId = (int) DB::table('users')->insertGetId([
+            'public_id' => (string) Str::ulid()->toBase32(),
+            'email' => self::EMAIL, 'password' => Hash::make(self::PASSWORD),
+            'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $roleId = (int) (DB::table('roles')->where('slug', 'admin')->value('id')
+            ?? DB::table('roles')->insertGetId(['name' => 'Администратор', 'slug' => 'admin']));
+        DB::table('user_roles')->insert([
+            'user_id' => $userId, 'organization_id' => $orgId, 'role_id' => $roleId, 'created_at' => now(),
+        ]);
+        DB::table('user_organization')->insert([
+            'user_id' => $userId, 'organization_id' => $orgId, 'role_id' => $roleId, 'created_at' => now(),
+        ]);
+
+        /** @var User $user */
+        $user = User::query()->findOrFail($userId);
+
+        return $user;
+    }
+}

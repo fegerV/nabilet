@@ -1,0 +1,41 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nabilet\Modules\OAuth\Support;
+
+use Illuminate\Http\Request;
+use Nabilet\Modules\OAuth\Models\OAuthAudit;
+
+/**
+ * Журнал OAuth-решений. В details попадают только whitelisted поля:
+ * клиент (по хэшу), scopes, код ошибки, тип grant и ресурс. Токены,
+ * authorization code, client_secret и state в журнал НЕ пишутся.
+ */
+final class OAuthAuditService
+{
+    private const ALLOWED = ['client_id_hash', 'scopes', 'error', 'grant_type', 'resource', 'result'];
+
+    public static function record(
+        string $event,
+        ?int $userId,
+        ?string $clientIdHash,
+        array $details,
+        ?Request $request = null,
+    ): void {
+        $safe = [];
+        foreach (array_intersect_key($details, array_flip(self::ALLOWED)) as $key => $value) {
+            $safe[$key] = is_scalar($value) ? mb_substr((string) $value, 0, 512) : $value;
+        }
+
+        OAuthAudit::query()->create([
+            'user_id' => $userId,
+            'client_id_hash' => $clientIdHash,
+            'event' => mb_substr($event, 0, 48),
+            'details' => $safe,
+            'ip' => $request === null ? null : mb_substr((string) $request->ip(), 0, 64),
+            'user_agent' => $request === null ? null : mb_substr((string) $request->userAgent(), 0, 512),
+            'created_at' => now(),
+        ]);
+    }
+}

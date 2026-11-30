@@ -1,0 +1,11 @@
+{
+  "name": "oauth",
+  "title": "OAuth 2.1 for MCP",
+  "version": "1.0.0",
+  "enabled": true,
+  "priority": 195,
+  "requires": ["agent", "auth"],
+  "permissions": [],
+  "provides": [],
+  "description": "OAuth 2.1 Authorization Server для MCP: PKCE S256, CIMD, DCR, RFC 9207/8707/9728, короткоживущие токены и отзыв доступа. Bearer-токенты Sanctum продолжают работать."
+}

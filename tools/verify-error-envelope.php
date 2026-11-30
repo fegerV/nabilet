@@ -70,6 +70,21 @@ const ACCEPTED = [
     // an HTTP error envelope. Tests assert it is a string (MatrixSettingsTest).
     'Modules/Backups/Services/YandexDiskBackupService.php#E1' =>
         'Domain connectivity-check result wrapped in {"data": ...}; `error` is a human-readable reason string, not an HTTP error envelope.',
+
+    // OAuth 2.1 (RFC 6749 §5.2) mandates a FLAT error body:
+    // {"error":"invalid_grant","error_description":"..."}. The §66 envelope does
+    // not apply to the authorization server's token/register/revoke endpoints —
+    // ChatGPT and Codex parse the OAuth shape verbatim. These are not app API errors.
+    'Modules/OAuth/Http/Controllers/OAuthTokenController.php#E1' =>
+        'RFC 6749 §5.2 token endpoint errors must be flat OAuth JSON, not the §66 envelope.',
+    'Modules/OAuth/Http/Controllers/OAuthRegisterController.php#E1' =>
+        'RFC 7591 §3.2.2 dynamic registration errors use flat OAuth JSON.',
+    'Modules/OAuth/Http/Controllers/OAuthRevokeController.php#E1' =>
+        'RFC 7009 §2.2 revocation errors use flat OAuth JSON.',
+    'Modules/OAuth/Http/Controllers/OAuthAuthorizeController.php#E1' =>
+        'RFC 6749 §4.1.2.1 authorization response uses error/error_description/state/iss query parameters; the flat array is a transient internal redirect payload.',
+    'Modules/OAuth/Support/OAuthClientResolver.php#E2' =>
+        'Log context for a failed CIMD fetch, never an HTTP response body.',
 ];
 
 /** The only keys the §66 envelope defines inside `error`. */

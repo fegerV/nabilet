@@ -199,6 +199,14 @@ if (file_exists(__DIR__ . '/../app/Modules/Auth/routes/web.php')) {
 }
 
 /*
+ * OAuth 2.1 discovery и consent (модуль OAuth). До SPA fallback, чтобы
+ * well-known и /oauth/authorize не перехватывались витринной оболочкой.
+ */
+if (file_exists(__DIR__ . '/../app/Modules/OAuth/routes/web.php')) {
+    require __DIR__ . '/../app/Modules/OAuth/routes/web.php';
+}
+
+/*
  * Sitemap routes are handled by the SEO module via api.php.
  */
 

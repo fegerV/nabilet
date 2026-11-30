@@ -177,6 +177,11 @@ const APPLICATION_ONLY_TABLES = [
     'agent_actions',       // 1.7.0: двухфазные действия агента, DDL в миграциях приложения
     'media_folders',       // 1.7.5: виртуальные папки медиатеки, DDL в 2026_11_20_050000
     'system_updates',      // self-update: журнал обновлений, DDL в 2026_11_25_000100 (системная, не арендаторская)
+    'oauth_clients',          // 1.17.0: OAuth 2.1 клиенты, DDL в 2026_11_30_000100
+    'oauth_authorization_codes', // 1.17.0: одноразовые authorization code
+    'oauth_access_tokens',    // 1.17.0: access/refresh токены (только хэши)
+    'oauth_consents',         // 1.17.0: согласия владельцев
+    'oauth_audit',            // 1.17.0: журнал OAuth без секретов
 ];
 
 const INVENTED_FIELDS = [

@@ -1,0 +1,48 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nabilet\Modules\OAuth\Http\Controllers;
+
+use Illuminate\Http\JsonResponse;
+use Illuminate\Routing\Controller;
+use Nabilet\Modules\OAuth\Domain\OAuthScope;
+use Nabilet\Modules\OAuth\Support\OAuthIssuer;
+
+/**
+ * RFC 9728 Protected Resource Metadata и RFC 8414 Authorization Server Metadata.
+ * Все URL строятся из APP_URL — без привязки к конкретному домену.
+ */
+final class OAuthMetadataController extends Controller
+{
+    public function protectedResource(): JsonResponse
+    {
+        return response()->json([
+            'resource' => OAuthIssuer::resource(),
+            'authorization_servers' => [OAuthIssuer::issuer()],
+            'scopes_supported' => OAuthScope::all(),
+            'bearer_methods_supported' => ['header'],
+            'resource_documentation' => rtrim((string) config('app.url', ''), '/') . '/docs/MCP-INTEGRATION.md',
+            'resource_policy_uri' => rtrim((string) config('app.url', ''), '/') . '/docs/MCP-INTEGRATION.md',
+        ])->withHeaders(['Cache-Control' => 'public, max-age=3600']);
+    }
+
+    public function authorizationServer(): JsonResponse
+    {
+        return response()->json([
+            'issuer' => OAuthIssuer::issuer(),
+            'authorization_endpoint' => OAuthIssuer::authorizationEndpoint(),
+            'token_endpoint' => OAuthIssuer::tokenEndpoint(),
+            'registration_endpoint' => OAuthIssuer::registerEndpoint(),
+            'revocation_endpoint' => OAuthIssuer::revokeEndpoint(),
+            'authorization_response_iss_parameter_supported' => true,
+            'client_id_metadata_document_supported' => true,
+            'code_challenge_methods_supported' => ['S256'],
+            'grant_types_supported' => ['authorization_code', 'refresh_token'],
+            'response_types_supported' => ['code'],
+            'token_endpoint_auth_methods_supported' => ['none'],
+            'scopes_supported' => OAuthScope::all(),
+            'revocation_endpoint_auth_methods_supported' => ['none'],
+        ])->withHeaders(['Cache-Control' => 'public, max-age=3600']);
+    }
+}

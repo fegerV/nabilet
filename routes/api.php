@@ -135,6 +135,9 @@ $moduleRoutes = [
     // Self-update: одна кнопка обновления системы. Под ключом admin/platform-admin,
     // тяжёлые шаги выполняются отдельной artisan-командой по крону.
     __DIR__ . '/../app/Modules/Updater/routes/api.php',
+    // OAuth 2.1 для MCP: настройки, клиенты, авторизации, согласия, аудит и
+    // диагностика — под обычной админской Bearer-сессией (/api/v1).
+    __DIR__ . '/../app/Modules/OAuth/routes/api.php',
 ];
 
 foreach ($moduleRoutes as $routeFile) {

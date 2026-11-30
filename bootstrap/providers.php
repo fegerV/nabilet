@@ -45,4 +45,8 @@ return [
     // ставит `frame-ancestors 'none'` и виджет не открывается на чужом сайте —
     // fallback-окно при ошибке загрузки тоже не появилось бы. Маршрутов не грузит.
     Nabilet\Modules\Embed\Providers\EmbedFrameProvider::class,
+
+    // OAuth 2.1 для MCP: только rate-limit'ы. Маршруты подключены централизованно
+    // (web — из routes/web.php, token/register/revoke — из routes/ai.php без CSRF).
+    Nabilet\Modules\OAuth\Providers\OAuthServiceProvider::class,
 ];

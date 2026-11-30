@@ -6,12 +6,46 @@
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-11-30
+
+OAuth 2.1 для MCP-сервера: подключение ChatGPT и Codex без ручного Bearer-токена.
+
+### Added
+
+- Authorization Server на той же установке: discovery (`/.well-known/
+  oauth-protected-resource`, `/.well-known/oauth-authorization-server`),
+  `/oauth/authorize`, `/oauth/token`, `/oauth/register`, `/oauth/revoke`.
+- Authorization Code + PKCE S256, одноразовые коды (60 с), короткоживущие
+  access-токены (15 мин по умолчанию), refresh-токены с ротацией и отзывом.
+- Dynamic Client Registration (RFC 7591) и Client ID Metadata Documents
+  (CIMD): `client_id` может быть HTTPS URL с JSON-документом клиента.
+- RFC 9207 `iss` во всех authorization-ответах, RFC 8707 `resource` с
+  проверкой аудитории токена, `WWW-Authenticate` с `resource_metadata`
+  и `error="insufficient_scope"`.
+- Scope `mcp:*` жёстко отображаются в существующие `agent:*` способности;
+  `mcp:system:read` выдаётся только системному администратору. Универсальные
+  токены и чужие роли не повышают привилегии.
+- Раздел «ИИ-агент» → «OAuth 2.1»: настройки, клиенты, активные авторизации,
+  согласия, отзыв доступа, журнал, диагностика, инструкции для ChatGPT/Codex.
+- `securitySchemes` в описании каждого MCP-инструмента (требуется для UI
+  привязки в ChatGPT).
+- Миграции `oauth_clients`, `oauth_authorization_codes`, `oauth_access_tokens`,
+  `oauth_consents`, `oauth_audit`. Открытые коды/токены в БД не хранятся.
+
 ### Fixed
 
 - Ключ установки продублирован на шаге ввода БД: раньше он был только на
   первом шаге, и при незаполненном поле «Проверить подключение» молча ничего
-  не делала (ошибка писалась в скрытый блок). Переход дальше теперь требует
-  ключа, а сообщение об ошибке видно на обоих шагах.
+  не делала (ошибка писалась в скрытый блок). Переход дальше требует ключа.
+
+### Changed
+
+- Все публичные адреса OAuth строятся из `APP_URL`, без фиксированного домена.
+
+### Tests
+
+- 13 feature-тестов OAuth (discovery, DCR, CIMD, PKCE, код, refresh, replay,
+  отзыв, audience, insufficiency, Bearer-совместимость), 2 UI-теста панели.
 
 ## [1.16.3] - 2026-11-28
 
@@ -54,7 +88,7 @@
 
 ### Tests
 
-- Полный PHPUnit — 1560 тестов / 6939 утверждений (1 skip по среде).
+- Полный PHPUnit — 1573 тестов / 7039 утверждений (1 skip по среде).
 
 ## [1.16.2] - 2026-11-28
 

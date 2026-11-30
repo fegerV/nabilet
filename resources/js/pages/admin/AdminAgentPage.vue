@@ -16,6 +16,8 @@ import NButton from '@/components/ui/NButton.vue'
 import NInput from '@/components/ui/NInput.vue'
 import NModal from '@/components/ui/NModal.vue'
 import NBadge from '@/components/ui/NBadge.vue'
+import NSegmented from '@/components/ui/NSegmented.vue'
+import AdminOAuthPanel from '@/components/admin/agent/AdminOAuthPanel.vue'
 import { get, send } from '@/lib/api'
 import { useUiStore } from '@/stores/ui'
 
@@ -65,6 +67,12 @@ interface AgentConnection {
   checks: { route_registered: boolean; active_tokens: number; ok: boolean; message: string }
   docs: string
 }
+
+const tab = ref<string>('tokens')
+const tabs = [
+  { value: 'tokens', label: 'Токены и действия' },
+  { value: 'oauth', label: 'OAuth 2.1' },
+]
 
 const connection = ref<AgentConnection | null>(null)
 const tokens = ref<AgentToken[]>([])
@@ -217,6 +225,9 @@ onMounted(load)
 
     <p v-if="error" role="alert" class="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">{{ error }}</p>
 
+    <NSegmented v-model="tab" :segments="tabs" class="mb-5" />
+
+    <template v-if="tab === 'tokens'">
     <section v-if="connection" class="rounded-xl border border-line bg-surface p-4">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -364,5 +375,8 @@ onMounted(load)
         </div>
       </div>
     </NModal>
+    </template>
+
+    <AdminOAuthPanel v-else />
   </div>
 </template>

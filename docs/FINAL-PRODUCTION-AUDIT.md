@@ -1,6 +1,6 @@
 # NABILET — итоговый аудит готовности (2026-11-28)
 
-Версия: 1.16.3. База: `main` (включает `fix/stabilization` и перенесённые коммиты
+Версия: 1.17.0. База: `main` (включает `fix/stabilization` и перенесённые коммиты
 из `fix/ticket-builder-audit`, `fix/yandex-hallplan-import`, `fix/updater-reliability`).
 Исторические отчёты (`AUDIT-2026-11-19.md`, `PRODUCTION-READINESS.md`, `docs/audit/*`)
 использованы как список вопросов, **не** как доказательство. Каждый пункт ниже
@@ -22,41 +22,31 @@
 | `verify-migrations / state-machines / openapi ×2 / spec-parity / contract-schema ×2 / models-schema / autoload / module-structure / route-ownership` | все PASS |
 | `composer validate` | valid |
 | PHPStan level 5 | No errors |
-| Full PHPUnit (отдельная БД) | **1560 тестов / 6939 утверждений**, 0 падений (1 skip по среде) |
+| Full PHPUnit (отдельная БД) | **1573 тестов / 7039 утверждений**, 0 падений (1 skip по среде) |
 | `npm run typecheck` | exit 0 |
 | Vitest | 56 файлов / 600 тестов, 0 падений |
 | `npm run build` | dist/index.html + assets, 559 модулей |
-| Version gate | config / package / CHANGELOG согласованы (1.16.3) |
-| Clean install из ZIP (распакован, отдельная БД `install_smoke`) | **52/52**, health 1.16.3, `/install` → 404/405 |
+| Version gate | config / package / CHANGELOG согласованы (1.17.0) |
+| Clean install из ZIP (распакован, отдельная БД `install_smoke`) | **52/52**, health 1.17.0, `/install` → 404/405 |
 
 Сборка архива: `scripts/build-hosting-zip.php` (портативная, без robocopy),
-8696 записей, production `vendor` по `composer.lock`, пустое `storage/`,
+production `vendor` по `composer.lock`, пустое `storage/`,
 `.env` отсутствует. Manifest содержит версию, `commit_sha`, дату, SHA-256.
 
-**Локальный релиз 1.16.3** собран на этой машине из ревизии
-`95f8f550caf2ccaa0a9450eba50619222ef8680e` (код исправления ключа —
-`7728c11ac7b0b1d2196303e12cdb3704a60c827c`; между ними только коммиты
-документации и публикации артефакта). Полный CI по коду был зелёным:
-https://github.com/fegerV/nabilet/actions/runs/46281632502
+**Артефакт 1.16.3** (последний опубликованный на момент написания):
 
 ```
 releases/nabilet-hosting-v1.16.3-20261129-181750.zip
 SHA-256: ef3258530b6abdcb3d6abdcc3928684cc763d21dc4d4eb333aab648f26e37c08
 ```
 
-Локальный архив подписан тем же ключом, что и CI. Хэш сверен с `.sha256` и
-`manifest.json`, подпись проверена `tools/verify-release-artifact.php
---check-signature`, распакованный архив прошёл smoke 52/52. Браузерный E2E
-выполнялся в CI на том же коде. Ранее подписанные архивы 1.16.2 (`...-20261128-142812.zip`) и ранние сборки
-1.16.3 (`...-20261128-164832.zip`, `...-20261129-135511.zip`) удалены из
-`releases/`: в них нет поля ключа на шаге БД и/или `README-INSTALL.txt`, что
-приводило к удвоенному `public_html/public_html` и «молчащей» проверке БД.
-Рекомендуемая сборка — только та, что содержит README в корне и дубль поля
-ключа на шаге 2.
-Приватный ключ находится только в
-секрете GitHub `NABILET_UPDATE_PRIVATE_KEY_PEM`; для автоматических обновлений
-владелец задаёт `NABILET_UPDATE_PUBLIC_KEY` на сайте (мастер 1.16.3 умеет
-записать его сам).
+**1.17.0 (OAuth 2.1)** — код и тесты готовы, но подписанный ZIP публикуется
+только после полного зелёного CI на финальной ревизии и повторного smoke
+именно публикуемого файла. Пока актуален архив 1.16.3 выше.
+
+Приватный ключ находится только в секрете GitHub
+`NABILET_UPDATE_PRIVATE_KEY_PEM`; для автоматических обновлений владелец задаёт
+`NABILET_UPDATE_PUBLIC_KEY` на сайте (мастер умеет записать его сам).
 
 ## 2. Матрица готовности модулей
 
@@ -75,7 +65,7 @@ SHA-256: ef3258530b6abdcb3d6abdcc3928684cc763d21dc4d4eb333aab648f26e37c08
 | Установщик | VERIFIED | 52/52 чистая установка из архива; 1.16.3: platform-admin только владельцу, регион, atomic key, идемпотентный повтор, честные ошибки, финальная диагностика |
 | Обновления (Updater) | IMPLEMENTED | конечный автомат, подпись в `ManifestVerifier`, ZIP Slip guards; переход 1.16.1 → 1.16.2 проверен локально, 1.16.3 на хостинге не проверялся |
 | Cron / очередь на shared hosting | IMPLEMENTED | `schedule:run`, `--max-time=50`, heartbeat; на Timeweb не проверялось → HOST_DEPENDENT |
-| MCP / ИИ-агент | VERIFIED (ядро) + IMPLEMENTED (расширение) | HTTP 401/403/200, 43 инструмента (9+16+13+5), двухфазные write; `agent:system:read` только у platform-admin, универсальные `*` токены отклоняются |
+| MCP / ИИ-агент | VERIFIED (ядро) + IMPLEMENTED (OAuth) | HTTP 401/403/200, 43 инструмента (9+16+13+5), двухфазные write; `agent:system:read` только у platform-admin, универсальные `*` токены отклоняются; OAuth 2.1 (PKCE/CIMD/DCR/iss/resource) покрыт 13 feature-тестами, живой linking в ChatGPT/Codex не проверялся |
 | SEO / аналитика | IMPLEMENTED | серверная выдача метаданных, sitemap/canonical; живые проверки поисковика не проводились |
 | Android Checker / киоски | IMPLEMENTED (API) | API и политика покрыты; оборудование не проверялось |
 | Резервное копирование / восстановление | IMPLEMENTED | логический дамп восстановлен и сверен по 99 таблицам; `backup:run` не прогонялся (нет `mysqldump`) |
@@ -93,11 +83,12 @@ SHA-256: ef3258530b6abdcb3d6abdcc3928684cc763d21dc4d4eb333aab648f26e37c08
 | Версии config/package/CHANGELOG могли расходиться | нет единого гейта | `tools/lib/release-version.php`, `tools/verify-release-version.php` | strict + `--allow-unreleased` режимы | `verify-release-version` | — |
 | MCP не давал диагностики системы | 9 инструментов только по данным/записи | `AgentDiagnostics.php`, `DiagnosticsTool.php`, 16 tool-классов, `NabiletAgentServer.php`, `AgentDiagnosticsToolsTest.php` | 16 read-only срезов без секретов | 19 тестов / 150 утверждений | 13 read-only контентных + 5 подготовок добавлены; публикация/медиа остаются в админке |
 | ARCH-verifier мог пропустить новые классы | — | `verify-autoload`, `verify-module-structure`, `verify-route-ownership` | PASS | полный прогон | — |
-| Исправления PR #111–#113 оставались в отдельных ветках | ветки были старше `main`, merge целиком стёр бы новые файлы | cherry-pick 13 коммитов в `fix/integrate-pending-branches` | заморозка билета/QR, валидация импорта, журнал обновлений; SQL-бандлы 955 колонок, `EXPECT_COLUMNS=955` | PHPUnit 1560 / 6939, Vitest 600, PHPStan 0, все verifiers | обновление 1.16.3 на хостинге не прогонялось |
+| Исправления PR #111–#113 оставались в отдельных ветках | ветки были старше `main`, merge целиком стёр бы новые файлы | cherry-pick 13 коммитов в `fix/integrate-pending-branches` | заморозка билета/QR, валидация импорта, журнал обновлений; SQL-бандлы 955 колонок, `EXPECT_COLUMNS=955` | PHPUnit 1573 / 7039, Vitest 600, PHPStan 0, все verifiers | обновление 1.16.3 на хостинге не прогонялось |
 | 1.16.3: установка давала права системного администратора всем админам | `NABILET_PLATFORM_ADMINS` задаётся из e-mail владельца мастера; обычные админы организаций права не наследуют | `InstallerController::buildEnvContent`, `InstallerFinalizationTest` | только владелец в списке | feature + smoke `.env` | настройка прав проверяется только после чистой установки |
 | 1.16.3: гонка на удалении файла блокировки | файл удалялся, пока `flock` ещё удерживался | `InstallerController::clearInstallState`, `InstallerKeySecurityTest` | файл переиспользуется, новый inode не создаётся | feature-тест с удерживаемым `flock` | — |
 | 1.16.3: выбранный часовой пояс не доходил до мероприятия | `events.timezone` оставался NULL, сеанс падал на UTC из DEFAULT | `EventService::create`, `EventTimezoneDefaultTest` | дефолт `app.timezone` (из мастера), явное значение не перетирается | feature-тест | сеансы без даты по-прежнему не синхронизируются |
 | 1.16.3: ключ установки был только на шаге 1 | на шаге 2 поле скрыто, проверка БД молча не работала | `install.blade.php`, `InstallerKeySecurityTest` | поле продублировано, переход требует ключа, ошибка видна на обоих шагах | feature-тест на разметку | — |
+| 1.17.0: MCP требует ручной PAT для ChatGPT/Codex | не было OAuth-авторизации | модуль `OAuth`, 5 таблиц, 5 endpoint'ов, панель «OAuth 2.1» | PKCE S256, одноразовые коды, короткие токены, refresh-ротация, отзыв, CIMD/DCR, `iss`/`resource`, потолок scope | 13 feature + 2 UI теста | живой linking в ChatGPT/Codex требует их UI |
 | 1.16.3: частичная установка создавала дубликаты и маскировала ошибки | fail-soft при создании организации/сидеров | `bootstrapOrganization`, `createAdminUser`, `finalDiagnostics` | повтор идемпотентен; обязательные шаги падают; симлинк остаётся опциональным | 6 новых тестов | `backup:run` по-прежнему непроверен |
 | 1.16.3: универсальный токен и чужая роль давали системную диагностику | Sanctum `tokenCan('*') == true`; админка выдавала `system:read` без проверки | `AgentCapabilities::has`, `AgentAdminController::guardSystemRead`, `IssueAgentTokenCommand`, `AgentPermissionSplitTest`, `AgentTokenCommandTest` | `*` → 403 на `/mcp`; `system:read` только для platform-admin | 6 новых тестов + живой хендшейк `@modelcontextprotocol/sdk` 1.30.1 на чистой установке | совместимость с конкретным клиентом (Codex/ChatGPT) не проверялась |
 

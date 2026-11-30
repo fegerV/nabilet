@@ -4,7 +4,15 @@
 
 - Endpoint: `POST https://ваш-домен/mcp` (Streamable HTTP, одного сервера —
   второго параллельного MCP нет).
-- Аутентификация: `Authorization: Bearer <токен>` (Sanctum).
+- Два способа аутентификации (с 1.17.0):
+  1. **OAuth 2.1** — рекомендуемый для ChatGPT/Codex. Authorization Code +
+     PKCE S256, discovery и все endpoint'ы описаны в `docs/OAUTH-2.1.md`.
+     Access token приходит в `Authorization: Bearer mcp_at_…`.
+  2. **Bearer-токен Sanctum** (PAT с `agent:read`) — сохраняется для обратной
+     совместимости и локальных клиентов. `Authorization: Bearer <токен>`.
+- Оба способа часто идут через ту же проверку: `/mcp` сначала пытается
+  распознать OAuth-токен по префиксу `mcp_at_`, остальные токены отдаёт
+ существующий `auth:sanctum`.
 - После чистой установки владелец автоматически попадает в
   `NABILET_PLATFORM_ADMINS`; администраторы организаций права системного
   администратора не наследуют. Глобальная диагностика дополнительно требует

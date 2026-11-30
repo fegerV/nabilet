@@ -644,6 +644,11 @@ $knownExtensions = [
         'agent_actions',          // 1.7.0: двухфазные действия ИИ-агента и их аудит
         'media_folders',          // 1.7.5: виртуальные папки медиатеки (без каталогов на диске)
         'system_updates',         // self-update: журнал обновлений приложения (системная таблица, не арендаторская)
+        'oauth_clients',          // 1.17.0: OAuth 2.1 клиенты MCP (CIMD/DCR/предрегистрация)
+        'oauth_authorization_codes', // 1.17.0: одноразовые authorization code (PKCE S256)
+        'oauth_access_tokens',    // 1.17.0: access/refresh токены MCP, только хэши
+        'oauth_consents',         // 1.17.0: согласия владельца на scopes
+        'oauth_audit',            // 1.17.0: журнал решений OAuth (без секретов)
     ],
     // Core-таблицы, заменённые VIEW и физически удалённые миграциями 1.5.0.
     // Запись self-ratcheting: если таблица снова появится в миграциях, actual

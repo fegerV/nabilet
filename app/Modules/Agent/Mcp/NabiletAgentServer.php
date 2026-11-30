@@ -113,13 +113,24 @@ class NabiletAgentServer extends Server
     {
         $user = \Illuminate\Support\Facades\Auth::guard('sanctum')->user() ?? \Illuminate\Support\Facades\Auth::user();
         $allowed = [];
-        foreach ($this->tools as $tool) {
-            $capability = $this->requiredCapability($tool);
+        foreach ($this->tools as $toolClass) {
+            $capability = $this->requiredCapability($toolClass);
             if ($capability === null || \Nabilet\Modules\Agent\Support\AgentCapabilities::has($user, $capability)) {
-                $allowed[] = $tool;
+                // OpenAI/MCP клиенты включают UI привязки только когда у
+                // КАЖДОГО инструмента объявлен securitySchemes. Передаём
+                // реальный экземпляр с _meta — ServerContext принимает и их.
+                /** @var \Laravel\Mcp\Server\Tool $instance */
+                $instance = app($toolClass);
+                $scope = \Nabilet\Modules\OAuth\Support\OAuthScopeService::scopeForCapability($capability ?? '');
+                $instance->setMeta('securitySchemes', [[
+                    'type' => 'oauth2',
+                    'scopes' => $scope === null ? [] : [$scope],
+                ]]);
+                $allowed[] = $instance;
             }
         }
         $configured = $this->tools;
+        /** @phpstan-ignore-next-line ServerContext accepts Tool instances as well as class strings. */
         $this->tools = $allowed;
         try {
             return parent::createContext();
