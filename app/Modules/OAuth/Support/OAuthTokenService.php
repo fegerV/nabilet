@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\OAuth\Support;
 
+use Nabilet\Core\Support\Sha256Hex;
+
 use Illuminate\Support\Facades\DB;
 use Nabilet\Modules\OAuth\Models\OAuthAccessToken;
 
@@ -18,7 +20,7 @@ final class OAuthTokenService
 {
     public static function hash(string $token): string
     {
-        return hash('sha256', $token);
+        return Sha256Hex::of($token);
     }
 
     public static function generate(string $prefix): string

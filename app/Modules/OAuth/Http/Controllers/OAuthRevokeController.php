@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\OAuth\Http\Controllers;
 
+use Nabilet\Core\Support\Sha256Hex;
+
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
@@ -25,7 +27,7 @@ final class OAuthRevokeController extends Controller
 
         $clientId = trim((string) $request->input('client_id', ''));
         $revoked = OAuthTokenService::revoke($token);
-        OAuthAuditService::record('token.revoked', null, $clientId === '' ? null : hash('sha256', $clientId), [
+        OAuthAuditService::record('token.revoked', null, $clientId === '' ? null : Sha256Hex::of($clientId), [
             'grant_type' => 'revocation', 'result' => $revoked ? 'ok' : 'noop',
         ], $request);
 

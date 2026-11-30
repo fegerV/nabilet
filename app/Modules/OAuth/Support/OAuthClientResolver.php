@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\OAuth\Support;
 
+use Nabilet\Core\Support\Sha256Hex;
+
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Nabilet\Modules\Core\Support\PublicId;
@@ -22,7 +24,7 @@ final class OAuthClientResolver
 {
     public static function hash(string $clientId): string
     {
-        return hash('sha256', $clientId);
+        return Sha256Hex::of($clientId);
     }
 
     public static function resolve(string $clientId): ?OAuthClient

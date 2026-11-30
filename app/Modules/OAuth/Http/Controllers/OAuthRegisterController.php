@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\OAuth\Http\Controllers;
 
+use Nabilet\Core\Support\Sha256Hex;
+
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
@@ -56,7 +58,7 @@ final class OAuthRegisterController extends Controller
             'public_id' => PublicId::generate(),
             'client_id' => $clientId,
             'client_id_hash' => OAuthClientResolver::hash($clientId),
-            'client_secret_hash' => $secret === null ? null : hash('sha256', $secret),
+            'client_secret_hash' => $secret === null ? null : Sha256Hex::of($secret),
             'name' => mb_substr((string) ($request->input('client_name') ?: 'MCP client'), 0, 255),
             'type' => 'dynamic',
             'redirect_uris' => array_values(array_map('strval', $redirectUris)),

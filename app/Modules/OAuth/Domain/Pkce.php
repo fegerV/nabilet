@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\OAuth\Domain;
 
+use Nabilet\Core\Support\Sha256Hex;
+
 /** PKCE S256 (RFC 7636) — чистый класс без зависимостей от фреймворка. */
 final class Pkce
 {
@@ -11,7 +13,7 @@ final class Pkce
 
     public static function challenge(string $verifier): string
     {
-        return rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+        return rtrim(strtr(base64_encode(Sha256Hex::binary($verifier)), '+/', '-_'), '=');
     }
 
     public static function verifierIsValid(string $verifier): bool

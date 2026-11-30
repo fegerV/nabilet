@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\OAuth\Support;
 
+use Nabilet\Core\Support\Sha256Hex;
+
 use Illuminate\Support\Facades\DB;
 use Nabilet\Modules\OAuth\Domain\Pkce;
 use Nabilet\Modules\OAuth\Domain\ResourceIdentifier;
@@ -16,7 +18,7 @@ final class OAuthAuthorizationService
 {
     public static function hash(string $code): string
     {
-        return hash('sha256', $code);
+        return Sha256Hex::of($code);
     }
 
     public static function issueCode(

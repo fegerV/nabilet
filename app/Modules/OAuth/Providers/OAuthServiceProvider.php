@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\OAuth\Providers;
 
+use Nabilet\Core\Support\Sha256Hex;
+
 use Illuminate\Http\Request;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Support\Facades\RateLimiter;
@@ -31,7 +33,7 @@ final class OAuthServiceProvider extends ServiceProvider
 
         RateLimiter::for('oauth-token', static fn (Request $request): array => [
             Limit::perMinute(20)->by('oauth-token-ip:' . $request->ip()),
-            Limit::perMinute(60)->by('oauth-token-client:' . hash('sha256', (string) $request->input('client_id'))),
+            Limit::perMinute(60)->by('oauth-token-client:' . Sha256Hex::of((string) $request->input('client_id'))),
         ]);
 
         RateLimiter::for('oauth-register', static fn (Request $request): array => [

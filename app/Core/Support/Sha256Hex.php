@@ -75,4 +75,13 @@ final class Sha256Hex
     {
         return hash(self::ALGORITHM, $value);
     }
+
+    /**
+     * Двоичный digest — для PKCE S256, где основа64 кодируется именно 32 байта.
+     * Алгоритм по-прежнему объявлен только константой выше.
+     */
+    public static function binary(string $value): string
+    {
+        return hash(self::ALGORITHM, $value, true);
+    }
 }
