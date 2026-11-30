@@ -33,16 +33,19 @@
 production `vendor` по `composer.lock`, пустое `storage/`,
 `.env` отсутствует. Manifest содержит версию, `commit_sha`, дату, SHA-256.
 
-**Артефакт 1.16.3** (последний опубликованный на момент написания):
+**Артефакт 1.17.0** собран и подписан полным зелёным CI на финальной ревизии
+`dcd7315927f8aeeb6b7d6cd911e1265757addf0c`:
 
 ```
-releases/nabilet-hosting-v1.16.3-20261129-181750.zip
-SHA-256: ef3258530b6abdcb3d6abdcc3928684cc763d21dc4d4eb333aab648f26e37c08
+releases/nabilet-hosting-v1.17.0-20261130-113658.zip
+SHA-256: 45d8343624601b09cf63c0341f8f2bcb872aaf27bafb094b077710fbc91fd175
+CI:      https://github.com/fegerV/nabilet/actions/runs/46410254956 (success, все job'ы)
 ```
 
-**1.17.0 (OAuth 2.1)** — код и тесты готовы, но подписанный ZIP публикуется
-только после полного зелёного CI на финальной ревизии и повторного smoke
-именно публикуемого файла. Пока актуален архив 1.16.3 выше.
+Хэш сверен с `.sha256` и `manifest.json`, подпись проверена
+`tools/verify-release-artifact.php --check-signature`. Распакованный ZIP прошёл
+smoke 52/52, в нём зарегистрированы все OAuth-маршруты (`route:list`).
+Архив 1.16.3 снят с публикации.
 
 Приватный ключ находится только в секрете GitHub
 `NABILET_UPDATE_PRIVATE_KEY_PEM`; для автоматических обновлений владелец задаёт
