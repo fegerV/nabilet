@@ -329,6 +329,11 @@ MAIL_FROM_NAME="${APP_NAME}"
 * * * * * cd /home/c/ce99429/vertex-art.ru && php artisan schedule:run >> /dev/null 2>&1
 ```
 
+При обновлении с версии младше 1.17.0 используйте архив с суффиксом
+`-update-safe`: в нём нет `cron.php` и `README-INSTALL.txt` в корне, потому что
+старый `ReleaseExtractor` отвергает эти файлы. После обновления загрузите
+`cron.php` отдельно (см. ниже) - новый `ReleaseExtractor` уже разрешает его.
+
 Если панель TimeWeb запрашивает только «Путь до файла» и интерпретатор (без
 аргументов), используйте файл `cron.php` из корня архива:
 

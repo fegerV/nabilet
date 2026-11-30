@@ -34,6 +34,9 @@ OAuth 2.1 для MCP-сервера: подключение ChatGPT и Codex б�
 
 ### Fixed
 
+- `scripts/build-hosting-zip.php --update-safe`: вариант архива без `cron.php`
+  и `README-INSTALL.txt` в корне — для обновления с установок, где старый
+  `ReleaseExtractor` ещё не знает эти файлы.
 - `ReleaseExtractor` допускает в архиве `cron.php` и `README-INSTALL.txt`:
   без этого апдейтер отклонял любой архив 1.17.0 как «файл вне разрешённых
   каталогов» до подмены файлов.

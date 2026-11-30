@@ -28,7 +28,7 @@ set_error_handler(static function (int $severity, string $message, string $file,
 /** @param list<string> $args */
 function nabilet_build_parse(array $args): array
 {
-    $options = ['version' => null, 'output-dir' => null, 'no-composer' => false, 'help' => false];
+    $options = ['version' => null, 'output-dir' => null, 'no-composer' => false, 'update-safe' => false, 'help' => false];
     foreach ($args as $arg) {
         if (str_starts_with($arg, '--version=')) {
             $options['version'] = substr($arg, strlen('--version='));
@@ -37,6 +37,10 @@ function nabilet_build_parse(array $args): array
         } elseif ($arg === '--no-composer') {
             // Только для отладки сборки: результат НЕ является релизом.
             $options['no-composer'] = true;
+        } elseif ($arg === '--update-safe') {
+            // Архив для обновления С 1.16.3: в старом ReleaseExtractor ещё нет
+            // cron.php/README-INSTALL.txt в whitelist, поэтому они не едут.
+            $options['update-safe'] = true;
         } elseif ($arg === '--help' || $arg === '-h') {
             $options['help'] = true;
         } else {
@@ -358,7 +362,11 @@ try {
         "*\n!.gitignore\n",
     );
 
-    foreach (['.env.example', 'README-INSTALL.txt', 'CHANGELOG.md', 'artisan', 'cron.php', 'composer.json', 'composer.lock'] as $file) {
+    $rootFiles = ['.env.example', 'README-INSTALL.txt', 'CHANGELOG.md', 'artisan', 'cron.php', 'composer.json', 'composer.lock'];
+    if ($options['update-safe']) {
+        $rootFiles = array_values(array_diff($rootFiles, ['cron.php', 'README-INSTALL.txt']));
+    }
+    foreach ($rootFiles as $file) {
         if (! is_file($repo . '/' . $file) || ! copy($repo . '/' . $file, $stage . '/' . $file)) {
             throw new RuntimeException("Нет входного файла: {$file}");
         }
