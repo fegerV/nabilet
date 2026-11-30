@@ -83,8 +83,6 @@ const ACCEPTED = [
         'RFC 7009 §2.2 revocation errors use flat OAuth JSON.',
     'Modules/OAuth/Http/Controllers/OAuthAuthorizeController.php#E1' =>
         'RFC 6749 §4.1.2.1 authorization response uses error/error_description/state/iss query parameters; the flat array is a transient internal redirect payload.',
-    'Modules/OAuth/Support/OAuthClientResolver.php#E2' =>
-        'Log context for a failed CIMD fetch, never an HTTP response body.',
 ];
 
 /** The only keys the §66 envelope defines inside `error`. */

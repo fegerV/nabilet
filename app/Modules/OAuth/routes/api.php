@@ -21,6 +21,8 @@ Route::prefix('admin/oauth')->middleware(['auth:api', 'admin'])->group(function 
 
     Route::middleware(EnsurePlatformAdmin::class)->group(function (): void {
         Route::get('settings', [OAuthAdminController::class, 'settings']);
+        Route::patch('settings', [OAuthAdminController::class, 'updateSettings']);
+        Route::post('cimd/probe', [OAuthAdminController::class, 'probeCimd']);
         Route::get('clients', [OAuthAdminController::class, 'clients']);
         Route::post('clients', [OAuthAdminController::class, 'createClient']);
         Route::delete('clients/{client}', [OAuthAdminController::class, 'deleteClient'])->whereNumber('client');

@@ -19,6 +19,7 @@
 <div class="card">
     <h1>Авторизация невозможна</h1>
     <p>{{ $message }}</p>
+    <p class="mt-3 text-xs text-slate-500">iss: <code>{{ $iss }}</code></p>
 </div>
 </body>
 </html>

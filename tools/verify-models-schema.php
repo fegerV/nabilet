@@ -182,6 +182,7 @@ const APPLICATION_ONLY_TABLES = [
     'oauth_access_tokens',    // 1.17.0: access/refresh токены (только хэши)
     'oauth_consents',         // 1.17.0: согласия владельцев
     'oauth_audit',            // 1.17.0: журнал OAuth без секретов
+    'oauth_settings',         // 1.17.2: админские переключатели OAuth
 ];
 
 const INVENTED_FIELDS = [

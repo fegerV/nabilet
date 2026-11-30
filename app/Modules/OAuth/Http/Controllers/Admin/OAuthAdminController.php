@@ -22,6 +22,7 @@ use Nabilet\Modules\OAuth\Support\OAuthAuthorizationService;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
 use Nabilet\Modules\OAuth\Support\OAuthScopeService;
+use Nabilet\Modules\OAuth\Support\OAuthSettings;
 use Nabilet\Modules\OAuth\Support\OAuthTokenService;
 
 /** Админский API раздела «ИИ-агент» → OAuth. Открытых секретов в ответах нет. */
@@ -38,6 +39,7 @@ final class OAuthAdminController extends Controller
                 'authorization_code_seconds' => (int) config('oauth.authorization_code_ttl_seconds', 60),
             ],
             'scopes' => OAuthScopeService::labels(OAuthScope::all()),
+            'features' => OAuthSettings::all(),
             'checks' => [
                 'mcp' => Route::has('mcp.oauth.protected-resource.nested'),
                 'discovery' => Route::has('mcp.oauth.authorization-server'),
@@ -47,6 +49,37 @@ final class OAuthAdminController extends Controller
                 'consent' => Route::has('oauth.authorize'),
             ],
         ]]);
+    }
+
+    /** Переключатели advertise-уровня CIMD/DCR из админки. */
+    public function updateSettings(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'cimd_enabled' => ['required', 'boolean'],
+            'dcr_enabled' => ['required', 'boolean'],
+        ]);
+        OAuthSettings::set(OAuthSettings::CIMD, (bool) $validated['cimd_enabled']);
+        OAuthSettings::set(OAuthSettings::DCR, (bool) $validated['dcr_enabled']);
+        OAuthAuditService::record('settings.updated', (int) $request->user()->getAuthIdentifier(), null, [
+            'result' => 'ok',
+        ], $request);
+
+        return response()->json(['data' => OAuthSettings::all()]);
+    }
+
+    /** Проверка CIMD-документа без токенов и секретов в ответе. */
+    public function probeCimd(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'url' => ['required', 'string', 'url', 'max:512'],
+        ]);
+        $result = OAuthClientResolver::probe((string) $validated['url']);
+        OAuthAuditService::record('cimd.probed', (int) $request->user()->getAuthIdentifier(),
+            OAuthClientResolver::hash((string) $validated['url']), [
+                'result' => (string) ($result['error'] ?? 'ok'),
+            ], $request);
+
+        return response()->json(['data' => $result]);
     }
 
     public function clients(): JsonResponse

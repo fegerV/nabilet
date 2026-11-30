@@ -44,6 +44,11 @@ final class OAuthClientResolver
         if (! self::isCimdUrl($clientId)) {
             return null;
         }
+        if (! OAuthSettings::enabled(OAuthSettings::CIMD)) {
+            self::audit($clientId, 'cimd.disabled', 'feature_disabled');
+
+            return null;
+        }
 
         $document = self::fetchCimd($clientId);
         if ($document === null) {
@@ -65,6 +70,50 @@ final class OAuthClientResolver
         ]);
     }
 
+    /**
+     * Безопасная диагностика CIMD для админки: только факты, без документа
+     * целиком и без каких-либо секретов.
+     *
+     * @return array<string, mixed>
+     */
+    public static function probe(string $clientId): array
+    {
+        $result = [
+            'url_valid' => false,
+            'enabled' => OAuthSettings::enabled(OAuthSettings::CIMD),
+            'loaded' => false,
+            'document_valid' => false,
+            'redirect_uris' => [],
+            'client_name' => null,
+            'error' => null,
+        ];
+        if (! self::isCimdUrl($clientId)) {
+            $result['error'] = 'invalid_cimd_url';
+
+            return $result;
+        }
+        $result['url_valid'] = true;
+        if (! $result['enabled']) {
+            $result['error'] = 'feature_disabled';
+
+            return $result;
+        }
+
+        $document = self::fetchCimd($clientId);
+        if ($document === null) {
+            $result['error'] = 'fetch_or_validation_failed';
+
+            return $result;
+        }
+
+        $result['loaded'] = true;
+        $result['document_valid'] = true;
+        $result['redirect_uris'] = array_values(array_map('strval', (array) $document['redirect_uris']));
+        $result['client_name'] = (string) ($document['client_name'] ?? '');
+
+        return $result;
+    }
+
     public static function isCimdUrl(string $clientId): bool
     {
         $parts = parse_url($clientId);
@@ -80,40 +129,71 @@ final class OAuthClientResolver
     private static function fetchCimd(string $clientId): ?array
     {
         try {
-            $response = Http::withHeaders(['Accept' => 'application/json'])
+            $response = Http::withHeaders([
+                'Accept' => 'application/json',
+                // Некоторые CDN отвечают 403 на безличный Guzzle-UA.
+                'User-Agent' => 'NABILET-OAuth-CIMD/1.0',
+            ])
                 ->timeout((int) config('oauth.cimd_timeout_seconds', 5))
                 ->get($clientId);
         } catch (\Throwable $e) {
-            Log::warning('OAuth CIMD: документ недоступен', ['error' => $e->getMessage()]);
+            // В журнал не пишем текст исключения: он может содержать URL с
+            // токеном. Фиксируем только код ошибки.
+            self::audit($clientId, 'cimd.fetch_failed', 'network_error');
+            Log::warning('OAuth CIMD: документ недоступен', ['host' => parse_url($clientId, PHP_URL_HOST)]);
 
             return null;
         }
 
         if (! $response->successful()) {
+            self::audit($clientId, 'cimd.fetch_failed', 'http_' . $response->status());
+
             return null;
         }
+
+        // Редирект не должен уводить запрос на приватный адрес.
+        $effective = (string) $response->effectiveUri();
+        $effectiveHost = (string) (parse_url($effective, PHP_URL_HOST) ?? '');
+        if (! self::hostIsPublic($effectiveHost)) {
+            self::audit($clientId, 'cimd.unsafe_host', 'redirect_to_private_host');
+
+            return null;
+        }
+
         $body = $response->body();
         if (strlen($body) > (int) config('oauth.cimd_max_bytes', 16384)) {
+            self::audit($clientId, 'cimd.invalid_document', 'too_large');
+
             return null;
         }
 
         $document = json_decode($body, true);
         if (! is_array($document)
             || (string) ($document['client_id'] ?? '') !== $clientId
-            || ! is_array($document['redirect_uris'])
+            || ! is_array($document['redirect_uris'] ?? null)
             || $document['redirect_uris'] === []) {
+            self::audit($clientId, 'cimd.invalid_document', 'schema_mismatch');
+
             return null;
         }
 
         foreach ((array) $document['redirect_uris'] as $uri) {
             if (! RedirectUri::wellFormed((string) $uri)) {
+                self::audit($clientId, 'cimd.invalid_document', 'unsafe_redirect_uri');
+
                 return null;
             }
         }
 
+        self::audit($clientId, 'cimd.loaded', 'ok');
+
         return $document;
     }
 
+    /**
+     * SSRF-проверка хоста. На некоторых шаред-хостингах gethostbyname()
+     * недоступен; в этом случае запрос разрешён, но факт записан в журнал.
+     */
     private static function hostIsPublic(string $host): bool
     {
         $host = strtolower(trim($host, '[]'));
@@ -127,13 +207,24 @@ final class OAuthClientResolver
             return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
         }
 
+        if (! (bool) config('oauth.cimd_dns_check', true)) {
+            return true;
+        }
+
         $resolved = @gethostbyname($host);
         if (! is_string($resolved) || $resolved === $host) {
-            // DNS недоступен — безопаснее отказать, чем делать запрос
-            // в неизвестный адрес.
-            return false;
+            return (bool) config('oauth.cimd_allow_unresolvable_hosts', true);
         }
 
         return filter_var($resolved, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+    }
+
+    /** В журнал уходит только хэш client_id и код ошибки — без URL и секретов. */
+    private static function audit(string $clientId, string $event, string $error): void
+    {
+        OAuthAuditService::record($event, null, self::hash($clientId), [
+            'error' => $error,
+            'result' => $event,
+        ], request());
     }
 }

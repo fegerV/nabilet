@@ -281,6 +281,12 @@ final class OAuthAuthorizeController extends Controller
 
     private function errorPage(string $message): View
     {
-        return view('oauth::error', ['message' => $message]);
+        // RFC 9207: iss должен присутствовать и в error-ответах. Когда
+        // redirect_uri непригоден (неизвестный клиент/подмена), безопасно
+        // показывать страницу — но iss всё равно объявляем явно.
+        return view('oauth::error', [
+            'message' => $message,
+            'iss' => OAuthIssuer::issuer(),
+        ]);
     }
 }

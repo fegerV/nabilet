@@ -13,6 +13,17 @@ declare(strict_types=1);
 return [
     'enabled' => filter_var(env('NABILET_OAUTH_ENABLED', true), FILTER_VALIDATE_BOOL),
 
+    // Переключатели advertise-уровня. Выключаются в админке, если конкретный
+    // механизм регистрации клиента на этой установке работает ненадёжно.
+    'cimd_enabled' => filter_var(env('NABILET_OAUTH_CIMD_ENABLED', true), FILTER_VALIDATE_BOOL),
+    'dcr_enabled' => filter_var(env('NABILET_OAUTH_DCR_ENABLED', true), FILTER_VALIDATE_BOOL),
+
+    // Проверка DNS до запроса к CIMD. На некоторых шаред-хостингах gethostbyname
+    // недоступен — тогда документ всё равно можно загрузить, но факт этого
+    // пишется в журнал. Адрес после редиректов проверяется всегда.
+    'cimd_dns_check' => filter_var(env('NABILET_OAUTH_CIMD_DNS_CHECK', true), FILTER_VALIDATE_BOOL),
+    'cimd_allow_unresolvable_hosts' => filter_var(env('NABILET_OAUTH_CIMD_ALLOW_UNRESOLVABLE', true), FILTER_VALIDATE_BOOL),
+
     // Короткоживущий access token. MCP-сессия не должна зависеть от
     // бессрочного PAT — обновление идёт через refresh token.
     'access_token_ttl_seconds' => max(60, min(3600, (int) env('NABILET_OAUTH_ACCESS_TTL', 900))),

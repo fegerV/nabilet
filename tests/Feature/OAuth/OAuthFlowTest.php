@@ -7,10 +7,12 @@ namespace Tests\Feature\OAuth;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Nabilet\Modules\Core\Users\Models\User;
 use Nabilet\Modules\OAuth\Domain\Pkce;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
+use Nabilet\Modules\OAuth\Support\OAuthSettings;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
 use Nabilet\Modules\OAuth\Support\OAuthTokenService;
 use Tests\TestCase;
@@ -62,6 +64,59 @@ final class OAuthFlowTest extends TestCase
         $this->assertStringNotContainsString('<FilesMatch "^\\.">', $htaccess);
         $this->assertStringContainsString('\\.env', $htaccess);
         $this->assertStringContainsString('Require all denied', $htaccess);
+    }
+
+    public function test_cimd_client_completes_authorization_and_token_exchange(): void
+    {
+        $url = 'https://chatgpt.com/oauth/client.json';
+        Http::fake([
+            $url => Http::response([
+                'client_id' => $url,
+                'client_name' => 'ChatGPT',
+                'redirect_uris' => [self::REDIRECT],
+                'grant_types' => ['authorization_code', 'refresh_token'],
+                'response_types' => ['code'],
+                'token_endpoint_auth_method' => 'private_key_jwt',
+                'token_endpoint_auth_methods_supported' => ['none', 'private_key_jwt'],
+                'jwks_uri' => 'https://chatgpt.com/oauth/jwks.json',
+            ]),
+        ]);
+
+        $client = OAuthClientResolver::resolve($url);
+        $this->assertNotNull($client);
+        $this->assertSame('cimd', $client->type);
+        Http::assertSentCount(1); // документ кешируется в oauth_clients
+
+        $verifier = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        [$nonce, $params] = $this->startAuthorization(['client_id' => $url], Pkce::challenge($verifier), 'mcp:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $this->assertSame(OAuthIssuer::issuer(), $query['iss']);
+
+        $tokens = $this->exchange(['client_id' => $url], (string) $query['code'], $verifier, $params['resource'])
+            ->assertOk()->json();
+        $this->assertNotEmpty($tokens['access_token']);
+    }
+
+    public function test_cimd_and_dcr_toggles_change_advertised_metadata(): void
+    {
+        OAuthSettings::set(OAuthSettings::CIMD, false);
+        OAuthSettings::set(OAuthSettings::DCR, false);
+
+        $server = $this->getJson('/.well-known/oauth-authorization-server')->assertOk()->json();
+        $this->assertArrayNotHasKey('client_id_metadata_document_supported', $server);
+        $this->assertArrayNotHasKey('registration_endpoint', $server);
+
+        $this->postJson('/oauth/register', [
+            'client_name' => 'Disabled', 'redirect_uris' => [self::REDIRECT],
+        ])->assertStatus(400)->assertJsonPath('error', 'invalid_request');
+
+        OAuthSettings::set(OAuthSettings::CIMD, true);
+        OAuthSettings::set(OAuthSettings::DCR, true);
+        $server = $this->getJson('/.well-known/oauth-authorization-server')->assertOk()->json();
+        $this->assertTrue($server['client_id_metadata_document_supported']);
+        $this->assertSame(OAuthIssuer::registerEndpoint(), $server['registration_endpoint']);
     }
 
     public function test_unauthenticated_mcp_request_carries_resource_metadata_challenge(): void

@@ -1,4 +1,4 @@
-# OAuth 2.1 для MCP-сервера NABILET (1.17.2)
+# OAuth 2.1 для MCP-сервера NABILET (1.17.3)
 
 Сервер MCP может подключаться к ChatGPT и Codex через OAuth 2.1 без ручного
 Bearer-токена. Старый способ (`Authorization: Bearer <PAT>` с `agent:read`)
@@ -135,7 +135,7 @@ IP и User-Agent. Открытые токены, коды, `state` и `client_se
 
 ## Обновление существующей установки
 
-1. Обновите код до 1.17.2.
+1. Обновите код до 1.17.3.
 2. Выполните миграции: `php artisan migrate --force`. Создадутся пять таблиц
    `oauth_*`; существующие данные и билетная система не затрагиваются.
 3. `php artisan config:clear` — чтобы подхватить новый `config/oauth.php`.
@@ -151,6 +151,16 @@ IP и User-Agent. Открытые токены, коды, `state` и `client_se
 | Переменная | По умолчанию | Смысл |
 |---|---|---|
 | `NABILET_OAUTH_ENABLED` | `true` | выключение OAuth |
+| `NABILET_OAUTH_CIMD_ENABLED` | `true` | реклама и приём CIMD; при `false` клиенты идут через DCR |
+| `NABILET_OAUTH_DCR_ENABLED` | `true` | реклама и приём `/oauth/register` |
+| `NABILET_OAUTH_CIMD_DNS_CHECK` | `true` | DNS-проверка хоста до загрузки документа |
+| `NABILET_OAUTH_CIMD_ALLOW_UNRESOLVABLE` | `true` | разрешить загрузку, если `gethostbyname` недоступен (факт пишется в журнал) |
+
+Переключатели CIMD/DCR можно менять в админке без правки `.env`: они хранятся
+в таблице `oauth_settings` и перекрывают дефолты окружения. Там же есть
+проба CIMD по URL — она показывает, валиден ли URL, включён ли механизм,
+загрузился ли документ и какие redirect URI он объявляет. Секреты и токены
+в ответе и в журнале не присутствуют.
 | `NABILET_OAUTH_ACCESS_TTL` | `900` | время жизни access token, с |
 | `NABILET_OAUTH_REFRESH_TTL` | `1209600` | время жизни refresh token, с |
 | `NABILET_OAUTH_CODE_TTL` | `60` | время жизни authorization code, с |
@@ -168,7 +178,7 @@ IP и User-Agent. Открытые токены, коды, `state` и `client_se
 - `invalid_client` — `client_id` не найден и не является валидным CIMD URL.
 - `403 Forbidden` от Apache на `/.well-known/*` (а не JSON от Laravel) — в
   `public_html/.htaccess` стоял blanket-запрет `<FilesMatch "^\.">`, который
-  ловил компонент `.well-known`. С 1.17.2 запрет сужен до конкретных
+  ловил компонент `.well-known`. С 1.17.3 запрет сужен до конкретных
   чувствительных файлов, а discovery явно проксируется на `index.php`. Если на
   уже установленном сайте остался старый `.htaccess`, замените только этот
   файл — миграции и код перезаливать не нужно.

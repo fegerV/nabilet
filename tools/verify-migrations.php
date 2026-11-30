@@ -649,6 +649,7 @@ $knownExtensions = [
         'oauth_access_tokens',    // 1.17.0: access/refresh токены MCP, только хэши
         'oauth_consents',         // 1.17.0: согласия владельца на scopes
         'oauth_audit',            // 1.17.0: журнал решений OAuth (без секретов)
+        'oauth_settings',         // 1.17.2: переключатели CIMD/DCR из админки
     ],
     // Core-таблицы, заменённые VIEW и физически удалённые миграциями 1.5.0.
     // Запись self-ratcheting: если таблица снова появится в миграциях, actual

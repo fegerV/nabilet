@@ -29,6 +29,9 @@ final class OAuthRegisterController extends Controller
         if (! (bool) config('oauth.enabled', true)) {
             return response()->json(['error' => 'invalid_request', 'error_description' => 'OAuth disabled.'], 400);
         }
+        if (! \Nabilet\Modules\OAuth\Support\OAuthSettings::enabled(\Nabilet\Modules\OAuth\Support\OAuthSettings::DCR)) {
+            return $this->error('invalid_request', 'Dynamic client registration is disabled on this server.');
+        }
 
         $redirectUris = $request->input('redirect_uris');
         if (! is_array($redirectUris) || $redirectUris === []

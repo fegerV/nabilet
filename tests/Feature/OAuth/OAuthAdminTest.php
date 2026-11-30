@@ -84,6 +84,36 @@ final class OAuthAdminTest extends TestCase
         \Illuminate\Support\Facades\Http::assertSentCount(1);
     }
 
+    public function test_admin_can_toggle_registration_methods_and_probe_cimd_without_secrets(): void
+    {
+        $user = $this->user('probe@oauth.test', true, ['probe@oauth.test']);
+        $settings = $this->actingAs($user, 'api')->patchJson('/api/v1/admin/oauth/settings', [
+            'cimd_enabled' => false,
+            'dcr_enabled' => true,
+        ])->assertOk()->json('data');
+        $this->assertFalse($settings['cimd_enabled']);
+        $this->assertTrue($settings['dcr_enabled']);
+
+        $url = 'https://chatgpt.com/oauth/client.json';
+        \Illuminate\Support\Facades\Http::fake([
+            $url => \Illuminate\Support\Facades\Http::response([
+                'client_id' => $url,
+                'client_name' => 'ChatGPT',
+                'redirect_uris' => ['https://chatgpt.com/connector_platform_oauth_redirect'],
+            ]),
+        ]);
+        $probe = $this->actingAs($user, 'api')->postJson('/api/v1/admin/oauth/cimd/probe', ['url' => $url])
+            ->assertOk()->json('data');
+        $this->assertFalse($probe['enabled']);
+        $this->assertSame('feature_disabled', $probe['error']);
+        $this->assertStringNotContainsString('token', json_encode($probe));
+
+        $this->actingAs($user, 'api')->patchJson('/api/v1/admin/oauth/settings', [
+            'cimd_enabled' => true,
+            'dcr_enabled' => true,
+        ])->assertOk();
+    }
+
     public function test_cimd_document_with_mismatched_client_id_is_rejected(): void
     {
         $url = 'https://chatgpt.com/oauth/evil.json';

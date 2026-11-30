@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Routing\Controller;
 use Nabilet\Modules\OAuth\Domain\OAuthScope;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
+use Nabilet\Modules\OAuth\Support\OAuthSettings;
 
 /**
  * RFC 9728 Protected Resource Metadata и RFC 8414 Authorization Server Metadata.
@@ -29,20 +30,29 @@ final class OAuthMetadataController extends Controller
 
     public function authorizationServer(): JsonResponse
     {
-        return response()->json([
+        // Реклама механизмов регистрации включается только когда они реально
+        // работают на этой установке. Если CIMD сломан — убираем advertise и
+        // клиенты идут через DCR, не получая «Неизвестный OAuth-клиент».
+        $metadata = [
             'issuer' => OAuthIssuer::issuer(),
             'authorization_endpoint' => OAuthIssuer::authorizationEndpoint(),
             'token_endpoint' => OAuthIssuer::tokenEndpoint(),
-            'registration_endpoint' => OAuthIssuer::registerEndpoint(),
             'revocation_endpoint' => OAuthIssuer::revokeEndpoint(),
             'authorization_response_iss_parameter_supported' => true,
-            'client_id_metadata_document_supported' => true,
             'code_challenge_methods_supported' => ['S256'],
             'grant_types_supported' => ['authorization_code', 'refresh_token'],
             'response_types_supported' => ['code'],
             'token_endpoint_auth_methods_supported' => ['none'],
             'scopes_supported' => OAuthScope::all(),
             'revocation_endpoint_auth_methods_supported' => ['none'],
-        ])->withHeaders(['Cache-Control' => 'public, max-age=3600']);
+        ];
+        if (OAuthSettings::enabled(OAuthSettings::CIMD)) {
+            $metadata['client_id_metadata_document_supported'] = true;
+        }
+        if (OAuthSettings::enabled(OAuthSettings::DCR)) {
+            $metadata['registration_endpoint'] = OAuthIssuer::registerEndpoint();
+        }
+
+        return response()->json($metadata)->withHeaders(['Cache-Control' => 'public, max-age=60']);
     }
 }

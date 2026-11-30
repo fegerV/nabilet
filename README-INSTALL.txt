@@ -1,4 +1,4 @@
-NABILET 1.17.2 — установка на TimeWeb (shared hosting)
+NABILET 1.17.3 — установка на TimeWeb (shared hosting)
 =====================================================
 
 ГЛАВНОЕ: распаковывать архив нужно в КАТАЛОГ САЙТА, а НЕ в public_html.
@@ -17,7 +17,7 @@ NABILET 1.17.2 — установка на TimeWeb (shared hosting)
 Распаковка:
 
   cd /home/c/ce99429/DarAgent
-  unzip -q ~/nabilet-hosting-v1.17.2-*.zip
+  unzip -q ~/nabilet-hosting-v1.17.3-*.zip
   rm -f public_html/index.html
   chmod -R ug+w storage bootstrap/cache
 
@@ -29,7 +29,7 @@ NABILET 1.17.2 — установка на TimeWeb (shared hosting)
 
 После установки /install ОБЯЗАН отвечать 404 — это нормально и проверено в CI.
 Истинный признак исправной структуры: /robots.txt = 200 и /api/v1/health =
-JSON с "version":"1.17.2".
+JSON с "version":"1.17.3".
 
 
 ЕСЛИ РАСПАКОВАЛИ НЕ ТУДА (удвоилось public_html/public_html)
@@ -71,10 +71,10 @@ JSON с "version":"1.17.2".
 
 Проверка целостности (файл .sha256 лежит рядом с ZIP):
 
-  sha256sum -c nabilet-hosting-v1.17.2-*.zip.sha256
+  sha256sum -c nabilet-hosting-v1.17.3-*.zip.sha256
 
 Манифест подписан в CI (`signed=true`). Проверка подписи доступна в репозитории:
 
   php tools/verify-release-artifact.php \
-    --manifest=manifest.json --expected-version=1.17.2 \
+    --manifest=manifest.json --expected-version=1.17.3 \
     "--public-key=<путь к update-public.pem>" --check-signature

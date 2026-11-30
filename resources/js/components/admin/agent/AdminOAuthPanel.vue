@@ -19,6 +19,7 @@ interface Settings {
   ttl: Record<string, number>
   scopes: Record<string, string>
   checks: Record<string, boolean>
+  features: Record<string, boolean>
 }
 interface Client {
   id: number
@@ -82,6 +83,10 @@ const tabs = [
 ]
 
 const settings = ref<Settings | null>(null)
+const features = ref({ cimd_enabled: true, dcr_enabled: true })
+const probeUrl = ref('https://chatgpt.com/oauth/client.json')
+const probeResult = ref<Record<string, unknown> | null>(null)
+const savingFeatures = ref(false)
 const clients = ref<Client[]>([])
 const grants = ref<Grant[]>([])
 const consents = ref<Consent[]>([])
@@ -103,6 +108,7 @@ async function load(): Promise<void> {
     const path = tab.value
     if (path === 'overview') {
       settings.value = (await get<Settings>('/admin/oauth/settings')).data
+      features.value = { ...features.value, ...settings.value.features }
     } else if (path === 'clients') {
       clients.value = (await get<Client[]>('/admin/oauth/clients')).data
     } else if (path === 'grants') {
@@ -188,6 +194,34 @@ async function copy(text: string, title = 'Скопировано'): Promise<voi
   }
 }
 
+async function saveFeatures(): Promise<void> {
+  savingFeatures.value = true
+  try {
+    const res = await send<{ data: Record<string, boolean> }>('/admin/oauth/settings', 'PATCH', {
+      cimd_enabled: features.value.cimd_enabled,
+      dcr_enabled: features.value.dcr_enabled,
+    })
+    features.value = { ...features.value, ...res.data }
+    ui.notify('mint', 'Настройки сохранены')
+    await load()
+  } catch (e) {
+    ui.notify('rose', 'Ошибка', e instanceof Error ? e.message : 'Не удалось сохранить настройки')
+  } finally {
+    savingFeatures.value = false
+  }
+}
+
+async function probeCimd(): Promise<void> {
+  try {
+    const res = await send<{ data: Record<string, unknown> }>('/admin/oauth/cimd/probe', 'POST', {
+      url: probeUrl.value.trim(),
+    })
+    probeResult.value = res.data
+  } catch (e) {
+    ui.notify('rose', 'Ошибка', e instanceof Error ? e.message : 'Не удалось проверить CIMD')
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -224,6 +258,31 @@ onMounted(load)
             {{ name }}: {{ ok ? 'OK' : 'нет' }}
           </NBadge>
         </div>
+        <h4 class="mt-5 text-sm font-semibold text-content">Механизмы регистрации клиентов</h4>
+        <div class="mt-2 space-y-2 text-sm">
+          <label class="flex items-center gap-3 rounded-lg bg-surface-2 p-3">
+            <input v-model="features.cimd_enabled" type="checkbox" class="h-4 w-4 accent-brand-500">
+            <span class="text-content">CIMD — client_id как HTTPS URL с JSON-документом</span>
+          </label>
+          <label class="flex items-center gap-3 rounded-lg bg-surface-2 p-3">
+            <input v-model="features.dcr_enabled" type="checkbox" class="h-4 w-4 accent-brand-500">
+            <span class="text-content">DCR — динамическая регистрация через /oauth/register</span>
+          </label>
+          <p class="text-xs text-subtle">
+            Если CIMD работает ненадёжно — выключите его: сервер перестанет заявлять
+            <code>client_id_metadata_document_supported</code>, и клиенты перейдут на DCR.
+            Redirect URI, PKCE, resource и scopes проверяются в обоих режимах.
+          </p>
+          <NButton variant="primary" size="sm" :loading="savingFeatures" @click="saveFeatures">Сохранить</NButton>
+        </div>
+
+        <h4 class="mt-5 text-sm font-semibold text-content">Проверка CIMD-документа</h4>
+        <div class="mt-2 flex flex-wrap gap-2">
+          <input v-model="probeUrl" class="min-w-[280px] flex-1 rounded-lg border border-line bg-surface-2 px-3 py-2 font-mono text-xs text-content" placeholder="https://chatgpt.com/oauth/client.json">
+          <NButton variant="ghost" size="sm" @click="probeCimd">Проверить</NButton>
+        </div>
+        <pre v-if="probeResult" class="mt-2 overflow-x-auto rounded-lg bg-surface-2 p-3 text-xs text-content">{{ JSON.stringify(probeResult, null, 2) }}</pre>
+
         <h4 class="mt-5 text-sm font-semibold text-content">Scopes</h4>
         <ul class="mt-2 space-y-1 text-sm text-content">
           <li v-for="(label, scope) in settings.scopes" :key="scope">
@@ -299,6 +358,10 @@ onMounted(load)
     </template>
 
     <template v-else-if="tab === 'audit'">
+      <p class="text-xs text-subtle">
+        В журнал попадают только хэш client_id, scopes, коды ошибок и результат.
+        Токены, authorization code, state и секреты не записываются.
+      </p>
       <div class="overflow-x-auto rounded-xl border border-line bg-surface">
         <table class="w-full text-sm">
           <thead class="text-xs uppercase tracking-wide text-subtle">
