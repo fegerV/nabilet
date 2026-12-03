@@ -9,6 +9,7 @@
 | `fix/performance-benchmark` | `56df52f6` | `npm run bench`, замеры модели/сериализации на 500–20 000 мест; отчёт с реальными числами | Vitest 603, typecheck |
 | `fix/backup-preflight` | `0c667fbd` | единый `BackupVerifier` (ZIP, непустой SQL-дамп, нет `.env`/ZIP Slip, ключ+HMAC для `.enc`), подключён к `UpdatePreflight`, CLI и учение по восстановлению | PHPUnit `tests/Feature/Backups` + `tests/Feature/Updater`: 43 теста / 367 утверждений, PHPStan, lint |
 | `chore/repo-hygiene` | `e86cfa86` | локальная презентация добавлена в `.gitignore` (файл с диска не удалён) | — |
+| `fix/e2e-ci-guard` | `8cb841ac` | CI проверяет, что smoke-grep выбирает тест; исправлены селекторы/ожидание инсталлятора, полный цикл покупки вынесен под `E2E_FULL_FLOW=1` | Playwright `--list` выбирает 1 smoke-тест, Vitest 603, typecheck; API-части прогонялись на отдельной БД, браузер локально заблокирован (`ERR_NETWORK_ACCESS_DENIED`) |
 
 ## Замеры редактора (базовая линия)
 
@@ -20,7 +21,7 @@
 
 ## Осталось
 
-- Playwright в CI: конфиг и 2 сценария есть, job не подключён; нужен изолированный стенд и артефакты. См. `docs/PLAYWRIGHT-E2E-PLAN.md`.
+- Playwright: `browser-e2e` в `release-hosting.yml` прогоняет smoke-сценарий на свежей установке с отдельной MySQL и публикует trace/скриншоты. Полный цикл покупки и сценарий обновления остаются ручными: требуют подготовленного стенда и/или предыдущего релиза. См. `docs/PLAYWRIGHT-E2E-PLAN.md`.
 - AUD-023: витрина и письма всё ещё используют `/storage/...`; переход на `signed_url` требует выбора TTL для писем.
 - AUD-024/025: браузерные замеры Konva до рефакторинга `HallEditorPage.vue`.
 - Хостинг: подтвердить MySQL 8.0+ на целевом аккаунте TimeWeb и повторить учение на боевом бэкапе в отдельную БД; проверить мультизальные площадки (AUD-027).
