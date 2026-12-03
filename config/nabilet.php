@@ -230,6 +230,10 @@ return [
         // ранее выданные ссылки недействительными — это ожидаемо.
         'signing_key' => (string) env('NABILET_MEDIA_SIGNING_KEY', ''),
         'signed_url_ttl_seconds' => max(60, (int) env('NABILET_MEDIA_URL_TTL', 3600)),
+        // TTL для постеров в письмах: письмо могут открыть через дни, поэтому
+        // короткий TTL сломал бы картинку. Отдельный ключ позволяет держать
+        // сеансный TTL коротким, а письменный — длинным.
+        'signed_email_ttl_seconds' => max(3600, (int) env('NABILET_MEDIA_EMAIL_TTL', 2592000)),
     ],
 
     /*

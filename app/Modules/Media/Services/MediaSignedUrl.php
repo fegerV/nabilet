@@ -7,7 +7,7 @@ namespace Nabilet\Modules\Media\Services;
 use Nabilet\Core\Support\HmacSignature;
 
 /**
- * Подписанные URL для байтов медиа (AUD-023, pierwszy шаг миграции).
+ * Подписанные URL для байтов медиа (AUD-023, первый этап миграции).
  *
  * Сейчас файлы отдаются статикой по `/storage/...`, и доступ к ним определяет
  * только знание пути. Этот класс даёт capability-адрес с TTL: сервер сам

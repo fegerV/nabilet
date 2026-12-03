@@ -118,7 +118,10 @@ final class TicketEmailTemplateTest extends TestCase
         self::assertSame('Тестовый концерт', $data['event_name']);
         self::assertSame('Партер / Место 12', $data['seats']);
         self::assertSame('NB1.test-public-id.token.signature', $data['qr_payload']);
-        self::assertSame($this->baseUrl() . '/storage/events/posters/afisha.jpg', $data['poster_url']);
+        // Постер отдаётся подписанной ссылкой (AUD-023): абсолютный URL,
+        // ведущий на /api/v1/media/file с path/expires/signature.
+        self::assertStringStartsWith($this->baseUrl() . '/api/v1/media/file?path=', $data['poster_url']);
+        self::assertStringContainsString('&signature=', (string) $data['poster_url']);
         self::assertSame($this->baseUrl() . '/tickets', $data['ticket_url']);
 
         // И теперь — то, ради чего всё: билет в переменных письма.
@@ -133,7 +136,7 @@ final class TicketEmailTemplateTest extends TestCase
         self::assertStringContainsString('TCK-TEST-001', $html);
         self::assertStringContainsString('NB1.test-public-id.token.signature', $html);
         self::assertStringContainsString('Партер / Место 12', $html);
-        self::assertStringContainsString('events/posters/afisha.jpg', $html);
+        self::assertStringContainsString('/api/v1/media/file?path=', $html);
         self::assertStringContainsString('Открыть билет', $html);
 
         // Текстовая версия — не пустая и содержит и билет, и ссылку.
@@ -471,7 +474,7 @@ final class TicketEmailTemplateTest extends TestCase
 
         $html = (new TicketPurchasedMail($ticket, $data))->render();
 
-        self::assertStringContainsString('events/posters/afisha.jpg', $html);
+        self::assertStringContainsString('/api/v1/media/file?path=', $html);
         self::assertStringContainsString('Открыть билет', $html);
         self::assertStringContainsString($this->baseUrl() . '/tickets', $html);
 
@@ -579,6 +582,9 @@ final class TicketEmailTemplateTest extends TestCase
                 self::assertTrue(
                     str_starts_with($src, 'data:image/png;base64,')
                         || str_starts_with($src, $this->baseUrl() . '/')
+                        // Подписанная ссылка на нашу же медиатеку ведёт на абсолютный
+                        // адрес /api/v1/media/file (AUD-023) — это наш хост.
+                        || str_starts_with($src, $this->baseUrl() . '/api/v1/media/file?')
                         // inline-CID — ссылка внутри самого письма (билет-картинка),
                         // подписанный payload за её пределы не уходит, поэтому это
                         // не «чужой адрес» в смысле утечки.
