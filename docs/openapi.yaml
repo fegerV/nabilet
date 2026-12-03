@@ -1832,6 +1832,33 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /api/v1/media/file:
+    get:
+      tags: [Media]
+      summary: Download a media byte stream through a signed capability URL
+      operationId: getSignedMediaFile
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { type: string, maxLength: 2048 }
+        - name: expires
+          in: query
+          required: true
+          schema: { type: integer }
+        - name: signature
+          in: query
+          required: true
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: File bytes (image or PDF)
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
   /api/v1/media:
     get:
       tags: [Media]

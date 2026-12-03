@@ -226,6 +226,10 @@ return [
      */
     'media' => [
         'disk' => env('MEDIA_DISK', 'public'),
+        // Ключ подписи capability-URL: пусто → APP_KEY. Ротация делает
+        // ранее выданные ссылки недействительными — это ожидаемо.
+        'signing_key' => (string) env('NABILET_MEDIA_SIGNING_KEY', ''),
+        'signed_url_ttl_seconds' => max(60, (int) env('NABILET_MEDIA_URL_TTL', 3600)),
     ],
 
     /*
