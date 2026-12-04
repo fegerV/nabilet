@@ -176,8 +176,10 @@ class TicketGeneratorService
             'unique_hash' => (string) $ticket->public_id,
             // Афиша — из мероприятия, не из макета: макет описывает раскладку,
             // а картинка у каждого мероприятия своя (см. план §4.2). Постер
-            // лежит в `storage/app/public`, поэтому URL идёт через `/storage/`.
-            'poster_url' => AssetUrl::storageOrNull($event?->poster),
+            // отдаётся ПОДПИСАННОЙ ссылкой с TTL (AUD-023), а не публичным
+            // `/storage/...`: письмо можно открыть через дни, поэтому TTL берётся
+            // отдельный, длинный. Пустой постер → null.
+            'poster_url' => $this->signedPosterUrl($event?->poster),
             'ticket_url' => $this->ticketUrl(),
             // Готовый QR как data-URI. Один источник для ОБОИХ писем — и для
             // живого пути (`OrderNotificationData`), и для шаблона
@@ -297,6 +299,29 @@ class TicketGeneratorService
     private function ticketUrl(): string
     {
         return url('/tickets');
+    }
+
+    /**
+     * Подписанный URL постера мероприятия для письма (AUD-023).
+     *
+     * Постер лежит в `storage/app/public`, но в письме он не должен уходить
+     * как публичный `/storage/...`: письмо живёт дольше, чем сеансная ссылка,
+     * поэтому используется отдельный, длинный TTL. Пустой путь → `null`.
+     */
+    private function signedPosterUrl(?string $path): ?string
+    {
+        $path = trim((string) $path);
+        if ($path === '') {
+            return null;
+        }
+
+        $ttl = max(3600, (int) config('nabilet.media.signed_email_ttl_seconds', 2592000));
+        $link = app(\Nabilet\Modules\Media\Services\MediaSignedUrl::class)->make($path, $ttl);
+
+        // Письмо не живёт на том же хосте, что браузер: относительная /лка
+        // `/api/v1/media/file?...` не зарезолвится почтовым клиентом, поэтому
+        // подписанный URL обязательно делается абсолютным от `app.url`.
+        return url($link['url']);
     }
 
     /**
