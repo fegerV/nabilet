@@ -26,3 +26,7 @@
 - AUD-024/025: браузерные замеры Konva до рефакторинга `HallEditorPage.vue`.
 - Хостинг: подтвердить MySQL 8.0+ на целевом аккаунте TimeWeb и повторить учение на боевом бэкапе в отдельную БД; проверить мультизальные площадки (AUD-027).
 - Локальные ветки `fix/stabilization` (ahead 6), `main-before-carryover`, `remote-main-backup`, `sync-ticket-fixes` расходятся с `origin/main`; они не трогались — перед удалением или push нужно решение владельца.
+
+## Оставшиеся moderate dev-уязвимости (проверена совместимость)
+
+`npm audit` локально не выполним: bulk-endpoint уязвимостей и websearch заблокированы сетью. Проведён контролируемый эксперимент апгрейда `vue-tsc`/`@vue/language-core` 2→3 (`vue-tsc@^3.3.14`): **typecheck провалился** — десятки `TS2339 Property 'value' does not exist` в `SectionInspector.vue`/`AdminStorefrontPage.vue` из-за изменения типизации шаблонов в 3.x. Исправление потребовало бы правки рабочего кода с риском изменения рантайма. Апгрейд откачен, ветка удалена, `main` нетронут (vue-tsc `^2.1.10`). Решение: **остаёмся на 2.x**. Остаток — moderate dev-only уязвимости тулчейна, не попадающие в production-сборку (vite не включает vue-tsc/minimatch в рантайм-бандл).
