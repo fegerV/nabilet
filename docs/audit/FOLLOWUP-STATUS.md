@@ -5,7 +5,7 @@
 | Ветка | Коммит | Суть | Проверки |
 |---|---|---|---|
 | `fix/dependency-hardening` | `35fdce98` | `npm audit fix` без breaking-обновлений; high 4 → 0, moderate 10 → 7 | Vitest 603, typecheck, build — зелёные |
-| `fix/media-signed-url` | `cd5da7cc` | HMAC/TTL capability-URL для байтов медиа, защита от traversal, MIME и лимита 20 МБ; `signed_url` в ресурсе; OpenAPI в обеих копиях | PHPUnit ветки 1585 тестов / 7113 утверждений, 1 skip (PDF-QR без Chrome локально), `tests/run.php` 1094, PHPStan, Vitest, typecheck, build, все verifier’ы |
+| `fix/media-signed-url` | `cd5da7cc` → `c1713909` | HMAC/TTL capability-URL для байтов медиа, защита от traversal, MIME и лимита 20 МБ; `signed_url` в ресурсе; OpenAPI в обеих копиях; постер в письме переведён с `/storage/` на абсолютную подписанную ссылку с длинным TTL; заявлена зависимость Tickets→Media | PHPUnit ветки **1585 тестов / 7114 утверждений**, 1 skip (PDF-QR без Chrome), `tests/run.php` 1094, PHPStan, email-шаблон 21/21, tickets+media 84/84, modules graph, config, lint |
 | `fix/performance-benchmark` | `56df52f6` | `npm run bench`, замеры модели/сериализации на 500–20 000 мест; отчёт с реальными числами | Vitest 603, typecheck |
 | `fix/backup-preflight` | `0c667fbd` | единый `BackupVerifier` (ZIP, непустой SQL-дамп, нет `.env`/ZIP Slip, ключ+HMAC для `.enc`), подключён к `UpdatePreflight`, CLI и учение по восстановлению | PHPUnit `tests/Feature/Backups` + `tests/Feature/Updater`: 43 теста / 367 утверждений, PHPStan, lint |
 | `chore/repo-hygiene` | `e86cfa86` | локальная презентация добавлена в `.gitignore` (файл с диска не удалён) | — |
@@ -22,7 +22,7 @@
 ## Осталось
 
 - Playwright: `browser-e2e` в `release-hosting.yml` прогоняет smoke-сценарий на свежей установке с отдельной MySQL и публикует trace/скриншоты. Полный цикл покупки и сценарий обновления остаются ручными: требуют подготовленного стенда и/или предыдущего релиза. См. `docs/PLAYWRIGHT-E2E-PLAN.md`.
-- AUD-023: витрина и письма всё ещё используют `/storage/...`; переход на `signed_url` требует выбора TTL для писем.
+- AUD-023: письмо переведено на подписанную ссылку; витрина и `MediaAssetResource` всё ещё отдают `/storage/...` (ресурс дополнительно несёт `signed_url`). Оставшийся шаг — перевести витрину на `signed_url` с подходящим TTL.
 - AUD-024/025: браузерные замеры Konva до рефакторинга `HallEditorPage.vue`.
 - Хостинг: подтвердить MySQL 8.0+ на целевом аккаунте TimeWeb и повторить учение на боевом бэкапе в отдельную БД; проверить мультизальные площадки (AUD-027).
 - Локальные ветки `fix/stabilization` (ahead 6), `main-before-carryover`, `remote-main-backup`, `sync-ticket-fixes` расходятся с `origin/main`; они не трогались — перед удалением или push нужно решение владельца.
