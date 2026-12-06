@@ -35,6 +35,8 @@ export default defineConfig({
   timeout: 120_000,
   expect: { timeout: 15_000 },
   use: {
+    // A one-day self-signed certificate, only on the explicit loopback CI stand.
+    ignoreHTTPSErrors: process.env.E2E_REQUIRED === '1',
     baseURL: baseURL || 'http://127.0.0.1:8080',
     // Loopback may be blocked by the browser sandbox in restricted runners.
     launchOptions: { args: ['--no-sandbox', '--disable-dev-shm-usage'] },

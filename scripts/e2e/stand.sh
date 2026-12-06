@@ -4,6 +4,33 @@ set -euo pipefail
 : "${E2E_REQUIRED:?Required acceptance mode must be set}"
 test "$GITHUB_ACTIONS" = true
 test -f "$E2E_ARCHIVE"
+# The real installer requires HTTPS, including for disposable installations.
+sudo apt-get update -qq
+sudo apt-get install -y nginx
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
+  -addext 'subjectAltName=IP:127.0.0.1' \
+  -keyout "$RUNNER_TEMP/e2e.key" -out "$RUNNER_TEMP/e2e.crt" 2>/dev/null
+sudo cp "$RUNNER_TEMP/e2e.crt" /usr/local/share/ca-certificates/nabilet-e2e.crt
+sudo update-ca-certificates
+for pair in 8443:8088 8444:8089; do
+  tls=${pair%:*}; upstream=${pair#*:}
+  sudo tee "/etc/nginx/conf.d/e2e-$tls.conf" >/dev/null <<NGINX
+server {
+  listen 127.0.0.1:$tls ssl;
+  ssl_certificate $RUNNER_TEMP/e2e.crt;
+  ssl_certificate_key $RUNNER_TEMP/e2e.key;
+  client_max_body_size 132m;
+  location / {
+    proxy_pass http://127.0.0.1:$upstream;
+    proxy_set_header Host \$http_host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_read_timeout 300s;
+  }
+}
+NGINX
+done
+sudo nginx -t
+sudo service nginx restart
 php scripts/smoke/db-setup-smoke.php
 mysql -h 127.0.0.1 -P 3307 -uroot -prootpass <<'SQL'
 SET GLOBAL log_bin_trust_function_creators = 1;
@@ -14,12 +41,12 @@ SQL
 
 for kind in current previous; do
   if [ "$kind" = current ]; then
-    archive_dir="$RUNNER_TEMP/current-full"; port=8088; db=install_smoke
+    archive_dir="$RUNNER_TEMP/current-full"; port=8088; db=install_smoke; url="$E2E_BASE_URL"
   else
-    archive_dir="$RUNNER_TEMP/previous"; port=8089; db=upgrade_smoke
+    archive_dir="$RUNNER_TEMP/previous"; port=8089; db=upgrade_smoke; url="$E2E_UPGRADE_URL"
   fi
   export E2E_SITE_ROOT="$RUNNER_TEMP/e2e-$kind"
-  export E2E_INSTALL_URL="http://127.0.0.1:$port"
+  export E2E_INSTALL_URL="$url"
   export E2E_DATABASE="$db"
   test ! -e "$E2E_SITE_ROOT"
   mkdir "$E2E_SITE_ROOT"
