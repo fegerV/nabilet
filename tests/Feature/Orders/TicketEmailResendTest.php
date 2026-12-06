@@ -51,6 +51,18 @@ class TicketEmailResendTest extends TestCase
 
     private PaymentService $payments;
 
+    public function test_buyer_pdf_rejects_missing_short_and_foreign_cart_capabilities(): void
+    {
+        [$orderId] = $this->placeOrder();
+        $ticket = DB::table('tickets')->where('order_id', $orderId)->value('public_id');
+        $this->assertNotEmpty($ticket);
+        $url = '/api/v1/my-tickets/' . $ticket . '/pdf';
+        $this->getJson($url)->assertNotFound();
+        $this->getJson($url, $this->cartHeaders(self::FOREIGN_TOKEN))->assertNotFound();
+        $this->getJson($url, $this->cartHeaders('u1'))->assertNotFound();
+        $this->getJson('/api/v1/my-tickets', $this->cartHeaders())->assertOk()->assertJsonPath('data.0.id', $ticket);
+    }
+
     protected function setUp(): void
     {
         parent::setUp();

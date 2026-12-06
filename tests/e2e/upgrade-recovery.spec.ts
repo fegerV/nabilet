@@ -54,6 +54,7 @@ test.describe('previous release → backup → update-safe upgrade', () => {
     expect((await health.json()).version).toBe(process.env.E2E_CURRENT_VERSION)
     await page.goto(`${url}/`)
     await expect(page.getByText(f.title, { exact: true }).first()).toBeVisible()
+    await admin(page, url)
     await page.goto(`${url}/admin/orders`)
     await expect(page.locator('input[type=password]')).toHaveCount(0)
     expect((await request.get(`${url}/api/v1/admin/orders`, { headers })).ok()).toBeTruthy()

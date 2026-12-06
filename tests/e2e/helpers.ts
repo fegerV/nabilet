@@ -29,6 +29,11 @@ export async function admin(page: Page, url: string) {
   return { Authorization: `Bearer ${token}` }
 }
 export async function buy(page: Page, url: string, f: Fixture) {
+  // The buyer is a guest, independent of the administrator used for control.
+  await page.evaluate(() => {
+    localStorage.removeItem('nabilet_admin_token')
+    localStorage.removeItem('nabilet_admin_user')
+  })
   await page.goto(`${url}/`)
   await page.getByText(f.title, { exact: true }).first().click()
   const seat = page.getByRole('button', { name: new RegExp(`ряд ${f.row}, место ${f.number}.*свободно`) })
@@ -64,9 +69,10 @@ export async function decodePdf(file: string, f: Fixture, info: TestInfo) {
   expect(text).toContain(f.title)
   expect(text).toMatch(new RegExp(`Ряд\\s*${f.row}`, 'i'))
   expect(text).toMatch(new RegExp(`Место\\s*${f.number}`, 'i'))
-  const date = new Date(f.starts_at.replace(' ', 'T') + 'Z')
-  const day = new Intl.DateTimeFormat('ru-RU', { timeZone: f.timezone, day: '2-digit', month: '2-digit', year: 'numeric' }).format(date)
+  const [date, time] = f.starts_at.split(' ')
+  const day = date.split('-').reverse().join('.')
   expect(text).toContain(day)
+  expect(text).toContain(time.slice(0, 5))
   await info.attach('issued-ticket.pdf', { path: file, contentType: 'application/pdf' })
   return qr
 }
