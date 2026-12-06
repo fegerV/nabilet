@@ -15,9 +15,19 @@ import { money, dateFull, time } from '@/lib/format'
 import { findStatusMeta } from '@/lib/statusLabels'
 import type { TicketCard as TicketCardType } from '@/lib/types'
 import { cn } from '@/lib/cn'
+import { downloadTicketPdf } from '@/lib/tickets'
 
 const props = defineProps<{ ticket: TicketCardType }>()
 
+const downloading = ref(false)
+const pdfError = ref('')
+async function downloadPdf(): Promise<void> {
+  downloading.value = true
+  pdfError.value = ''
+  try { await downloadTicketPdf(props.ticket.id) }
+  catch (error) { pdfError.value = error instanceof Error ? error.message : 'Не удалось скачать PDF' }
+  finally { downloading.value = false }
+}
 const qrUrl = ref('')
 const qrFailed = ref(false)
 
@@ -114,6 +124,10 @@ const qrCaption = computed(
       </div>
 
       <!-- Полный макет билета (назначен мероприятию и билет действует). -->
+      <button v-if="ticket.status === 'issued'" type="button" :disabled="downloading"
+        class="mb-3 min-h-11 rounded-lg border border-line px-4 text-sm text-content"
+        @click="downloadPdf">{{ downloading ? 'Подготовка PDF…' : 'Скачать PDF' }}</button>
+      <p v-if="pdfError" role="alert" class="mb-3 text-sm text-rose-400">{{ pdfError }}</p>
       <TicketCanvas
         v-if="ticket.template && ticket.status === 'issued'"
         :config="ticket.template"

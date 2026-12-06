@@ -1,45 +1,65 @@
 import { expect, test } from '@playwright/test'
+import { createHash } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { admin, assertSale, buy, decodePdf, evidence, fixture, site, verify } from './helpers'
 
-/**
- * Сценарий 2 из docs/PLAYWRIGHT-E2E-PLAN.md.
- *
- * Требует подготовленного стенда с предыдущим релизом и тестовыми данными.
- * Переменные окружения задают версии и путь к архиву; без них тест пропускается.
- */
-test.describe('previous release → upgrade → verified recovery', () => {
-  const ready = Boolean(process.env.E2E_BASE_URL && process.env.E2E_PREVIOUS_RELEASE)
-
-  test.skip(!ready, 'Нужен стенд с предыдущим релизом (E2E_PREVIOUS_RELEASE)')
-
-  test('upgrade keeps commercial data and emergency recovery restores it', async ({ page, request }) => {
-    const health = await request.get('/api/v1/health')
-    expect(health.ok()).toBeTruthy()
-
-    // 1. Предыдущий релиз заполнен тестовыми коммерческими данными.
-    const ordersBefore = Number(process.env.E2E_KNOWN_ORDERS || 0)
-    expect(ordersBefore).toBeGreaterThan(0)
-
-    // 2. Резервная копия создается через админку/CLI стенда до обновления.
-    await page.goto('/admin/backups')
-    await page.getByRole('button', { name: /создать.*копию/i }).click()
-    await expect(page.getByText(/копия создана|success/i)).toBeVisible()
-
-    // 3. Обновление запускается через Admin Updates и завершается success.
-    await page.goto('/admin/updates')
-    await page.getByRole('button', { name: /проверить обновления/i }).click()
-    await page.getByRole('button', { name: /обновить/i }).click()
-    await expect(page.getByText(/завершено|success/i)).toBeVisible({ timeout: 180_000 })
-
-    // 4. Данные покупателей сохранились.
-    const after = await request.get('/api/v1/admin/orders?limit=1')
-    expect(after.ok()).toBeTruthy()
-
-    // 5. Аварийное восстановление и повторный smoke-тест.
-    const recovered = await request.post('/api/v1/admin/system/update/recover', {
-      data: { update_id: Number(process.env.E2E_UPDATE_ID || 1) },
+test.describe('previous release → backup → update-safe upgrade', () => {
+  test.skip(!process.env.E2E_BASE_URL, 'E2E_BASE_URL not set: no disposable stand selected')
+  test('@upgrade preserves sold tickets through the normal updater', async ({ page, request }, info) => {
+    test.setTimeout(600_000)
+    const url = process.env.E2E_UPGRADE_URL
+    const root = process.env.E2E_UPGRADE_ROOT
+    const archive = process.env.E2E_ARCHIVE
+    if (!url || !root || !archive || !process.env.E2E_PREVIOUS_RELEASE) throw new Error('Missing upgrade stand, previous release or update-safe ZIP')
+    const f = fixture(true)
+    const healthBefore = await (await request.get(`${url}/api/v1/health`)).json()
+    expect(healthBefore.version).toBe(process.env.E2E_PREVIOUS_RELEASE)
+    const headers = await admin(page, url)
+    await buy(page, url, f)
+    const before = site('snapshot', true)
+    assertSale(before, f)
+    // Previous release has no buyer PDF button; use its existing authorized download.
+    const pdf = await request.get(`${url}/api/v1/tickets/${before.tickets[0].id}/pdf`, { headers })
+    expect(pdf.status()).toBe(200)
+    const file = info.outputPath('previous-ticket.pdf')
+    writeFileSync(file, await pdf.body())
+    const qr = await decodePdf(file, f, info)
+    await verify(request, url, headers, qr, f, true)
+    const bytes = readFileSync(archive)
+    const checksum = createHash('sha256').update(bytes).digest('hex')
+    const upload = await request.post(`${url}/api/v1/admin/system/update/upload`, {
+      headers, multipart: { checksum, file: { name: 'update.zip', mimeType: 'application/zip', buffer: bytes } },
     })
-    expect([200, 202]).toContain(recovered.status())
-    await expect(page.getByText(/аварийное восстановление/i)).toBeVisible()
-    expect((await request.get('/api/v1/health')).ok()).toBeTruthy()
+    expect(upload.ok()).toBeTruthy()
+    const uploaded = (await upload.json()).data
+    const start = await request.post(`${url}/api/v1/admin/system/update/start`, {
+      headers, data: { source: 'upload', file: uploaded.file, checksum, version: process.env.E2E_CURRENT_VERSION, confirm_phrase: 'UPDATE' },
+    })
+    expect(start.status()).toBe(202)
+    execFileSync('php', ['artisan', 'queue:work', '--stop-when-empty', '--tries=1', '--timeout=180'], { cwd: root, timeout: 240_000 })
+    let status = site('update-status', true)
+    for (let i = 0; i < 12 && status.status !== 'done'; i++) {
+      execFileSync('php', ['artisan', 'nabilet:update:tick'], { cwd: root, timeout: 120_000 })
+      status = site('update-status', true)
+      expect(['failed', 'failed_after_swap', 'cancelled', 'rolled_back'], JSON.stringify(status)).not.toContain(status.status)
+    }
+    expect(status.status).toBe('done')
+    expect(status.backup_status).toBe('success_local')
+    expect(status.artifact_sha256).toBe(checksum)
+    const after = site('snapshot', true)
+    expect(after).toEqual(before)
+    const health = await request.get(`${url}/api/v1/health`)
+    expect(health.ok()).toBeTruthy()
+    expect((await health.json()).version).toBe(process.env.E2E_CURRENT_VERSION)
+    await page.goto(`${url}/`)
+    await expect(page.getByText(f.title, { exact: true }).first()).toBeVisible()
+    await page.goto(`${url}/admin/orders`)
+    await expect(page.locator('input[type=password]')).toHaveCount(0)
+    expect((await request.get(`${url}/api/v1/admin/orders`, { headers })).ok()).toBeTruthy()
+    await verify(request, url, headers, qr, f, true)
+    await evidence(info, 'upgrade-before', before)
+    await evidence(info, 'upgrade-after', after)
+    await evidence(info, 'update-result', status)
   })
 })

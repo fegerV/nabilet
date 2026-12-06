@@ -1,75 +1,34 @@
 import { expect, test } from '@playwright/test'
+import { admin, assertSale, buy, decodePdf, evidence, fixture, site, verify } from './helpers'
 
-/**
- * Сценарий 1 из docs/PLAYWRIGHT-E2E-PLAN.md.
- *
- * Запускается только с E2E_BASE_URL, указывающим на отдельный test-стенд
- * (отдельная БД, demo-платежи). Рабочая БД никогда не используется.
- */
 test.describe('clean install → ticket → refund', () => {
-  test.skip(!process.env.E2E_BASE_URL, 'E2E_BASE_URL не задан — тест-стенд не выбран')
-
-  test('administrator publishes a hall, buyer purchases and refunds a ticket', async ({ page, request }) => {
-    const adminEmail = process.env.E2E_ADMIN_EMAIL || 'admin@example.test'
-    const adminPassword = process.env.E2E_ADMIN_PASSWORD || 'password'
-
-    // 1. Чистая установка: health и закрытый installer.
-    const health = await request.get('/api/v1/health')
-    expect(health.ok()).toBeTruthy()
-    const installer = await request.get('/install')
-    expect(installer.status()).toBe(403)
-
-    // 2. Вход администратора.
-    await page.goto('/admin/login')
-    await page.getByLabel('Email').fill(adminEmail)
-    await page.getByLabel('Пароль').fill(adminPassword)
-    await page.getByRole('button', { name: /войти/i }).click()
-    await expect(page).toHaveURL(/\/admin/)
-
-    // 3. Площадка.
-    await page.goto('/admin/venues')
-    await page.getByRole('button', { name: /создать|новая площадка/i }).click()
-    await page.getByLabel('Название').fill('E2E Площадка')
-    await page.getByRole('button', { name: /сохранить/i }).click()
-    await expect(page.getByText('E2E Площадка')).toBeVisible()
-
-    // 4–6. Импорт схемы, сверка отчёта и публикация.
-    await page.goto('/admin/halls')
-    await page.getByRole('button', { name: /импорт/i }).click()
-    await page.locator('input[type=file]').setInputFiles('tests/Fixtures/hallplans/surgu.json')
-    await expect(page.getByText(/восстановлено/)).toBeVisible()
-    await page.getByRole('button', { name: /опубликовать/i }).click()
-    await expect(page.getByText(/опубликована/)).toBeVisible()
-
-    // 7. Мероприятие и сеанс.
-    await page.goto('/admin/events/create')
-    await page.getByLabel('Название').fill('E2E Концерт')
-    await page.getByLabel('Площадка').selectOption({ label: 'E2E Площадка' })
-    await page.getByRole('button', { name: /сохранить/i }).click()
-    await expect(page.getByText('E2E Концерт')).toBeVisible()
-
-    // 8. Шаблон билета (вертикальный) и назначение.
-    await page.goto('/admin/ticket-templates')
-    await expect(page.getByText(/шаблон/i).first()).toBeVisible()
-
-    // 9–11. Покупка в тестовом режиме, выпуск билета, PDF.
-    await page.goto('/')
-    await page.getByText('E2E Концерт').click()
-    await page.getByRole('button', { name: /билет/i }).first().click()
-    await page.getByRole('button', { name: /купить/i }).click()
-    await page.getByLabel('Email').fill('buyer@example.test')
-    await page.getByRole('button', { name: /оплатить/i }).click()
-    await expect(page.getByText(/билет оформлен/i)).toBeVisible()
-    const pdf = await page.waitForEvent('download')
-    expect(pdf.suggestedFilename()).toMatch(/\.pdf$/)
-
-    // 12. QR из PDF проверяется отдельным декодером в PHPUnit (TicketQrDecodeTest);
-    // здесь фиксируем, что страница билета содержит подписанный payload.
-    await expect(page.getByText(/NB1\./)).toBeVisible()
-
-    // 13. Возврат.
-    await page.goto('/admin/orders')
-    await page.getByRole('button', { name: /возврат/i }).first().click()
-    await expect(page.getByText(/возвращён/i)).toBeVisible()
+  test.skip(!process.env.E2E_BASE_URL, 'E2E_BASE_URL not set: no disposable stand selected')
+  test('@purchase buyer downloads a valid numbered ticket and refunds it', async ({ page, request }, info) => {
+    const url = process.env.E2E_BASE_URL!
+    const f = fixture()
+    expect((await request.get('/install')).status()).toBe(404)
+    expect((await request.get('/api/v1/health')).ok()).toBeTruthy()
+    const headers = await admin(page, url)
+    await buy(page, url, f)
+    const before = site('snapshot')
+    assertSale(before, f)
+    const download = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Скачать PDF', exact: true }).click()
+    const file = info.outputPath('ticket.pdf')
+    await (await download).saveAs(file)
+    const qr = await decodePdf(file, f, info)
+    expect(qr).toBe(before.tickets[0].qr_payload)
+    await verify(request, url, headers, qr, f, true)
+    expect(site('snapshot').tickets[0].used_at).toBeNull()
+    const refund = await request.post(`/api/v1/admin/orders/${before.orders[0].public_id}/refund`, {
+      headers, data: { reason: 'E2E возврат' },
+    })
+    expect(refund.ok()).toBeTruthy()
+    await verify(request, url, headers, qr, f, false)
+    const after = site('snapshot')
+    expect(after.tickets[0].used_at).toBeNull()
+    expect(after.orders[0].status).toBe('refunded')
+    await evidence(info, 'purchase-before-refund', before)
+    await evidence(info, 'purchase-after-refund', after)
   })
 })

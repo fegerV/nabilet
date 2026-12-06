@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test'
+import { existsSync } from 'node:fs'
 
 /**
  * Playwright E2E для NABILET.
@@ -12,13 +13,25 @@ import { defineConfig, devices } from '@playwright/test'
  * docs/PLAYWRIGHT-E2E-PLAN.md).
  */
 const baseURL = process.env.E2E_BASE_URL || ''
+if (process.env.E2E_REQUIRED) {
+  for (const key of ['E2E_BASE_URL', 'E2E_UPGRADE_URL', 'E2E_PREVIOUS_RELEASE', 'E2E_CURRENT_VERSION', 'E2E_SITE_ROOT', 'E2E_UPGRADE_ROOT', 'E2E_ARCHIVE', 'E2E_FIXTURE', 'E2E_UPGRADE_FIXTURE']) {
+    if (!process.env[key]) throw new Error(`Required hosting acceptance: missing ${key}`)
+  }
+  for (const key of ['E2E_BASE_URL', 'E2E_UPGRADE_URL']) {
+    if (new URL(process.env[key]!).hostname !== '127.0.0.1') throw new Error(`${key} must be loopback`)
+  }
+  for (const key of ['E2E_ARCHIVE', 'E2E_FIXTURE', 'E2E_UPGRADE_FIXTURE']) {
+    if (!existsSync(process.env[key]!)) throw new Error(`Required hosting acceptance: missing file ${key}`)
+  }
+}
 
 export default defineConfig({
   testDir: './tests/e2e',
   fullyParallel: false,
   workers: Number(process.env.E2E_WORKERS || 1),
   retries: Number(process.env.E2E_RETRIES || 0),
-  reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
+  forbidOnly: Boolean(process.env.E2E_REQUIRED),
+  reporter: [['./tests/e2e/required-reporter.ts'], ['json', { outputFile: 'test-results/results.json' }], ['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
   timeout: 120_000,
   expect: { timeout: 15_000 },
   use: {

@@ -14,8 +14,8 @@ declare(strict_types=1);
  * файлы обратно (см. docs/deploy-timeweb.md, раздел e2e).
  */
 
-$base = 'http://127.0.0.1:8088';
-$siteDir = __DIR__ . '/site';
+$base = getenv('E2E_INSTALL_URL') ?: 'http://127.0.0.1:8088';
+$siteDir = getenv('E2E_SITE_ROOT') ?: __DIR__ . '/site';
 $cookieJar = sys_get_temp_dir() . '/nabilet-smoke-cookies-' . getmypid() . '.txt';
 $csrfToken = '';
 $installKey = '';
@@ -123,7 +123,7 @@ check('несуществующий /storage/... уходит во фронт-к
 $creds = [
     'db_host' => '127.0.0.1',
     'db_port' => '3307',
-    'db_database' => 'install_smoke',
+    'db_database' => getenv('E2E_DATABASE') ?: 'install_smoke',
     'db_username' => 'installer',
     'db_password' => 'installerpass',
 ];
@@ -145,7 +145,7 @@ check('GET /install/log до установки -> 200 и массив entries',
 // Негативная установка: неверный пароль БД → INSTALL_FAILED, причина в журнале.
 $payload = $creds + [
     'app_name' => 'Nabilet Smoke',
-    'app_url' => 'https://daragent.ru',
+    'app_url' => getenv('E2E_INSTALL_URL') ?: 'https://daragent.ru',
     'timezone' => 'Europe/Moscow',
     'locale' => 'ru',
     'region' => 'Сургут',
@@ -232,7 +232,7 @@ check(
 
 $env = is_file($siteDir . '/.env') ? (string) file_get_contents($siteDir . '/.env') : '';
 check('.env записан', $env !== '');
-check('.env: APP_URL=https://daragent.ru', str_contains($env, 'APP_URL=https://daragent.ru'));
+check('.env: APP_URL matches installation', str_contains($env, 'APP_URL=' . $payload['app_url']));
 check('.env: DB_HOST=127.0.0.1 / DB_PORT=3307', str_contains($env, 'DB_HOST=127.0.0.1') && str_contains($env, 'DB_PORT=3307'));
 check('.env: DB_CHARSET/DB_COLLATION заполнены', str_contains($env, 'DB_CHARSET=utf8mb4') && str_contains($env, 'DB_COLLATION=utf8mb4_unicode_ci'));
 check('.env: APP_KEY сгенерирован', (bool) preg_match('/^APP_KEY=base64:.+/m', $env));
@@ -247,7 +247,7 @@ check('legacy-каталог install/ удалён после установки
 
 // БД: таблицы и переизданный CHECK
 $pdo = new PDO('mysql:host=127.0.0.1;port=3307', 'installer', 'installerpass', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-$pdo->exec('USE install_smoke');
+$pdo->exec('USE `' . str_replace('`', '``', $creds['db_database']) . '`');
 
 $tables = (int) $pdo->query('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()')->fetchColumn();
 check('таблиц в БД > 90 (миграции дошли до конца)', $tables > 90, 'tables=' . $tables);
@@ -271,7 +271,7 @@ check('админ-аккаунт создан', (int) $admin === 1);
 // правка версии релиза не должна требовать правки smoke-скрипта (иначе
 // проверка ломается ровно в релизном коммите, когда она нужнее всего).
 // Файл include'ить нельзя (там env() вне Laravel) — парсим строку `'version' =>`.
-$configText = (string) file_get_contents(__DIR__ . '/site/config/nabilet.php');
+$configText = (string) file_get_contents($siteDir . '/config/nabilet.php');
 preg_match("/'version'\s*=>\s*'([^']+)'/", $configText, $m);
 $expectedVersion = $m[1] ?? '';
 check('config/nabilet.php: версия прочитана', $expectedVersion !== '', $expectedVersion);
