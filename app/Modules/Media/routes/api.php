@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
 use Nabilet\Modules\Media\Http\Controllers\MediaController;
+use Nabilet\Modules\Media\Http\Controllers\MediaFileController;
 use Nabilet\Modules\Media\Http\Controllers\MediaFolderController;
 
 // Подключается централизованно из routes/api.php — префикс /api/v1 уже задан
@@ -15,6 +16,8 @@ use Nabilet\Modules\Media\Http\Controllers\MediaFolderController;
 // запрошен. С ограничением такой путь даёт 404. Ровно эта же ловушка уже
 // случалась в модуле Tickets.
 Route::prefix('media')->group(function (): void {
+    // Публичная выдача байтов по подписанной ссылке (TTL + HMAC), без сессии.
+    Route::get('/file', [MediaFileController::class, 'show']);
     // Чтение: контракт требует `bearerAuth` на всех пяти операциях, и здесь он
     // есть. Список и карточка файла доступны любому сотруднику с сессией.
     Route::middleware(['auth:api'])->group(function (): void {

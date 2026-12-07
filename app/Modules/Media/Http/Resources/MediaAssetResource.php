@@ -47,6 +47,10 @@ class MediaAssetResource extends JsonResource
             'disk' => (string) $asset->disk,
             'path' => (string) $asset->path,
             'url' => AssetUrl::storageRelative((string) $asset->path),
+            // capability-адрес с TTL для потребителей, которые не должны
+            // полагаться на публичный симлинк /storage (AUD-023).
+            'signed_url' => app(\Nabilet\Modules\Media\Services\MediaSignedUrl::class)
+                ->make((string) $asset->path, (int) config('nabilet.media.signed_url_ttl_seconds', 3600))['url'],
             'filename' => (string) $asset->filename,
             'mime_type' => (string) $asset->mime_type,
             'size_bytes' => (int) $asset->size_bytes,
