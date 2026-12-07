@@ -216,6 +216,8 @@ return Application::configure(basePath: dirname(__DIR__))
             'permission' => \Nabilet\Core\Http\Middleware\RequirePermission::class,
             'idempotent' => \Nabilet\Core\Http\Middleware\EnsureIdempotency::class,
             'admin' => \Nabilet\Core\Http\Middleware\EnsureAdminRole::class,
+            'agent.diagnostic' => \Nabilet\Modules\Agent\Http\Middleware\EnsureDiagnosticMcpEnabled::class,
+            'agent.mcp-log' => \Nabilet\Modules\Agent\Http\Middleware\LogMcpRequest::class,
         ]);
 
         // Trusted proxies so client IPs survive a load balancer / CDN. Without this
