@@ -6,6 +6,28 @@
 
 ## [Unreleased]
 
+## [1.17.6] - 2026-12-08
+
+### Added
+
+- **Диагностический MCP `/mcp-test`** без OAuth и токенов (только безопасные
+  инструменты `ping`, `get_server_time`, `get_mcp_protocol_version`); включается
+  в админке и автоматически отключается через 60 минут; rate limit.
+- **REST-API для GPT Actions** под персональным API-токеном: read-only
+  операции (ping, server-time, tools, events, orders, sales-summary) и
+  двухфазные подготовка/подтверждение опасных операций (refund,
+  publish-schema, create-event); самогенерируемая OpenAPI-схема на
+  `/api/v1/agent/openapi.json`.
+- **Безопасный журнал входящих MCP-запросов** (`mcp_request_logs`: метод,
+  маршрут, статус, время, результат, хэши источника; без токенов и тел).
+- Лимитеры `diagnostic-mcp` и `agent-rest`; конфигурация `config/agent.php`.
+
+### Tests
+
+- 9 новых Feature-тестов: диагностический MCP (404 при выкл., tools/list,
+  автоотключение, журнал) и REST API (401/403, read-only, подготовка возврата,
+  confirm, OpenAPI-схема).
+
 ## [1.17.5] - 2026-12-07
 
 ### Added
