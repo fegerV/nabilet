@@ -48,8 +48,9 @@ export async function buy(page: Page, url: string, f: Fixture) {
   const demo = page.waitForResponse(r => r.url().includes('/api/v1/payments/demo-pay'))
   await page.getByRole('button', { name: /^Оплатить/ }).click()
   expect((await demo).ok()).toBeTruthy()
-  await expect(page.getByRole('heading', { name: 'Билеты готовы' })).toBeVisible()
-  await page.getByRole('button', { name: 'Показать билеты' }).click()
+  const done = page.getByRole('heading', { name: 'Оплата прошла', exact: true })
+  await expect(done).toBeVisible()
+  await done.locator('..').getByRole('link', { name: 'Мои билеты', exact: true }).click()
   await expect(page.getByRole('heading', { name: f.title })).toBeVisible()
 }
 export function assertSale(snapshot: any, f: Fixture) {
