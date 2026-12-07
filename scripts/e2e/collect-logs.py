@@ -2,6 +2,7 @@
 import os
 import pathlib
 import re
+import subprocess
 
 root = pathlib.Path(os.environ['RUNNER_TEMP'])
 out = pathlib.Path('e2e-diagnostics')
@@ -16,4 +17,8 @@ for i, path in enumerate(paths):
     for secret in ('rootpass', 'installerpass', 'adminpass123'):
         text = text.replace(secret, '[redacted]')
     (out / f'{i}-{path.name}').write_text(text, encoding='utf-8')
-(out / 'source.txt').write_text(os.environ.get('GITHUB_SHA', '') + '\n', encoding='utf-8')
+(out / 'source.txt').write_text(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True), encoding='utf-8')
+for name in ('current-full', 'current-update', 'previous'):
+    manifest = root / name / 'manifest.json'
+    if manifest.is_file():
+        (out / f'{name}-manifest.json').write_bytes(manifest.read_bytes())

@@ -3,7 +3,7 @@ set -euo pipefail
 : "${RUNNER_TEMP:?Only run on an isolated Actions runner}"
 : "${E2E_REQUIRED:?Required acceptance mode must be set}"
 test "$GITHUB_ACTIONS" = true
-test -f "$E2E_ARCHIVE"
+test -f "$E2E_ARCHIVE" || { echo '::error::Missing required update-safe hosting archive (E2E_ARCHIVE)'; exit 1; }
 # The real installer requires HTTPS, including for disposable installations.
 sudo apt-get update -qq
 sudo apt-get install -y nginx
