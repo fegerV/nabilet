@@ -12,7 +12,8 @@
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "bench": "vitest bench --run"
   },
   "dependencies": {
     "@vue/test-utils": "^2.5.1",
