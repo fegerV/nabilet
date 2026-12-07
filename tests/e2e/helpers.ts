@@ -20,7 +20,7 @@ export function site(action: string, upgrade = false): any {
 }
 export async function admin(page: Page, url: string) {
   await page.goto(`${url}/admin/login`)
-  await page.getByLabel('Email', { exact: true }).fill('admin@smoke.local')
+  await page.getByRole('textbox', { name: 'Email', exact: true }).fill('admin@smoke.local')
   await page.locator('input[type=password]').first().fill('adminpass123')
   await page.getByRole('button', { name: /^войти$/i }).click()
   await expect(page.locator('input[type=password]')).toHaveCount(0)
@@ -40,10 +40,10 @@ export async function buy(page: Page, url: string, f: Fixture) {
   await seat.click()
   await expect(seat).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('button', { name: 'Далее', exact: true }).click()
-  await page.getByLabel('Имя и фамилия', { exact: true }).fill('Покупатель E2E')
-  await page.getByLabel('Телефон', { exact: true }).fill('+7 900 123-45-67')
-  await page.getByLabel('E-mail', { exact: true }).fill('buyer@example.test')
-  await page.getByLabel('E-mail ещё раз', { exact: true }).fill('buyer@example.test')
+  await page.getByRole('textbox', { name: 'Имя и фамилия', exact: true }).fill('Покупатель E2E')
+  await page.getByRole('textbox', { name: 'Телефон', exact: true }).fill('+7 900 123-45-67')
+  await page.getByRole('textbox', { name: 'E-mail', exact: true }).fill('buyer@example.test')
+  await page.getByRole('textbox', { name: 'E-mail ещё раз', exact: true }).fill('buyer@example.test')
   await page.getByLabel('Согласен с офертой и правилами посещения').check()
   const demo = page.waitForResponse(r => r.url().includes('/api/v1/payments/demo-pay'))
   await page.getByRole('button', { name: /^Оплатить/ }).click()
