@@ -65,6 +65,7 @@ for kind in current previous; do
   php scripts/smoke/smoke-install.php > "$RUNNER_TEMP/$kind-install.log" 2>&1
   cat >> "$E2E_SITE_ROOT/.env" <<'ENV'
 
+APP_ENV=testing
 PAYMENT_DEMO_MODE=true
 MAIL_MAILER=log
 QUEUE_CONNECTION=database

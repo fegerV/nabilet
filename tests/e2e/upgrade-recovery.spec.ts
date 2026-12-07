@@ -39,13 +39,16 @@ test.describe('previous release → backup → update-safe upgrade', () => {
     expect(start.status()).toBe(202)
     execFileSync('php', ['artisan', 'queue:work', '--stop-when-empty', '--tries=1', '--timeout=180'], { cwd: root, timeout: 240_000 })
     let status = site('update-status', true)
+    const backup = site('backup', true)
+    expect(backup.update_id).toBe(status.id)
+    expect(backup.size).toBeGreaterThan(0)
+    await evidence(info, 'full-backup', backup)
     for (let i = 0; i < 12 && status.status !== 'done'; i++) {
       execFileSync('php', ['artisan', 'nabilet:update:tick'], { cwd: root, timeout: 120_000 })
       status = site('update-status', true)
       expect(['failed', 'failed_after_swap', 'cancelled', 'rolled_back'], JSON.stringify(status)).not.toContain(status.status)
     }
     expect(status.status).toBe('done')
-    expect(status.backup_status).toBe('success_local')
     expect(status.artifact_sha256).toBe(checksum)
     const after = site('snapshot', true)
     expect(after).toEqual(before)

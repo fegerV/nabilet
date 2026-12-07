@@ -70,6 +70,23 @@ if ($action === 'seed') {
 } elseif ($action === 'update-status') {
     $update = DB::table('system_updates')->orderByDesc('id')->first();
     echo json_encode($update, JSON_THROW_ON_ERROR);
+} elseif ($action === 'backup') {
+    $state = json_decode((string) file_get_contents($root . '/storage/app/updates/local-backup.json'), true, 512, JSON_THROW_ON_ERROR);
+    if (($state['status'] ?? '') !== 'success') {
+        throw new RuntimeException('Full backup worker did not succeed');
+    }
+    $file = $root . '/storage/app/backups/' . basename($state['file']);
+    $zip = new ZipArchive();
+    if ($zip->open($file) !== true) {
+        throw new RuntimeException('Full backup ZIP is missing or unreadable');
+    }
+    $dump = $zip->getFromName('database.sql');
+    if (! is_string($dump) || ! str_contains($dump, 'INSERT INTO `tickets`') || ! str_contains($dump, 'INSERT INTO `orders`')) {
+        throw new RuntimeException('Full backup does not contain sold tickets and orders');
+    }
+    $zip->close();
+    echo json_encode(['update_id' => $state['update_id'], 'status' => $state['status'],
+        'sha256' => hash_file('sha256', $file), 'size' => filesize($file)], JSON_THROW_ON_ERROR);
 } else {
     throw new RuntimeException('Unknown E2E action');
 }
