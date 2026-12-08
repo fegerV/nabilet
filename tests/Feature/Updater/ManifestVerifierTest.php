@@ -77,6 +77,40 @@ final class ManifestVerifierTest extends TestCase
         }
     }
 
+    public function test_rotation_accepts_a_manifest_signed_by_previous_key(): void
+    {
+        // Старый ключ подписи, новый ключ подписи.
+        [$oldPrivate, $oldPublic] = $this->keys();
+        [$newPrivate, $newPublic] = $this->keys();
+
+        // В середине ротации доверяем обоим.
+        config(['updates.public_key' => $newPublic, 'updates.public_keys' => [$oldPublic], 'updates.channel' => 'stable']);
+
+        // Манифест, подписанный старым ключом, всё ещё принимается.
+        $oldSigned = $this->sign($this->manifest(str_repeat('a', 64)), $oldPrivate);
+        app(ManifestVerifier::class)->verify($oldSigned);
+
+        // Манифест, подписанный новым ключом, принимается.
+        $newSigned = $this->sign($this->manifest(str_repeat('a', 64)), $newPrivate);
+        app(ManifestVerifier::class)->verify($newSigned);
+    }
+
+    public function test_rotation_rejects_a_key_not_in_trusted_set(): void
+    {
+        [$oldPrivate, $oldPublic] = $this->keys();
+        [$newPrivate, $newPublic] = $this->keys();
+
+        // После завершения ротации старый ключ убран.
+        config(['updates.public_key' => $newPublic, 'updates.public_keys' => [], 'updates.channel' => 'stable']);
+
+        try {
+            app(ManifestVerifier::class)->verify($this->sign($this->manifest(str_repeat('a', 64)), $oldPrivate));
+            $this->fail('Отозванный ключ не должен приниматься.');
+        } catch (AppError $e) {
+            $this->assertSame('UPDATE_SIGNATURE_INVALID', $e->errorCode);
+        }
+    }
+
     public function test_incompatible_platform_and_channel_are_rejected(): void
     {
         [$private, $public] = $this->keys();

@@ -247,7 +247,8 @@ final class AgentDiagnostics
             'smtp' => ['configured' => $smtpHost !== ''],
             'updates' => [
                 'feed_configured' => $feed !== '',
-                'public_key_configured' => trim((string) config('updates.public_key', '')) !== '',
+                'public_key_configured' => trim((string) config('updates.public_key', '')) !== ''
+                    || (array) config('updates.public_keys', []) !== [],
             ],
             'note' => 'Показываются только факты наличия конфигурации; ключи и пароли не выдаются.',
         ];

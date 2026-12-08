@@ -24,9 +24,32 @@ return [
      * или base64 PEM (допускается и готовый PEM с \n). Пустой ключ означает,
      * что подписанные лентой релизы НЕ принимаются — принимается только ручная
      * загрузка с проверкой sha256 из .sha256-файла.
+     *
+     * Ротация: во время перехода можно указать несколько доверенных ключей —
+     * текущий (из `public_key` или первого элемента `public_keys`) и один-два
+     * предыдущих. Подпись манифеста принимается, если её подтверждает ХОТЯ БЫ
+     * ОДИН из них. После того как все установки получили новый ключ, старые
+     * убираются из `public_keys`.
      */
     'public_key' => (string) env('NABILET_UPDATE_PUBLIC_KEY',
         is_file(__DIR__ . '/update-public.pem') ? file_get_contents(__DIR__ . '/update-public.pem') : ''),
+
+    /*
+     * Дополнительные доверенные публичные ключи для ротации. JSON-массив строк
+     * (PEM или base64 DER) из `NABILET_UPDATE_PUBLIC_KEYS`. Не дублирует
+     * `public_key`; вместе они образуют полный набор доверенных ключей.
+     */
+    'public_keys' => (function (): array {
+        $raw = env('NABILET_UPDATE_PUBLIC_KEYS');
+        if (! is_string($raw) || trim($raw) === '') {
+            return [];
+        }
+        $decoded = json_decode(trim($raw), true);
+
+        return is_array($decoded)
+            ? array_values(array_filter(array_map('strval', $decoded), static fn (string $v): bool => trim($v) !== ''))
+            : [];
+    })(),
 
     'timeout_seconds' => max(5, min(60, (int) env('NABILET_UPDATE_TIMEOUT', 15))),
 
