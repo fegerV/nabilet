@@ -15,7 +15,7 @@ return [
      * HTTPS-лента с манифестом релиза. Пусто — лента выключена, доступна только
      * ручная загрузка архива через админку.
      */
-    'feed_url' => rtrim((string) env('NABILET_UPDATE_FEED_URL', ''), '/'),
+    'feed_url' => rtrim((string) env('NABILET_UPDATE_FEED_URL', 'https://github.com/fegerV/nabilet/releases/latest/download/manifest.json'), '/'),
 
     'channel' => (string) env('NABILET_UPDATE_CHANNEL', 'stable'),
 
@@ -25,7 +25,8 @@ return [
      * что подписанные лентой релизы НЕ принимаются — принимается только ручная
      * загрузка с проверкой sha256 из .sha256-файла.
      */
-    'public_key' => (string) env('NABILET_UPDATE_PUBLIC_KEY', ''),
+    'public_key' => (string) env('NABILET_UPDATE_PUBLIC_KEY',
+        is_file(__DIR__ . '/update-public.pem') ? file_get_contents(__DIR__ . '/update-public.pem') : ''),
 
     'timeout_seconds' => max(5, min(60, (int) env('NABILET_UPDATE_TIMEOUT', 15))),
 

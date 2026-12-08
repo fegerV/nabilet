@@ -1,0 +1,67 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nabilet\Modules\System\Services;
+
+/**
+ * Build identity of the code that is physically installed.
+ *
+ * `release.json` travels inside every release archive and is swapped together
+ * with the code. Reading it (instead of trusting only `config/nabilet.php`)
+ * lets the updater prove that the web runtime actually serves the bytes that
+ * were verified against the signed manifest, including the commit SHA.
+ *
+ * The file is optional for legacy archives: when it is absent the version
+ * falls back to config and the commit stays empty, which makes the stricter
+ * checks explicitly "unknown" rather than silently passing.
+ */
+final class InstalledRelease
+{
+    public const FILE = 'release.json';
+
+    /** @return array{version: string, commit: string, build_date: string, channel: string} */
+    public function identity(?string $root = null): array
+    {
+        $dir = rtrim($root ?? base_path(), '/\\');
+
+        return $this->read($dir) ?? [
+            'version' => (string) config('nabilet.version', '0.0.0'),
+            'commit' => '',
+            'build_date' => '',
+            'channel' => (string) config('updates.channel', 'stable'),
+        ];
+    }
+
+    /** @return array{version: string, commit: string, build_date: string, channel: string}|null */
+    public function read(string $dir): ?array
+    {
+        $path = $dir . '/' . self::FILE;
+        if (! is_file($path)) {
+            return null;
+        }
+
+        $raw = @file_get_contents($path);
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        if (! is_array($data)) {
+            return null;
+        }
+
+        $version = is_string($data['version'] ?? null) ? trim($data['version']) : '';
+        if (preg_match('/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/', $version) !== 1) {
+            return null;
+        }
+
+        $commit = is_string($data['commit_sha'] ?? null) ? strtolower(trim($data['commit_sha'])) : '';
+        if (preg_match('/^[a-f0-9]{7,64}$/', $commit) !== 1) {
+            $commit = '';
+        }
+
+        return [
+            'version' => $version,
+            'commit' => $commit,
+            'build_date' => is_string($data['build_date'] ?? null) ? trim($data['build_date']) : '',
+            'channel' => is_string($data['channel'] ?? null) ? trim($data['channel']) : '',
+        ];
+    }
+}

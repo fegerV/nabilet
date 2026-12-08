@@ -68,10 +68,11 @@ class SystemUpdate extends Model
             'error' => $this->error === null ? null : (string) $this->error,
             'started_at' => $this->started_at?->toIso8601String(),
             'finished_at' => $this->finished_at?->toIso8601String(),
+            'updated_at' => $this->updated_at?->toIso8601String(),
             'can_rollback' => in_array((string) $this->status, [
                 UpdateStatus::DONE,
                 UpdateStatus::FAILED_AFTER_SWAP,
-            ], true),
+            ], true) && app(\Nabilet\Modules\Updater\Services\UpdateJournal::class)->migrationState((int) $this->id) === 'not_started',
         ];
     }
 }

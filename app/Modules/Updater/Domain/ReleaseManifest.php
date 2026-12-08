@@ -31,6 +31,12 @@ final class ReleaseManifest
         public readonly array $fromVersions,
         public readonly int $migrations,
         public readonly string $signature,
+        /**
+         * Commit recorded by the builder. It is not part of the signed canonical
+         * bytes because the archive's own `release.json` carries it and the
+         * archive hash is signed; equality is checked after staging instead.
+         */
+        public readonly string $commit = '',
     ) {
     }
 
@@ -75,6 +81,7 @@ final class ReleaseManifest
             self::stringList($data['from_versions'] ?? [], 'from_versions'),
             self::intField($data, 'migrations'),
             isset($data['signature']) && is_string($data['signature']) ? $data['signature'] : '',
+            self::commitField($data['commit_sha'] ?? null),
         );
     }
 
@@ -134,6 +141,7 @@ final class ReleaseManifest
             ],
             'from_versions' => $this->fromVersions,
             'migrations' => $this->migrations,
+            'commit_sha' => $this->commit,
         ];
     }
 
@@ -157,6 +165,16 @@ final class ReleaseManifest
         }
 
         return (int) $value;
+    }
+
+    private static function commitField(mixed $value): string
+    {
+        if (! is_string($value)) {
+            return '';
+        }
+        $commit = strtolower(trim($value));
+
+        return preg_match('/^[a-f0-9]{7,64}$/', $commit) === 1 ? $commit : '';
     }
 
     /** @return list<string> */

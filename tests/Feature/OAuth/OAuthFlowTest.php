@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Nabilet\Modules\Core\Users\Models\User;
 use Nabilet\Modules\OAuth\Domain\Pkce;
+use Nabilet\Modules\OAuth\Support\CimdNetworkPolicy;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Nabilet\Modules\OAuth\Support\OAuthSettings;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
@@ -36,6 +37,17 @@ final class OAuthFlowTest extends TestCase
             'nabilet.platform_admins' => [self::EMAIL],
             'nabilet.single_tenant_admin' => false,
         ]);
+        // CIMD резолвит хост реальным DNS до сетевого запроса. Тесты не должны
+        // зависеть от сети CI: подменяем только резолвер, HTTPS-транспорт остаётся
+        // на Http::fake.
+        $this->app->instance(CimdNetworkPolicy::class, new class extends CimdNetworkPolicy {
+            public function addresses(string $host): array
+            {
+                $host = strtolower(trim($host, '[]'));
+
+                return str_ends_with($host, '.invalid') ? [] : ['93.184.216.34'];
+            }
+        });
         $this->staff();
     }
 
@@ -106,6 +118,17 @@ final class OAuthFlowTest extends TestCase
         $this->assertStringContainsString('Сессия авторизации истекла', (string) $response->getContent());
         $this->assertStringNotContainsString('Неизвестный OAuth-клиент', (string) $response->getContent());
         $this->assertStringContainsString(OAuthIssuer::issuer(), (string) $response->getContent());
+        $this->assertDatabaseHas('oauth_audit', ['event' => 'authorize.session_lost']);
+    }
+
+    public function test_expired_post_requests_do_not_redirect_without_authorization_context(): void
+    {
+        foreach (['/oauth/authorize/login', '/oauth/authorize'] as $endpoint) {
+            $this->post($endpoint, ['nonce' => str_repeat('b', 32), 'decision' => 'approve'])
+                ->assertOk()
+                ->assertSee('Сессия авторизации истекла')
+                ->assertHeaderMissing('Location');
+        }
         $this->assertDatabaseHas('oauth_audit', ['event' => 'authorize.session_lost']);
     }
 

@@ -15,6 +15,7 @@ use Nabilet\Core\Errors\AppError;
 use Nabilet\Core\Errors\ConflictError;
 use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Modules\System\Services\HealthProbe;
+use Nabilet\Modules\System\Services\InstalledRelease;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
 use Nabilet\Modules\Updater\Domain\UpdateStatus;
 use Nabilet\Modules\Updater\Models\SystemUpdate;
@@ -47,9 +48,17 @@ final class UpdateOrchestrator
     }
 
     /** @return array<string, mixed> */
-    public function check(): array
+    public function check(bool $force = false): array
     {
-        return $this->feed->check();
+        $release = app(InstalledRelease::class)->identity();
+        $result = $this->feed->check($force);
+        $result['current_commit'] = $release['commit'];
+        $result['executor_ready'] = $this->storage->heartbeatFresh();
+        $result['executor_message'] = $result['executor_ready']
+            ? 'Планировщик работает.'
+            : 'Планировщик не запускался больше трёх минут. Проверьте однократную настройку cron.';
+
+        return $result;
     }
 
     /**
@@ -98,6 +107,23 @@ final class UpdateOrchestrator
                 throw new ValidationError(['file' => ['Загруженный архив не найден.']]);
             }
             $this->downloader->verifyHash($path, $checksum);
+
+            // Подписанный пакет несёт манифест рядом с архивом. Версия берётся
+            // из манифеста, а не из тела запроса: клиент не должен выбирать,
+            // какой релиз устанавливается.
+            $uploaded = $this->storedUploadManifest($checksum);
+            if ($uploaded !== null) {
+                $this->verifier->verify($uploaded);
+                if (! hash_equals($uploaded->sha256, $checksum)) {
+                    throw new ValidationError(['checksum' => ['SHA-256 не совпадает с манифестом.']]);
+                }
+                if (! $uploaded->appliesTo($current)) {
+                    throw new ValidationError(['version' => ['Релиз не применим к установленной версии.']]);
+                }
+                if (! hash_equals($uploaded->version, $version)) {
+                    throw new ValidationError(['version' => ['Версия не совпадает с манифестом.']]);
+                }
+            }
         } else {
             throw new ValidationError(['source' => ['Неизвестный источник обновления.']]);
         }
@@ -124,17 +150,30 @@ final class UpdateOrchestrator
             'artifact_sha256' => (string) $update->artifact_sha256,
         ]);
 
+        if ($source === SystemUpdate::SOURCE_FEED) {
+            $this->journal->record((int) $update->id, 'release_selected', [
+                'status' => 'done',
+                'manifest' => $manifest->toArray() + ['signature' => $manifest->signature],
+            ]);
+        } elseif ($source === SystemUpdate::SOURCE_UPLOAD
+            && ($signed = $this->storedUploadManifest((string) $update->artifact_sha256)) !== null) {
+            $this->journal->record((int) $update->id, 'release_selected', [
+                'status' => 'done',
+                'manifest' => $signed->toArray() + ['signature' => $signed->signature],
+            ]);
+        }
+
         $backup = $this->preflight->backupState();
-        if ($backup['needs_run']) {
+        if ((bool) config('updates.require_backup', true)) {
             if ($backup['disk_connected']) {
-                RunBackupJob::dispatch('full', $actorId);
+                RunBackupJob::dispatch('full', $actorId)->onConnection(config('queue.default') === 'sync' ? 'database' : config('queue.default'));
                 $update->backup_status = 'queued';
                 $update->step = 'waiting_backup';
             } elseif ((bool) config('updates.allow_local_backup', true)) {
                 // Диск не подключён — делаем локальный полный бэкап в очередь,
                 // чтобы mysqldump не выполнялся внутри HTTP-запроса.
                 $this->localBackup->recordQueued((int) $update->id);
-                RunLocalBackupJob::dispatch((int) $update->id, $actorId);
+                RunLocalBackupJob::dispatch((int) $update->id, $actorId)->onConnection(config('queue.default') === 'sync' ? 'database' : config('queue.default'));
                 $update->backup_status = 'queued_local';
                 $update->step = 'waiting_backup';
             } else {
@@ -437,9 +476,16 @@ final class UpdateOrchestrator
     private function prepare(SystemUpdate $update): array
     {
         $backup = $this->preflight->backupState();
+        $remote = $this->backups->forAdmin()['last_run'] ?? [];
+        $remoteAt = strtotime((string) ($remote['at'] ?? ''));
+        $remoteReady = $update->backup_status === 'queued'
+            && ($remote['status'] ?? '') === 'success'
+            && ($remote['mode'] ?? '') === 'full'
+            && $remoteAt !== false && $update->created_at !== null
+            && $remoteAt >= $update->created_at->getTimestamp();
 
-        if ($backup['needs_run']) {
-            if ($backup['fresh']) {
+        if ((bool) config('updates.require_backup', true)) {
+            if ($remoteReady && $backup['fresh']) {
                 $update->backup_status = 'success';
                 $update->step = 'backup_ready';
                 $update->save();
@@ -489,11 +535,7 @@ final class UpdateOrchestrator
 
         $manifest = $this->manifestFor($update);
         if ($update->source === SystemUpdate::SOURCE_FEED) {
-            $latest = $this->feed->fetch();
-            $this->verifier->verify($latest);
-            if (! hash_equals($latest->sha256, (string) $update->artifact_sha256)) {
-                throw new AppError('Манифест релиза изменился после запуска обновления.', 'UPDATE_MANIFEST_CHANGED', 409);
-            }
+            $this->verifier->verify($manifest);
         }
 
         $checks = $this->preflight->check($manifest);
@@ -508,7 +550,7 @@ final class UpdateOrchestrator
         $sha = (string) $update->artifact_sha256;
 
         if ($update->source === SystemUpdate::SOURCE_FEED) {
-            $size = $this->downloader->download($this->downloader->artifactUrl((string) $update->artifact), $archive, $sha);
+            $size = $this->downloader->download($this->downloader->artifactUrl((string) $update->artifact, $manifest->version), $archive, $sha);
         } else {
             $size = $this->downloader->import(
                 $this->storage->uploads() . '/' . basename((string) $update->artifact),
@@ -517,11 +559,55 @@ final class UpdateOrchestrator
             );
         }
 
+        if ($update->source === SystemUpdate::SOURCE_FEED && $size !== $manifest->sizeBytes) {
+            throw new AppError('Размер архива не соответствует подписанному манифесту.', 'UPDATE_SIZE_MISMATCH', 422);
+        }
         $unpacked = $this->extractor->extract($archive, (int) $update->id);
+        $this->recordStagedIdentity($update, $manifest);
         $update->step = sprintf('staged (%d файлов, %.1f МБ)', $unpacked['entries'], round($size / 1024 / 1024, 1));
         $this->transition($update, UpdateStatus::READY, (string) $update->step);
 
         return ['handled' => true, 'status' => UpdateStatus::READY, 'message' => 'Архив подготовлен'];
+    }
+
+    /**
+     * Проверяет, что распакованный архив — именно тот релиз, который выбран.
+     *
+     * `release.json` лежит внутри архива, а хэш архива подписан в манифесте.
+     * Поэтому commit из архива доказуемо связан с подписью, хотя сам commit_sha
+     * не входит в канонические байты манифеста.
+     */
+    private function recordStagedIdentity(SystemUpdate $update, ReleaseManifest $manifest): void
+    {
+        $identity = app(InstalledRelease::class)->read($this->storage->staging((int) $update->id));
+        if ($identity === null) {
+            // Архивы до появления release.json: версию подтверждает config.
+            return;
+        }
+
+        if (! hash_equals((string) $update->to_version, $identity['version'])) {
+            throw new AppError(
+                'Версия внутри архива не совпадает с выбранным релизом.',
+                'UPDATE_ARCHIVE_VERSION_MISMATCH',
+                422,
+            );
+        }
+
+        $expected = strtolower($manifest->commit);
+        if ($expected !== '' && $expected !== 'unknown'
+            && ($identity['commit'] === '' || ! hash_equals($expected, $identity['commit']))) {
+            throw new AppError(
+                'Commit внутри архива не совпадает с подписанным манифестом.',
+                'UPDATE_ARCHIVE_COMMIT_MISMATCH',
+                422,
+            );
+        }
+
+        $this->journal->record((int) $update->id, 'archive_identity', [
+            'status' => 'done',
+            'version' => $identity['version'],
+            'commit' => $identity['commit'],
+        ]);
     }
 
     /** @return array{handled: bool, status: string, message: string} */
@@ -582,19 +668,25 @@ final class UpdateOrchestrator
     /** @return array{handled: bool, status: string, message: string} */
     private function verify(SystemUpdate $update): array
     {
-        $installed = (string) config('nabilet.version', '0.0.0');
+        $identity = app(InstalledRelease::class)->identity();
+        $installed = $identity['version'];
+        $installedCommit = $identity['commit'];
+        $expectedCommit = $this->expectedCommit((int) $update->id);
         $target = (string) $update->to_version;
         $healthy = ! in_array($this->probe->status(), [HealthProbe::DOWN, HealthProbe::ERROR], true);
         $filesOk = is_file(base_path('vendor/autoload.php')) && is_file(base_path('public_html/index.php'));
+        $commitOk = $expectedCommit === '' || hash_equals($expectedCommit, $installedCommit);
         $migrationState = $this->journal->migrationState((int) $update->id);
         $dbCompatible = ! in_array($migrationState, ['started', 'partial', 'uncertain'], true)
             && ! $this->hasPendingMigrations();
 
-        if (! hash_equals($target, $installed) || ! $healthy || ! $filesOk || ! $dbCompatible) {
+        if (! hash_equals($target, $installed) || ! $commitOk || ! $healthy || ! $filesOk || ! $dbCompatible) {
             $this->fail($update, sprintf(
-                'Проверка не прошла: версия %s, ожидалась %s, состояние зависимостей %s, миграции %s.',
+                'Проверка не прошла: версия %s, ожидалась %s, commit %s, ожидался %s, состояние зависимостей %s, миграции %s.',
                 $installed,
                 $target,
+                $installedCommit === '' ? '—' : $installedCommit,
+                $expectedCommit === '' ? '—' : $expectedCommit,
                 $this->probe->status(),
                 $migrationState . ($this->hasPendingMigrations() ? ' (есть неприменённые)' : ''),
             ), true);
@@ -602,7 +694,16 @@ final class UpdateOrchestrator
             return ['handled' => true, 'status' => UpdateStatus::FAILED_AFTER_SWAP, 'message' => 'Миграции не применены'];
         }
 
+        $http = app(UpdateHttpVerifier::class);
+        $checks = $http->verify($target, $expectedCommit);
+        $this->journal->record((int) $update->id, 'http_verified', ['status' => 'done', 'checks' => $checks]);
         $this->applier->maintenanceOff();
+        try {
+            $http->verify($target, $expectedCommit, false);
+        } catch (\Throwable $e) {
+            $this->applier->maintenanceOn();
+            throw $e;
+        }
         $this->journal->record((int) $update->id, 'complete', [
             'status' => 'done',
             'version' => $installed,
@@ -659,8 +760,88 @@ final class UpdateOrchestrator
         }
     }
 
+    /** Commit, который должен отдавать установленный код. */
+    private function expectedCommit(int $updateId): string
+    {
+        foreach (array_reverse($this->journal->entries($updateId)) as $entry) {
+            if (($entry['op'] ?? '') === 'archive_identity' && is_string($entry['commit'] ?? null)) {
+                return strtolower(trim((string) $entry['commit']));
+            }
+        }
+
+        return '';
+    }
+
+    private function storedUploadManifest(string $checksum): ?ReleaseManifest
+    {
+        $checksum = strtolower(trim($checksum));
+        if (preg_match('/^[a-f0-9]{64}$/', $checksum) !== 1) {
+            return null;
+        }
+        $path = $this->storage->uploads() . '/' . $checksum . '.manifest.json';
+        if (! is_file($path)) {
+            return null;
+        }
+        $data = json_decode((string) @file_get_contents($path), true);
+        if (! is_array($data)) {
+            return null;
+        }
+
+        try {
+            return ReleaseManifest::fromArray($data);
+        } catch (\InvalidArgumentException $e) {
+            report($e);
+
+            return null;
+        }
+    }
+
+    private function hasReleaseSelected(int $updateId): bool
+    {
+        foreach ($this->journal->entries($updateId) as $entry) {
+            if (($entry['op'] ?? '') === 'release_selected') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function manifestFor(SystemUpdate $update): ReleaseManifest
     {
+        if ($update->source === SystemUpdate::SOURCE_UPLOAD) {
+            $signed = $this->storedUploadManifest((string) $update->artifact_sha256);
+            if ($signed !== null) {
+                $this->verifier->verify($signed);
+                if (! hash_equals($signed->sha256, (string) $update->artifact_sha256)
+                    || ! hash_equals($signed->version, (string) $update->to_version)) {
+                    throw new AppError('Загруженный манифест не совпадает с выбранным релизом.', 'UPDATE_MANIFEST_CHANGED', 409);
+                }
+
+                return $signed;
+            }
+            if ($this->hasReleaseSelected((int) $update->id)) {
+                throw new AppError('Подписанный манифест загруженного пакета пропал. Запустите обновление заново.', 'UPDATE_MANIFEST_MISSING', 409);
+            }
+        }
+
+        if ($update->source === SystemUpdate::SOURCE_FEED) {
+            foreach ($this->journal->entries((int) $update->id) as $entry) {
+                if (($entry['op'] ?? '') !== 'release_selected' || ! is_array($entry['manifest'] ?? null)) {
+                    continue;
+                }
+                $manifest = ReleaseManifest::fromArray($entry['manifest']);
+                if (! hash_equals($manifest->sha256, (string) $update->artifact_sha256)
+                    || ! hash_equals($manifest->version, (string) $update->to_version)
+                    || ! hash_equals($manifest->artifact, (string) $update->artifact)) {
+                    throw new AppError('Выбранный релиз не совпадает с журналом.', 'UPDATE_MANIFEST_CHANGED', 409);
+                }
+
+                return $manifest;
+            }
+            // Legacy queued attempts must restart rather than invent requirements.
+            throw new AppError('Нет сохранённого подписанного манифеста. Запустите обновление заново.', 'UPDATE_MANIFEST_MISSING', 409);
+        }
         $sha = (string) $update->artifact_sha256;
 
         return new ReleaseManifest(

@@ -92,12 +92,12 @@ final class OAuthAuthorizeController extends Controller
         ]);
     }
 
-    public function login(Request $request): RedirectResponse
+    public function login(Request $request): View|RedirectResponse
     {
         $nonce = (string) $request->input('nonce', '');
         $params = $this->pending($nonce);
         if ($params === null) {
-            return redirect('/oauth/authorize')->with('oauth_error', 'Authorization request expired.');
+            return $this->expiredRequest($request);
         }
 
         $credentials = $request->validate([
@@ -114,6 +114,7 @@ final class OAuthAuthorizeController extends Controller
             return back()->with('oauth_error', 'Неверные данные или у пользователя нет прав администратора.');
         }
 
+        $request->session()->regenerate();
         $request->session()->put('oauth.subject_user_id', (int) $user->id);
         $request->session()->put('oauth.subject_nonce', $nonce);
         OAuthAuditService::record('authorize.login', (int) $user->id, $params['client_id_hash'], [
@@ -123,12 +124,12 @@ final class OAuthAuthorizeController extends Controller
         return redirect('/oauth/authorize?nonce=' . urlencode($nonce));
     }
 
-    public function decide(Request $request): RedirectResponse
+    public function decide(Request $request): View|RedirectResponse
     {
         $nonce = (string) $request->input('nonce', '');
         $params = $this->pending($nonce);
         if ($params === null) {
-            return redirect('/oauth/authorize')->with('oauth_error', 'Authorization request expired.');
+            return $this->expiredRequest($request);
         }
         $request->session()->forget('oauth.pending.' . $nonce);
 
@@ -317,6 +318,15 @@ final class OAuthAuthorizeController extends Controller
         $user = User::query()->find((int) $id);
 
         return $user !== null && StaffRole::isStaff($user) ? $user : null;
+    }
+
+    private function expiredRequest(Request $request): View
+    {
+        OAuthAuditService::record('authorize.session_lost', null, null, [
+            'error' => 'pending_request_missing',
+        ], $request);
+
+        return $this->errorPage('Сессия авторизации истекла или потеряна. Начните подключение заново из вашего MCP-клиента.');
     }
 
     private function errorPage(string $message): View

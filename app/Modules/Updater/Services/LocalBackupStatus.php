@@ -76,7 +76,9 @@ final class LocalBackupStatus
         return $at !== false
             && $at >= $startedAt->getTimestamp()
             && $file !== ''
-            && is_file(storage_path('app/backups/' . basename($file)));
+            && is_file(storage_path('app/backups/' . basename($file)))
+            && (new \Nabilet\Modules\Backups\Services\BackupVerifier((string) config('nabilet.backup.encryption_key', '')))
+                ->verify(storage_path('app/backups/' . basename($file)))['ok'];
     }
 
     public function isFailedFor(int $updateId, \DateTimeInterface $startedAt): bool

@@ -7,6 +7,7 @@ namespace Nabilet\Modules\System\Http\Controllers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Routing\Controller;
 use Nabilet\Modules\System\Services\HealthProbe;
+use Nabilet\Modules\System\Services\InstalledRelease;
 
 /**
  * `GET /api/v1/health` — единственная точка, по которой внешний наблюдатель
@@ -40,16 +41,20 @@ use Nabilet\Modules\System\Services\HealthProbe;
  */
 final class HealthController extends Controller
 {
-    public function show(HealthProbe $probe): JsonResponse
+    public function show(HealthProbe $probe, InstalledRelease $release): JsonResponse
     {
         $checks = $probe->checks();
+        $identity = $release->identity();
 
         return response()->json([
             'status' => $probe->status(),
             'database' => $checks['database']['state'],
             'redis' => $checks['redis']['state'],
             'queue' => $checks['queue']['state'],
-            'version' => (string) config('nabilet.version', '0.0.0'),
+            'version' => $identity['version'],
+            // Build identity, not a secret: the updater compares it with the
+            // signed release to prove which bytes the web runtime serves.
+            'commit' => $identity['commit'],
             'timestamp' => now()->toIso8601String(),
         ], $probe->httpCode());
     }

@@ -18,11 +18,8 @@ return [
     'cimd_enabled' => filter_var(env('NABILET_OAUTH_CIMD_ENABLED', true), FILTER_VALIDATE_BOOL),
     'dcr_enabled' => filter_var(env('NABILET_OAUTH_DCR_ENABLED', true), FILTER_VALIDATE_BOOL),
 
-    // Проверка DNS до запроса к CIMD. На некоторых шаред-хостингах gethostbyname
-    // недоступен — тогда документ всё равно можно загрузить, но факт этого
-    // пишется в журнал. Адрес после редиректов проверяется всегда.
-    'cimd_dns_check' => filter_var(env('NABILET_OAUTH_CIMD_DNS_CHECK', true), FILTER_VALIDATE_BOOL),
-    'cimd_allow_unresolvable_hosts' => filter_var(env('NABILET_OAUTH_CIMD_ALLOW_UNRESOLVABLE', true), FILTER_VALIDATE_BOOL),
+    // CIMD требует публичного DNS и cURL с закреплением проверенного IP.
+    // При недоступности безопасного транспорта используйте DCR/регистрацию клиента.
 
     // Короткоживущий access token. MCP-сессия не должна зависеть от
     // бессрочного PAT — обновление идёт через refresh token.
