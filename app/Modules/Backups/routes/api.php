@@ -23,6 +23,11 @@ Route::prefix('admin/backups')->middleware(['auth:api', 'admin', \Nabilet\Core\H
     Route::get('/remote', [BackupController::class, 'remote']);
     Route::post('/run', [BackupController::class, 'run']);
 
+    // Статус восстановления ДО /{file}, иначе строгий паттерн имени перехватит.
+    Route::get('/restore-status', [BackupController::class, 'restoreStatus']);
+    Route::post('/{file}/restore', [BackupController::class, 'restore'])
+        ->where('file', '[A-Za-z0-9._-]+');
+
     // Строгий паттерн имени файла дополнительно к проверке в контроллере.
     Route::get('/{file}', [BackupController::class, 'download'])
         ->where('file', '[A-Za-z0-9._-]+');

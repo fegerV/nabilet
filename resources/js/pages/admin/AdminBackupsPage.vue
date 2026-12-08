@@ -47,6 +47,20 @@ interface BackupSettings {
   }
 }
 
+interface RestoreStatus {
+  state: 'running' | 'done' | 'failed'
+  file: string | null
+  target: string | null
+  started_at?: string | null
+  finished_at?: string | null
+  result?: {
+    restored_database?: boolean
+    restored_files?: boolean
+    config_included?: boolean
+  } | null
+  error?: string | null
+}
+
 const MODES = [
   { value: 'db', label: 'Только база данных', hint: 'Ежедневно. Самое ценное: заказы, билеты, оплаты. Быстро и надёжно.' },
   { value: 'files', label: 'Только файлы', hint: 'Афиши, галереи, загруженные документы и конфигурация (.env — только при шифровании).' },
@@ -69,6 +83,12 @@ const starting = ref(false)
 const testing = ref(false)
 const downloading = ref<string | null>(null)
 const clientIdDraft = ref('')
+
+const restoreModal = ref<{ file: string; targets: string[] } | null>(null)
+const restoreTarget = ref<string>('full')
+const restoreAccepted = ref(false)
+const restoring = ref(false)
+const restoreStatus = ref<RestoreStatus | null>(null)
 
 const connected = computed(() => settings.value?.connected ?? false)
 const lastRun = computed(() => settings.value?.last_run ?? null)
@@ -218,7 +238,56 @@ async function download(name: string): Promise<void> {
   }
 }
 
-onMounted(load)
+/** Тип копии по имени: db_* → БД; files_* → файлы; full_* → всё. */
+function targetsFor(name: string): string[] {
+  if (name.startsWith('db_')) return ['database']
+  if (name.startsWith('files_')) return ['files']
+  if (name.startsWith('full_')) return ['database', 'files', 'full']
+  return []
+}
+
+function openRestore(f: BackupFile): void {
+  const targets = targetsFor(f.name)
+  if (targets.length === 0) {
+    ui.notify('sun', 'Неизвестный тип копии', 'Этот файл не похож на бэкап Nabilet.')
+    return
+  }
+  restoreTarget.value = targets.includes('full') ? 'full' : targets[0]
+  restoreAccepted.value = false
+  restoreModal.value = { file: f.name, targets }
+}
+
+async function confirmRestore(): Promise<void> {
+  if (!restoreModal.value || !restoreAccepted.value || restoring.value) return
+  restoring.value = true
+  try {
+    await send(`/admin/backups/${encodeURIComponent(restoreModal.value.file)}/restore`, 'POST', {
+      target: restoreTarget.value,
+      confirm: 'RESTORE',
+    })
+    ui.notify('sun', 'Восстановление запущено', 'Сайт временно на паузе. Результат появится в статусе.')
+    restoreModal.value = null
+    await loadRestoreStatus()
+  } catch (e) {
+    ui.notify('rose', 'Не удалось запустить восстановление', e instanceof Error ? e.message : String(e))
+  } finally {
+    restoring.value = false
+  }
+}
+
+async function loadRestoreStatus(): Promise<void> {
+  try {
+    const res = await get<RestoreStatus>('/admin/backups/restore-status')
+    restoreStatus.value = res.data
+  } catch {
+    restoreStatus.value = null
+  }
+}
+
+onMounted(() => {
+  void load()
+  void loadRestoreStatus()
+})
 </script>
 
 <template>
@@ -362,6 +431,7 @@ onMounted(load)
           <NButton variant="secondary" size="sm" :disabled="downloading === f.name" @click="download(f.name)">
             {{ downloading === f.name ? 'Скачивание…' : 'Скачать' }}
           </NButton>
+          <NButton variant="danger" size="sm" @click="openRestore(f)">Восстановить</NButton>
         </li>
       </ul>
     </section>
@@ -374,5 +444,61 @@ onMounted(load)
         <li v-for="r in remote" :key="r.path" class="px-5 py-2 font-mono text-xs text-muted">{{ r.name }}</li>
       </ul>
     </section>
+
+    <!-- Статус восстановления -->
+    <section v-if="restoreStatus" class="surface-card mt-5 border px-5 py-4"
+             :class="restoreStatus.state === 'done' ? 'border-mint-500/40' : restoreStatus.state === 'failed' ? 'border-rose-500/40' : 'border-sun-500/40'">
+      <div class="flex flex-wrap items-center gap-2 text-sm">
+        <span class="font-semibold text-content">Восстановление</span>
+        <NBadge :tone="restoreStatus.state === 'done' ? 'mint' : restoreStatus.state === 'failed' ? 'rose' : 'sun'">
+          {{ restoreStatus.state === 'done' ? 'Завершено' : restoreStatus.state === 'failed' ? 'Ошибка' : 'Выполняется' }}
+        </NBadge>
+        <span v-if="restoreStatus.file" class="font-mono text-xs text-subtle">{{ restoreStatus.file }}</span>
+        <span v-if="restoreStatus.target" class="text-xs text-subtle">· {{ restoreStatus.target }}</span>
+      </div>
+      <p v-if="restoreStatus.error" class="mt-2 text-sm text-rose-400">{{ restoreStatus.error }}</p>
+      <p v-else-if="restoreStatus.result" class="mt-2 text-xs text-muted">
+        База данных: {{ restoreStatus.result.restored_database ? 'восстановлена' : '—' }} ·
+        Файлы: {{ restoreStatus.result.restored_files ? 'восстановлены' : '—' }} ·
+        Конфиг в архиве: {{ restoreStatus.result.config_included ? 'есть (не применён)' : 'нет' }}
+      </p>
+      <p v-else-if="restoreStatus.state === 'running'" class="mt-2 text-xs text-sun-400">Идёт замена данных… обновите страницу позже.</p>
+    </section>
+
+    <!-- Модалка подтверждения восстановления -->
+    <div v-if="restoreModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" @click.self="restoreModal = null">
+      <div class="w-full max-w-lg rounded-2xl border border-line bg-surface p-6 shadow-2xl">
+        <h3 class="text-base font-semibold text-content">Восстановить из копии</h3>
+        <p class="mt-1 font-mono text-xs text-subtle">{{ restoreModal.file }}</p>
+
+        <div class="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/5 px-4 py-3 text-sm leading-relaxed text-rose-300">
+          Внимание! Текущие данные будут <b>заменены</b> данными из копии. Если после создания копии были новые
+          заказы, продажи или платежи — они будут потеряны. Сначала убедитесь, что это именно та точка,
+          которую нужно вернуть.
+        </div>
+
+        <div class="mt-4 space-y-2">
+          <label v-for="t in restoreModal.targets" :key="t" class="flex cursor-pointer items-center gap-3 rounded-xl border p-3"
+                 :class="restoreTarget === t ? 'border-brand-500 bg-brand-500/10' : 'border-line hover:bg-surface-2'">
+            <input type="radio" v-model="restoreTarget" :value="t" class="accent-brand-500" />
+            <span class="text-sm font-medium text-content">
+              {{ t === 'database' ? 'Только база данных' : t === 'files' ? 'Только файлы' : 'База + файлы' }}
+            </span>
+          </label>
+        </div>
+
+        <label class="mt-4 flex cursor-pointer items-start gap-3 rounded-xl border border-line p-3 hover:bg-surface-2">
+          <input type="checkbox" v-model="restoreAccepted" class="mt-1 accent-brand-500" />
+          <span class="text-sm text-muted">Я понимаю, что текущие данные будут заменены данными из копии.</span>
+        </label>
+
+        <div class="mt-5 flex flex-wrap gap-2">
+          <NButton variant="danger" :disabled="!restoreAccepted || restoring" :loading="restoring" @click="confirmRestore">
+            Восстановить
+          </NButton>
+          <NButton variant="ghost" :disabled="restoring" @click="restoreModal = null">Отмена</NButton>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

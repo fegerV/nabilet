@@ -1,0 +1,9 @@
+{
+    "state": "running",
+    "file": "db_test_2026-12-09.sql",
+    "target": "database",
+    "started_at": "2026-12-09T00:08:21+03:00",
+    "finished_at": null,
+    "result": null,
+    "error": null
+}

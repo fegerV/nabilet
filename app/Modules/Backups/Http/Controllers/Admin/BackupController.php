@@ -9,7 +9,10 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Nabilet\Core\Errors\NotFoundError;
 use Nabilet\Core\Errors\ValidationError;
+use Nabilet\Modules\Backups\Jobs\RestoreBackupJob;
 use Nabilet\Modules\Backups\Jobs\RunBackupJob;
+use Nabilet\Modules\Backups\Services\BackupRestoreService;
+use Nabilet\Modules\Backups\Services\BackupRestoreStatus;
 use Nabilet\Modules\Backups\Services\YandexDiskBackupService;
 use Nabilet\Modules\Backups\Services\YandexDiskSettings;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -35,6 +38,8 @@ final class BackupController extends Controller
     public function __construct(
         private readonly YandexDiskSettings $settings,
         private readonly YandexDiskBackupService $disk,
+        private readonly BackupRestoreService $restore,
+        private readonly BackupRestoreStatus $restoreStatus,
     ) {}
 
     /**
@@ -186,6 +191,61 @@ final class BackupController extends Controller
             'mode' => $mode,
             'message' => 'Бэкап поставлен в очередь. Результат появится в статусе последнего запуска.',
         ]], 202);
+    }
+
+    /**
+     * Восстановление из локального бэкапа.
+     *
+     * Как и создание бэкапа, это тяжёлая операция: она уходит в очередь
+     * (`RestoreBackupJob`), а этот запрос только валидирует архив и подтверждение
+     * и возвращает 202. Результат — в `GET /admin/backups/restore-status`.
+     */
+    public function restore(string $file, Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'target' => ['required', 'string', 'in:database,files,full'],
+            'confirm' => ['required', 'string'],
+        ]);
+
+        if (strtoupper(trim((string) $data['confirm'])) !== BackupRestoreService::CONFIRM) {
+            throw new ValidationError(['confirm' => ['Подтверждение введено неверно.']]);
+        }
+
+        // Проверяем существование и пригодность ДО постановки в очередь.
+        $details = $this->restore->details($file);
+        if (! $details['ok']) {
+            $failed = array_filter($details['checks'], static fn (array $c): bool => ! $c['ok']);
+            $reasons = array_map(static fn (array $c): string => $c['name'].': '.$c['detail'], $failed);
+
+            throw new ValidationError(['file' => ['Копия не прошла проверку: '.implode('; ', $reasons)]]);
+        }
+        if (! in_array((string) $data['target'], $details['targets'], true)) {
+            throw new ValidationError(['target' => ['Для этого архива недоступен режим '.$data['target'].'.']]);
+        }
+
+        RestoreBackupJob::dispatch($details['file'], (string) $data['target'], (int) $request->user()->getAuthIdentifier());
+        $this->restoreStatus->begin($details['file'], (string) $data['target']);
+
+        \Illuminate\Support\Facades\Log::channel('security')->info('Restore queued', [
+            'file' => $details['file'],
+            'target' => $data['target'],
+            'user_id' => $request->user()->getAuthIdentifier(),
+        ]);
+
+        return response()->json(['data' => [
+            'queued' => true,
+            'file' => $details['file'],
+            'target' => $data['target'],
+            'message' => 'Восстановление поставлено в очередь. Сайт будет временно на паузе.',
+        ]], 202);
+    }
+
+    /** Статус последнего восстановления (результат из очереди). */
+    public function restoreStatus(): JsonResponse
+    {
+        $data = $this->restoreStatus->read();
+
+        return response()->json(['data' => $data]);
     }
 
     /**

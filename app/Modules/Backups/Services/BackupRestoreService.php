@@ -1,0 +1,459 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nabilet\Modules\Backups\Services;
+
+use Nabilet\Core\Errors\NotFoundError;
+use Nabilet\Core\Errors\ValidationError;
+
+/**
+ * Восстановление из резервной копии.
+ *
+ * Бэкап считается существующим только когда его реально восстановили; поэтому
+ * механизм восстановления — обязательная часть контура бэкапов (ТЗ §72).
+ *
+ * Поддерживаются локальные копии трёх видов:
+ *   - `db_*.sql[.enc]`   — « дамп БД;
+ *   - `files_*.zip[.enc]` — архив файлов storage/public (+ отметка о конфиге);
+ *   - `full_*.zip[.enc]` — database.sql + storage_public (+ отметка о конфиге).
+ *
+ * Безопасность:
+ *   - путь и имя файла строго валидируются (только `storage/app/backups`);
+ *   - архив ПРОВЕРЯЕТСЯ (`BackupVerifier`) до любой деструктивной операции;
+ *   - дамп БД применяется через `mysql --defaults-extra-file` (пароль не едет
+ *     в командной строке) и только через обёртку с режимом обслуживания;
+ *   - извлечение файлов защищено от ZIP Slip повторной проверкой пути.
+ *
+ * Конфигурация (.env/APP_KEY) при восстановлении НЕ применяется автоматически:
+ * накат чужого конфига поверх работающей установки ломает шифрование и
+ * интеграции. Наличие конфига в архиве только сообщается в отчёте.
+ */
+final class BackupRestoreService
+{
+    public const DIR = 'backups';
+
+    public const CONFIRM = 'RESTORE';
+
+    public function __construct(private readonly BackupVerifier $verifier)
+    {
+    }
+
+    /**
+     * Безопасный абсолютный путь к локальному файлу бэкапа.
+     */
+    public function resolveLocalPath(string $file): string
+    {
+        $base = basename($file);
+        if ($base !== $file || preg_match('/^[A-Za-z0-9._-]+$/', $file) !== 1) {
+            throw new NotFoundError('Backup', $file);
+        }
+
+        $full = storage_path('app/' . self::DIR . '/' . $base);
+        if (! is_file($full)) {
+            throw new NotFoundError('Backup', $file);
+        }
+
+        return $full;
+    }
+
+    /**
+     * Проверка копии + сведения для интерфейса.
+     *
+     * @return array{ok: bool, file: string, type: string, targets: list<string>, checks: list<array{name:string,ok:bool,detail:string}>}
+     */
+    public function details(string $file): array
+    {
+        $path = $this->resolveLocalPath($file);
+        $type = $this->backupType($path);
+        $verified = $this->verifyCopy($path);
+
+        return [
+            'ok' => $verified['ok'],
+            'file' => basename($path),
+            'type' => $type,
+            'targets' => $this->targetsFor($type),
+            'checks' => $verified['checks'],
+        ];
+    }
+
+    /**
+     * Применить восстановление.
+     *
+     * @param  string  $file  имя файла в storage/app/backups
+     * @param  string  $scope  database | files | full
+     * @return array{restored_database: bool, restored_files: bool, archive: string, config_included: bool}
+     */
+    public function restore(string $file, string $scope): array
+    {
+        $path = $this->resolveLocalPath($file);
+        $type = $this->backupType($path);
+        $scope = strtolower(trim($scope));
+
+        $doDatabase = in_array($scope, ['database', 'full'], true) && in_array($type, ['database', 'full'], true);
+        $doFiles = in_array($scope, ['files', 'full'], true) && in_array($type, ['full', 'files'], true);
+
+        if (! $doDatabase && ! $doFiles) {
+            throw new ValidationError(['target' => ['Для этого архива недоступен выбранный режим восстановления.']]);
+        }
+
+        $verified = $this->verifyCopy($path);
+        if (! $verified['ok']) {
+            $failed = [];
+            foreach ($verified['checks'] as $check) {
+                if (! $check['ok']) {
+                    $failed[] = $check['name'].': '.$check['detail'];
+                }
+            }
+
+            throw new ValidationError(['file' => ['Архив не прошёл проверку перед восстановлением: '.implode('; ', $failed)]]);
+        }
+
+        $configIncluded = false;
+        if ($doDatabase) {
+            $configIncluded = $this->restoreDatabase($path);
+        }
+        if ($doFiles) {
+            $this->restoreFiles($path);
+        }
+
+        return [
+            'restored_database' => $doDatabase,
+            'restored_files' => $doFiles,
+            'archive' => basename($path),
+            'config_included' => $configIncluded,
+        ];
+    }
+
+    /** @return list<string> */
+    private function targetsFor(string $type): array
+    {
+        return match ($type) {
+            'database' => ['database'],
+            'full' => ['database', 'files', 'full'],
+            'files' => ['files'],
+            default => [],
+        };
+    }
+
+    /**
+     * Проверка пригодности копии к восстановлению с учётом её типа.
+     *
+     * ZIP-архивы (`full_*`, `files_*`) проверяются `BackupVerifier` (ZIP Slip,
+     * наличие и непустота дампа, отсутствие .env, лимиты). Сырые SQL-дампы
+     * (`db_*`) — проверкой структуры через `dumpLooksValid`.
+     *
+     * @return array{ok: bool, checks: list<array{name:string,ok:bool,detail:string}>}
+     */
+    private function verifyCopy(string $path): array
+    {
+        $current = $this->preparePlainFile($path);
+        $cleanup = $current !== $path ? [$current] : [];
+
+        try {
+            $head = (string) file_get_contents($current, false, null, 0, 4);
+            if ($head === "PK\x03\x04") {
+                return $this->verifier->verify($current);
+            }
+
+            $size = (int) filesize($current);
+            $valid = YandexDiskBackupService::dumpLooksValid($current);
+
+            return [
+                'ok' => $valid,
+                'checks' => [
+                    ['name' => 'file_exists', 'ok' => true, 'detail' => $current],
+                    ['name' => 'non_empty', 'ok' => $size > 0, 'detail' => (string) $size.' bytes'],
+                    ['name' => 'sql_structure', 'ok' => $valid, 'detail' => $valid ? 'CREATE TABLE найден' : 'нет структуры таблиц'],
+                ],
+            ];
+        } finally {
+            foreach ($cleanup as $tmp) {
+                if (is_file($tmp)) {
+                    @unlink($tmp);
+                }
+            }
+        }
+    }
+
+    private function backupType(string $path): string
+    {
+        $name = basename($path);
+        if (str_ends_with($name, '.enc')) {
+            $name = substr($name, 0, -4);
+        }
+
+        if (str_starts_with($name, 'db_')) {
+            return 'database';
+        }
+        if (str_starts_with($name, 'full_')) {
+            return 'full';
+        }
+        if (str_starts_with($name, 'files_')) {
+            return 'files';
+        }
+
+        return 'unknown';
+    }
+
+    /**
+     * Накатить дамп БД. Возвращает true, если в архиве был конфиг.
+     */
+    private function restoreDatabase(string $path): bool
+    {
+        $source = $this->resolveSqlSource($path);
+        $configIncluded = $source['config_included'];
+
+        $connection = (array) config('database.connections.mysql');
+        $dbName = (string) ($connection['database'] ?? '');
+        $dbUser = (string) ($connection['username'] ?? '');
+        $dbHost = (string) ($connection['host'] ?? '127.0.0.1');
+        $dbPort = (int) ($connection['port'] ?? 3306);
+        $dbPassword = (string) ($connection['password'] ?? '');
+
+        if ($dbName === '') {
+            throw new \RuntimeException('Database name is not configured; cannot restore.');
+        }
+
+        $credentialsFile = $this->writeCredentialsFile($dbHost, $dbPort, $dbUser, $dbPassword);
+
+        try {
+            $command = sprintf(
+                'mysql --defaults-extra-file=%s %s < %s',
+                escapeshellarg($credentialsFile),
+                escapeshellarg($dbName),
+                escapeshellarg($source['path']),
+            );
+            exec($command, $output, $exitCode);
+        } finally {
+            if (is_file($credentialsFile)) {
+                @unlink($credentialsFile);
+            }
+        }
+
+        foreach ($source['cleanup'] as $tmp) {
+            if (is_file($tmp)) {
+                @unlink($tmp);
+            }
+        }
+
+        if ($exitCode !== 0) {
+            throw new \RuntimeException("MySQL restore failed (exit {$exitCode})");
+        }
+
+        return $configIncluded;
+    }
+
+    /**
+     * Вернуть путь к «-файлу: простая копия, расшифрованная копия или
+     * database.sql, извлечённый из архива.
+     *
+     * @return array{path: string, cleanup: list<string>, config_included: bool}
+     */
+    private function resolveSqlSource(string $path): array
+    {
+        $cleanup = [];
+        $current = $this->preparePlainFile($path);
+        if ($current !== $path) {
+            $cleanup[] = $current;
+        }
+
+        $head = (string) file_get_contents($current, false, null, 0, 4);
+        if ($head === "PK\x03\x04") {
+            $zip = new \ZipArchive();
+            if ($zip->open($current) !== true) {
+                throw new \RuntimeException('Не удалось открыть архив при восстановлении БД.');
+            }
+            $sql = $zip->getFromName('database.sql');
+            $hasConfig = $zip->locateName('env.txt') !== false;
+            $zip->close();
+
+            if ($sql === false) {
+                throw new \RuntimeException('В архиве нет database.sql — накат БД невозможен.');
+            }
+
+            $tmp = tempnam(sys_get_temp_dir(), 'nabilet-restore-sql-');
+            if (file_put_contents($tmp, $sql) === false) {
+                throw new \RuntimeException('Не удалось сохранить временный дамп БД.');
+            }
+            $cleanup[] = $tmp;
+
+            return ['path' => $tmp, 'cleanup' => $cleanup, 'config_included' => $hasConfig];
+        }
+
+        return ['path' => $current, 'cleanup' => $cleanup, 'config_included' => false];
+    }
+
+    /**
+     * Восстановить файлы storage/public из архива.
+     */
+    private function restoreFiles(string $path): void
+    {
+        $current = $this->preparePlainFile($path);
+        $stage = sys_get_temp_dir() . '/nabilet-restore-files-' . bin2hex(random_bytes(6));
+
+        try {
+            if (! mkdir($stage, 0775, true) && ! is_dir($stage)) {
+                throw new \RuntimeException('Не удалось создать временный каталог восстановления.');
+            }
+
+            $zip = new \ZipArchive();
+            if ($zip->open($current) !== true) {
+                throw new \RuntimeException('Не удалось открыть архив при восстановлении файлов.');
+            }
+
+            $extracted = 0;
+            $prefix = 'storage_public/';
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $name = (string) $zip->getNameIndex($i);
+                if (! str_starts_with($name, $prefix)) {
+                    continue;
+                }
+                $relative = substr($name, strlen($prefix));
+                if ($relative === '' || str_starts_with($relative, '/') || str_contains($relative, '..')) {
+                    $zip->close();
+                    throw new \RuntimeException('Недопустимый путь внутри архива: '.$name);
+                }
+
+                $target = $stage . '/' . $relative;
+                if (str_ends_with($name, '/')) {
+                    if (! is_dir($target) && ! mkdir($target, 0775, true) && ! is_dir($target)) {
+                        $zip->close();
+                        throw new \RuntimeException('Не удалось создать каталог: '.$target);
+                    }
+                    continue;
+                }
+
+                $dir = dirname($target);
+                if (! is_dir($dir) && ! mkdir($dir, 0775, true) && ! is_dir($dir)) {
+                    $zip->close();
+                    throw new \RuntimeException('Не удалось создать каталог: '.$dir);
+                }
+
+                $data = $zip->getFromIndex($i);
+                if ($data === false || file_put_contents($target, $data) === false) {
+                    $zip->close();
+                    throw new \RuntimeException('Не удалось восстановить файл: '.$relative);
+                }
+                $extracted++;
+            }
+            $zip->close();
+
+            // Заменить содержимое storage/app/public на восстановленное.
+            $dest = storage_path('app/public');
+            $this->replaceDirectoryContents($stage, $dest);
+        } finally {
+            $this->deleteDirectory($stage);
+            if ($current !== $path) {
+                @unlink($current);
+            }
+        }
+    }
+
+    /**
+     * Расшифровать .enc во временный файл (если нужно). Возвращает путь к
+     * файлу, который можно читать как ZIP или SQL.
+     */
+    private function preparePlainFile(string $path): string
+    {
+        if (! str_ends_with($path, '.enc')) {
+            return $path;
+        }
+
+        $key = (string) config('nabilet.backup.encryption_key', '');
+        if ($key === '') {
+            throw new \RuntimeException('Ключ шифрования не задан — нельзя расшифровать .enc.');
+        }
+
+        $encryptor = new BackupEncryptor($key);
+        if (! $encryptor->verifyIntegrity($path)) {
+            throw new \RuntimeException('Нарушена целостность зашифрованного архива (HMAC).');
+        }
+
+        $plain = $encryptor->decrypt($path);
+
+        $tmp = tempnam(sys_get_temp_dir(), 'nabilet-restore-');
+        if ($tmp === false || file_put_contents($tmp, $plain) === false) {
+            throw new \RuntimeException('Не удалось сохранить расшифрованный архив.');
+        }
+
+        return $tmp;
+    }
+
+    private function writeCredentialsFile(string $host, int $port, string $user, string $password): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'nabilet_mysql_');
+        if ($path === false) {
+            throw new \RuntimeException('Cannot create a temporary credentials file for mysql restore');
+        }
+
+        file_put_contents($path, YandexDiskBackupService::credentialsFileContents($host, $port, $user, $password));
+        @chmod($path, 0600);
+
+        return $path;
+    }
+
+    /**
+     * Заменить содержимое $dest содержимым $source (без удаления самого $dest).
+     */
+    private function replaceDirectoryContents(string $source, string $dest): void
+    {
+        if (! is_dir($dest) && ! mkdir($dest, 0775, true) && ! is_dir($dest)) {
+            throw new \RuntimeException('Не удалось создать каталог: '.$dest);
+        }
+
+        // Очистить текущее содержимое.
+        foreach (scandir($dest) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dest . '/' . $entry;
+            is_dir($path) ? $this->deleteDirectory($path) : @unlink($path);
+        }
+
+        // Скопировать восстановленное.
+        foreach (scandir($source) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $src = $source . '/' . $entry;
+            $dst = $dest . '/' . $entry;
+            if (is_dir($src)) {
+                $this->copyDirectory($src, $dst);
+            } else {
+                copy($src, $dst);
+            }
+        }
+    }
+
+    private function copyDirectory(string $source, string $dest): void
+    {
+        if (! is_dir($dest) && ! mkdir($dest, 0775, true) && ! is_dir($dest)) {
+            throw new \RuntimeException('Не удалось создать каталог: '.$dest);
+        }
+        foreach (scandir($source) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $src = $source . '/' . $entry;
+            $dst = $dest . '/' . $entry;
+            if (is_dir($src)) {
+                $this->copyDirectory($src, $dst);
+            } else {
+                copy($src, $dst);
+            }
+        }
+    }
+
+    private function deleteDirectory(string $dir): void
+    {
+        if (! is_dir($dir)) {
+            return;
+        }
+        foreach (array_diff(scandir($dir) ?: [], ['.', '..']) as $entry) {
+            $path = $dir . '/' . $entry;
+            is_dir($path) ? $this->deleteDirectory($path) : @unlink($path);
+        }
+        @rmdir($dir);
+    }
+}
