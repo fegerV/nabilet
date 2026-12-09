@@ -16,6 +16,8 @@ Route::prefix('admin/backups')->middleware(['auth:api', 'admin', \Nabilet\Core\H
     // Яндекс.Диск и управление бэкапами — объявлены ДО /{file},
     // иначе строгий паттерн имени перехватил бы эти пути.
     Route::get('/settings', [BackupController::class, 'settings']);
+    Route::get('/schedule', [BackupController::class, 'schedule']);
+    Route::put('/schedule', [BackupController::class, 'saveSchedule']);
     Route::post('/yandex/client', [BackupController::class, 'saveClientId']);
     Route::post('/yandex/token', [BackupController::class, 'saveToken']);
     Route::post('/yandex/disconnect', [BackupController::class, 'disconnect']);

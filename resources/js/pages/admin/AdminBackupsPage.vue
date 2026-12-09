@@ -13,7 +13,9 @@ import { computed, onMounted, ref } from 'vue'
 import NButton from '@/components/ui/NButton.vue'
 import NInput from '@/components/ui/NInput.vue'
 import NBadge from '@/components/ui/NBadge.vue'
+import NCheckbox from '@/components/ui/NCheckbox.vue'
 import NPageHeader from '@/components/ui/NPageHeader.vue'
+import NSelect from '@/components/ui/NSelect.vue'
 import { get, send, upload } from '@/lib/api'
 import { useUiStore } from '@/stores/ui'
 import { humanSize } from '@/lib/format'
@@ -47,6 +49,22 @@ interface BackupSettings {
   }
 }
 
+interface BackupSchedule {
+  enabled: boolean
+  frequency: 'hourly' | 'every_6_hours' | 'daily' | 'weekly'
+  time: string
+  weekday: number
+  mode: 'db' | 'files' | 'full'
+  location: 'local' | 'yandex'
+  keep: number
+  encrypt: boolean
+  verify: boolean
+  notify_email: string
+  updated_at: string | null
+  frequency_labels: Record<string, string>
+  token_configured: boolean
+}
+
 interface RestoreStatus {
   state: 'running' | 'done' | 'failed'
   file: string | null
@@ -75,6 +93,8 @@ const files = ref<BackupFile[]>([])
 const remote = ref<Array<{ name: string; path: string }>>([])
 const check = ref<BackupCheck | null>(null)
 const settings = ref<BackupSettings | null>(null)
+const schedule = ref<BackupSchedule | null>(null)
+const savingSchedule = ref(false)
 const loading = ref(true)
 const error = ref<string | null>(null)
 
@@ -100,18 +120,42 @@ const emergencyToggling = ref(false)
 const connected = computed(() => settings.value?.connected ?? false)
 const lastRun = computed(() => settings.value?.last_run ?? null)
 
+const frequencyOptions = computed(() =>
+  Object.entries(schedule.value?.frequency_labels ?? {}).map(([value, label]) => ({ value, label })),
+)
+const modeOptions = [
+  { value: 'db', label: 'Только база данных' },
+  { value: 'files', label: 'Только файлы' },
+  { value: 'full', label: 'База + файлы' },
+]
+const locationOptions = [
+  { value: 'local', label: 'Локально на сервере' },
+  { value: 'yandex', label: 'Яндекс.Диск' },
+]
+const weekdayOptions = [
+  { value: '1', label: 'Понедельник' },
+  { value: '2', label: 'Вторник' },
+  { value: '3', label: 'Среда' },
+  { value: '4', label: 'Четверг' },
+  { value: '5', label: 'Пятница' },
+  { value: '6', label: 'Суббота' },
+  { value: '7', label: 'Воскресенье' },
+]
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const [list, status, cfg] = await Promise.all([
+    const [list, status, cfg, sched] = await Promise.all([
       get<BackupFile[]>('/admin/backups'),
       get<unknown>('/admin/system/status'),
       get<BackupSettings>('/admin/backups/settings'),
+      get<BackupSchedule>('/admin/backups/schedule'),
     ])
     files.value = list.data
     check.value = (status as { checks?: { last_backup?: BackupCheck } }).checks?.last_backup ?? null
     settings.value = cfg.data
+    schedule.value = sched.data
     clientIdDraft.value = cfg.data.client_id
     if (connected.value) {
       void loadRemote()
@@ -120,6 +164,31 @@ async function load(): Promise<void> {
     error.value = e instanceof Error ? e.message : 'Не удалось загрузить данные бэкапов'
   } finally {
     loading.value = false
+  }
+}
+
+async function saveSchedule(): Promise<void> {
+  if (!schedule.value) return
+  savingSchedule.value = true
+  try {
+    const res = await send<BackupSchedule>('/admin/backups/schedule', 'PUT', {
+      enabled: schedule.value.enabled,
+      frequency: schedule.value.frequency,
+      time: schedule.value.time,
+      weekday: schedule.value.weekday,
+      mode: schedule.value.mode,
+      location: schedule.value.location,
+      keep: schedule.value.keep,
+      encrypt: schedule.value.encrypt,
+      verify: schedule.value.verify,
+      notify_email: schedule.value.notify_email,
+    })
+    schedule.value = res.data
+    ui.notify('mint', 'Расписание сохранено', 'Планировщик применит его при следующем запуске cron.')
+  } catch (e) {
+    ui.notify('rose', 'Не удалось сохранить расписание', e instanceof Error ? e.message : String(e))
+  } finally {
+    savingSchedule.value = false
   }
 }
 
@@ -497,6 +566,54 @@ onMounted(() => {
         Дамп БД — ежедневно (RPO ≈ сутки), полный архив — раз в неделю, ротация 7–30 копий.
         Шифрование задаётся ключом <code>NABILET_BACKUP_ENCRYPTION_KEY</code>; без него файл <code>.env</code> НЕ попадает в архив.
         Главное — регулярно проверять восстановление: бэкап, который ни разу не восстанавливали, считается отсутствующим.
+      </div>
+    </section>
+
+    <!-- Расписание -->
+    <section v-if="schedule" class="surface-card mt-5 p-5">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-content">Расписание</h2>
+          <p class="mt-1 text-sm text-muted">Планировщик читает эти настройки при каждом запуске cron — деплой не нужен.</p>
+        </div>
+        <NBadge :tone="schedule.enabled ? 'mint' : 'sun'">{{ schedule.enabled ? 'Включено' : 'Выключено' }}</NBadge>
+      </div>
+
+      <NCheckbox v-model="schedule.enabled" class="mt-4" label="Автоматические резервные копии"
+                 description="Выключение останавливает только плановые копии; ручной запуск продолжает работать." />
+
+      <div class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <NSelect v-model="schedule.frequency" label="Частота" :options="frequencyOptions" />
+        <NInput v-model="schedule.time" label="Время (HH:MM)" placeholder="03:00" />
+        <NSelect v-if="schedule.frequency === 'weekly'" :model-value="String(schedule.weekday)"
+                 label="День недели" :options="weekdayOptions"
+                 @update:model-value="(v: string) => { if (schedule) schedule.weekday = Number(v) }" />
+        <NSelect v-model="schedule.mode" label="Что копировать" :options="modeOptions" />
+        <NSelect v-model="schedule.location" label="Место хранения" :options="locationOptions" />
+        <NInput v-model.number="schedule.keep" type="number" label="Сколько копий хранить" hint="0 — только самая свежая" />
+      </div>
+
+      <div class="mt-4 grid gap-4 sm:grid-cols-2">
+        <NCheckbox v-model="schedule.encrypt" label="Шифровать копии"
+                   description="Требует NABILET_BACKUP_ENCRYPTION_KEY; без ключа копия создаётся открытой с предупреждением." />
+        <NCheckbox v-model="schedule.verify" label="Проверять копию после создания"
+                   description="Скачивает выгруженный файл и прогоняет проверки восстановления. Дольше, но ловит повреждение при передаче." />
+      </div>
+
+      <div class="mt-4 max-w-md">
+        <NInput v-model="schedule.notify_email" type="email" label="E-mail для уведомлений"
+                placeholder="admin@example.com" hint="Письмо об успехе/ошибке; пусто — без уведомлений" />
+      </div>
+
+      <p v-if="schedule.location === 'yandex' && !schedule.token_configured" class="mt-3 text-xs text-sun-400">
+        Яндекс.Диск не подключён — сохранение с этим местом будет отклонено.
+      </p>
+
+      <div class="mt-4 flex flex-wrap items-center gap-3">
+        <NButton variant="primary" :disabled="savingSchedule" @click="saveSchedule">
+          {{ savingSchedule ? 'Сохраняем…' : 'Сохранить расписание' }}
+        </NButton>
+        <span v-if="schedule.updated_at" class="text-xs text-subtle">Обновлено: {{ schedule.updated_at }}</span>
       </div>
     </section>
 

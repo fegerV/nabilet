@@ -13,6 +13,7 @@ use Nabilet\Modules\Backups\Jobs\RestoreBackupJob;
 use Nabilet\Modules\Backups\Jobs\RunBackupJob;
 use Nabilet\Modules\Backups\Services\BackupRestoreService;
 use Nabilet\Modules\Backups\Services\BackupRestoreStatus;
+use Nabilet\Modules\Backups\Services\BackupScheduleSettings;
 use Nabilet\Modules\Backups\Services\EmergencyAccess;
 use Nabilet\Modules\Backups\Services\YandexDiskBackupService;
 use Nabilet\Modules\Backups\Services\YandexDiskSettings;
@@ -91,6 +92,49 @@ final class BackupController extends Controller
         }
 
         return response()->download($full, $safe);
+    }
+
+    /** Расписание автобэкапов (частота, тип, место, хранение, шифрование, проверка, уведомления). */
+    public function schedule(): JsonResponse
+    {
+        return response()->json(['data' => BackupScheduleSettings::forAdmin()]);
+    }
+
+    /**
+     * Сохранить расписание. Планировщик читает этот же файл при каждом запуске
+     * cron, поэтому изменения применяются без деплоя и правки routes/console.php.
+     */
+    public function saveSchedule(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'enabled' => ['required', 'boolean'],
+            'frequency' => ['required', 'string', 'in:' . implode(',', array_keys(BackupScheduleSettings::FREQUENCIES))],
+            'time' => ['required', 'string', 'regex:/^([01]\d|2[0-3]):[0-5]\d$/'],
+            'weekday' => ['required', 'integer', 'between:1,7'],
+            'mode' => ['required', 'string', 'in:' . implode(',', BackupScheduleSettings::MODES)],
+            'location' => ['required', 'string', 'in:' . implode(',', BackupScheduleSettings::LOCATIONS)],
+            'keep' => ['required', 'integer', 'between:0,365'],
+            'encrypt' => ['required', 'boolean'],
+            'verify' => ['required', 'boolean'],
+            'notify_email' => ['nullable', 'email', 'max:255'],
+        ]);
+
+        if ($data['location'] === 'yandex'
+            && (string) (config('services.yandex_disk.oauth_token') ?? '') === '') {
+            return response()->json(['error' => [
+                'code' => 'YANDEX_NOT_CONNECTED',
+                'message' => 'Для хранения на Яндекс.Диске сначала подключите Диск в этом разделе.',
+                'details' => [],
+            ]], 422);
+        }
+
+        $saved = BackupScheduleSettings::save($data);
+
+        return response()->json(['data' => $saved + [
+            'frequency_labels' => BackupScheduleSettings::FREQUENCIES,
+            'token_configured' => (string) (config('services.yandex_disk.oauth_token') ?? '') !== '',
+            'yandex_required' => $saved['location'] === 'yandex',
+        ]]);
     }
 
     /** Состояние подключения к Диску и последнего запуска. */
