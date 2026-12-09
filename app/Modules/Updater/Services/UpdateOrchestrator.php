@@ -415,10 +415,25 @@ final class UpdateOrchestrator
 
         $state = $this->journal->migrationState((int) $update->id);
         if ($state !== 'not_started') {
+            $backupState = $this->localBackup->latest();
+            $backupFile = '';
+            $restoreAvailable = false;
+            if (is_array($backupState) && (int) ($backupState['update_id'] ?? 0) === (int) $update->id
+                && ($backupState['status'] ?? '') === 'success') {
+                $backupFile = (string) ($backupState['file'] ?? '');
+                $restoreAvailable = $backupFile !== ''
+                    && is_file(storage_path('app/backups/' . basename($backupFile)));
+            }
+
             throw new ConflictError(
-                'Миграции находятся в состоянии ' . $state . '. Откат файлов возможен только после ручного восстановления БД из проверенной копии.',
+                'Миграции находятся в состоянии ' . $state . '. Откат файлов возможен только после восстановления БД из страховочной копии.',
                 'UPDATE_ROLLBACK_REQUIRES_DB_RESTORE',
-                ['update_id' => (int) $update->id, 'migration_state' => $state],
+                [
+                    'update_id' => (int) $update->id,
+                    'migration_state' => $state,
+                    'restore_available' => $restoreAvailable,
+                    'restore_archive' => $restoreAvailable ? basename($backupFile) : null,
+                ],
             );
         }
 

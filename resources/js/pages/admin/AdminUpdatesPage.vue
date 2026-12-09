@@ -388,7 +388,12 @@ async function confirmRollback(): Promise<void> {
     void refreshStatus()
     void loadHistory()
   } catch (e) {
-    ui.notify('rose', 'Не удалось откатить', message(e, 'Ошибка запроса'))
+    const err = e instanceof ApiError ? e : null
+    if (err?.code === 'UPDATE_ROLLBACK_REQUIRES_DB_RESTORE') {
+      ui.notify('rose', 'Нужно восстановить БД', 'Откат кода требует восстановления БД из страховочной копии. Перейдите в «Бэкапы → Восстановление».')
+    } else {
+      ui.notify('rose', 'Не удалось откатить', message(e, 'Ошибка запроса'))
+    }
   } finally {
     rollingBack.value = false
   }
