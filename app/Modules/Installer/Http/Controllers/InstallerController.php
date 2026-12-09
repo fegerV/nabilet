@@ -103,6 +103,8 @@ NABILET_PLATFORM_ADMINS={NABILET_PLATFORM_ADMINS}
 # Обновления: только публичный ключ и адрес ленты. Приватный ключ НЕ хранится на сайте.
 NABILET_UPDATE_PUBLIC_KEY={NABILET_UPDATE_PUBLIC_KEY}
 NABILET_UPDATE_FEED_URL={NABILET_UPDATE_FEED_URL}
+# Ключ шифрования резервных копий (не APP_KEY). Пусто — копии создаются без шифрования.
+NABILET_BACKUP_ENCRYPTION_KEY={NABILET_BACKUP_ENCRYPTION_KEY}
 
 MAIL_MAILER={MAIL_MAILER}
 MAIL_HOST={MAIL_HOST}
@@ -285,7 +287,21 @@ ENV;
             // set_time_limit, фолбэка нет — но и прежний лимит не спасал.
             @set_time_limit(0);
 
+            // Режим по умолчанию — обычная новая установка. Явное слияние нужно
+            // для required_if: отсутствующий mode иначе не делает пароль
+            // администратора обязательным.
+            $request->merge(['mode' => $request->input('mode', 'fresh')]);
+
             $validated = $request->validate([
+                // Режим мастера: новая установка, восстановление из архива или
+                // перенос существующей установки на другой домен/хостинг.
+                'mode' => ['sometimes', 'string', 'in:fresh,restore,migrate'],
+                'backup_archive' => ['required_if:mode,restore', 'file', 'max:2097152'],
+                // Ключ шифрования копий (если архив зашифрован). Не логируется.
+                'backup_key' => ['nullable', 'string', 'min:16', 'max:255'],
+                // APP_KEY существующей установки: без него зашифрованные токены
+                // интеграций, cookies и подписи не переживут переезд.
+                'app_key' => ['nullable', 'string', 'regex:/^base64:[A-Za-z0-9+\/]{43}=$/'],
                 'app_name' => ['required', 'string', 'max:255'],
                 // production-шаблон (APP_ENV=production) против правила
                 // `ProductionSafetyAudit::insecureAppUrl()`: если мастер примет
@@ -308,7 +324,7 @@ ENV;
                 'db_username' => ['required', 'string', 'max:255'],
                 'db_password' => ['required', 'string', 'max:255'],
                 'admin_email' => ['required', 'email', 'max:255'],
-                'admin_password' => ['required', 'string', 'min:8', 'max:255'],
+                'admin_password' => ['required_if:mode,fresh', 'string', 'min:8', 'max:255'],
                 // Почта (SMTP). Необязательна на шаге установки: если хост не
                 // задан, мастер пишет `MAIL_MAILER=log`, чтобы система работала
                 // без падения на первой же отправке, а SMTP можно включить позже.
@@ -365,7 +381,6 @@ ENV;
             // Шаг 2: Запись .env файла (возвращает сгенерированный APP_KEY)
             $appKey = $this->writeEnvFile($validated);
             $this->writeInstallState('env_written');
-
             // Перед запуском Artisan-команд подменяем in-memory-конфиг реальными
             // учётными данными из формы. `config:clear` удаляет только кэш-файл, но
             // НЕ перечитывает Dotenv в уже загруженный репозиторий конфигурации,
@@ -391,6 +406,9 @@ ENV;
                 // включённом чекбоксе — прочитался бы boot-дефолт false.
                 'nabilet.seed_surgut' => ! empty($validated['seed_surgut']),
                 'app.env' => 'production',
+                // Сразу, не дожидаясь перечитывания .env: архив расшифровывается
+                // в этом же запросе.
+                'nabilet.backup.encryption_key' => (string) ($validated['backup_key'] ?? ''),
             ]);
             DB::purge('mysql');
 
@@ -398,16 +416,44 @@ ENV;
             Artisan::call('config:clear');
             Artisan::call('cache:clear');
 
-            // Шаг 4: Запуск миграций
+            // Шаг 4: Режим установки.
+            //
+            // fresh   — обычная установка: миграции, администратор, сидеры.
+            // migrate — существующая БД: НЕ создаём администратора и НЕ гоняем
+            //           сидеры (они уже в базе), только применяем новые миграции
+            //           и проверяем, что схема на месте.
+            // restore — данные приходят из архива; администратор и сидеры тоже
+            //           уже внутри, поэтому пустая установка НЕ требуется.
+            $mode = (string) $validated['mode'];
+            $archiveInfo = null;
+
+            if ($mode === 'migrate') {
+                // Защита от опечатки в имени пустой базы: иначе migrate создал бы
+                // чистую схему, а мастер отрапортовал бы «перенос выполнен».
+                if ($this->existingTableCount() < 1) {
+                    throw new ValidationError(['db_database' => [
+                        'В базе нет таблиц: для переноса укажите базу с данными или выберите «Новая установка».',
+                    ]]);
+                }
+                $this->writeInstallState('restored');
+            }
+
+            if ($mode === 'restore') {
+                $archiveInfo = $this->restoreArchive($request);
+                $this->writeInstallState('restored');
+            }
+
             $migrateExitCode = Artisan::call('migrate', ['--force' => true]);
             if ($migrateExitCode !== 0) {
                 throw new \RuntimeException('Не удалось выполнить миграции базы данных');
             }
             $this->writeInstallState('migrated');
 
-            // Шаг 5: Создание администратора и его организации
-            $this->createAdminUser($validated['admin_email'], $validated['admin_password'], $validated['app_name']);
-            $this->writeInstallState('admin_created');
+            if ($mode === 'fresh') {
+                // Шаг 5: Создание администратора и его организации
+                $this->createAdminUser($validated['admin_email'], $validated['admin_password'], $validated['app_name']);
+                $this->writeInstallState('admin_created');
+            }
 
             // Шаг 6: Создание symbolic link для storage
             try {
@@ -417,13 +463,19 @@ ENV;
                 // Не блокируем установку, если symlink не работает
             }
 
-            // Шаг 7: Обязательные сидеры. Роли/ права и системные справочники
-            // не являются опциональными: без них установка НЕ завершается.
-            $seedExit = Artisan::call('db:seed', ['--force' => true]);
-            if ($seedExit !== 0) {
-                throw new \RuntimeException('Обязательные сидеры не выполнены (exit ' . $seedExit . ')');
+            if ($mode === 'fresh') {
+                // Шаг 7: Обязательные сидеры. Роли/ права и системные справочники
+                // не являются опциональными: без них установка НЕ завершается.
+                $seedExit = Artisan::call('db:seed', ['--force' => true]);
+                if ($seedExit !== 0) {
+                    throw new \RuntimeException('Обязательные сидеры не выполнены (exit ' . $seedExit . ')');
+                }
+                $this->writeInstallState('seeded');
+            } else {
+                // Восстановленная/перенесённая база обязана содержать ядро схемы.
+                // Пустой или чужой дамп иначе «успешно» открыл бы админку-пустышку.
+                $this->assertCoreSchemaPresent($mode);
             }
-            $this->writeInstallState('seeded');
 
             // Шаг 8: Генерация APP_KEY если не был указан
             if (empty(config('app.key'))) {
@@ -433,17 +485,24 @@ ENV;
             // Шаг 9: Блокировка повторной установки и зачистка следов развёртывания.
             $removed = $this->markAsInstalled();
 
-            Log::info('Installer: Система успешно установлена', [
+            Log::info('Installer: Установка завершена', [
+                'mode' => $mode,
                 'app_name' => $validated['app_name'],
                 'app_url' => $validated['app_url'],
                 'db_host' => $validated['db_host'],
                 'admin_email' => $validated['admin_email'],
+                'archive' => $archiveInfo['archive'] ?? null,
                 'removed_setup_files' => $removed,
             ]);
 
             return response()->json([
                 'success' => true,
-                'message' => 'Система успешно установлена',
+                'mode' => $mode,
+                'message' => match ($mode) {
+                    'restore' => 'Система восстановлена из резервной копии',
+                    'migrate' => 'Система перенесена на новое место',
+                    default => 'Система успешно установлена',
+                },
                 // Настоящий путь: витрина и админка — один SPA на history-
                 // роутинге, `/admin` отдаёт SPA-оболочку на белом списке путей
                 // (routes/web.php). До 1.2.0 здесь был hash-адрес `/#/admin`.
@@ -456,6 +515,9 @@ ENV;
                 // находки означают, что установка НЕ может считаться готовой.
                 'diagnostics' => $this->finalDiagnostics($validated),
                 'next_steps' => $this->nextSteps(),
+                // Для переезда и восстановления: что перенастроить снаружи и
+                // какой период данных мог быть потерян.
+                'migration' => $mode === 'fresh' ? null : $this->migrationReport($mode, $archiveInfo),
             ]);
 
         } catch (ValidationException $e) {
@@ -483,6 +545,152 @@ ENV;
                 'details' => [],
             ]], 500);
         }
+    }
+
+    /**
+     * Восстановить систему из загруженного архива прямо в мастере.
+     *
+     * Пустая установка перед восстановлением не нужна: .env уже записан,
+     * схему и данные приносит архив, а `migrate --force` после него лишь
+     * доводит базу до текущей версии кода.
+     *
+     * @return array{archive: string, type: string, database: bool, files: bool, created_at: string|null, app_version: string|null}
+     */
+    private function restoreArchive(Request $request): array
+    {
+        $upload = $request->file('backup_archive');
+        if ($upload === null) {
+            throw new ValidationError(['backup_archive' => ['Выберите архив резервной копии.']]);
+        }
+
+        $original = (string) $upload->getClientOriginalName();
+        $service = app(\Nabilet\Modules\Backups\Services\BackupRestoreService::class);
+        $imported = $service->import(
+            (string) $upload->getRealPath(),
+            $original,
+            (int) $upload->getSize(),
+        );
+
+        $details = $service->details($imported['name']);
+        $type = (string) $details['type'];
+
+        if (! in_array($type, ['database', 'full'], true)) {
+            throw new ValidationError(['backup_archive' => [
+                'Архив не содержит базу данных. Для переноса файлов используйте раздел «Бэкапы» после установки.',
+            ]]);
+        }
+
+        $manifest = $details['manifest']['data'] ?? null;
+        $archiveVersion = is_array($manifest) && isset($manifest['app_version'])
+            ? (string) $manifest['app_version']
+            : null;
+        $currentVersion = (string) config('nabilet.version', '0.0.0');
+
+        // Архив из будущей версии нельзя накатывать этим кодом: схема новее,
+        // миграции «назад» не предусмотрены. Старые архивы разрешены —
+        // `migrate --force` доведёт их до текущей схемы.
+        if ($archiveVersion !== null && version_compare($archiveVersion, $currentVersion, '>')) {
+            throw new ValidationError(['backup_archive' => [
+                "Архив создан более новой версией ({$archiveVersion}), чем установленный код ({$currentVersion}). "
+                . 'Сначала обновите код, затем повторите восстановление.',
+            ]]);
+        }
+
+        $service->restore($imported['name'], $type === 'full' ? 'full' : 'database');
+
+        return [
+            'archive' => $imported['name'],
+            'type' => $type,
+            'database' => true,
+            'files' => $type === 'full',
+            'created_at' => isset($manifest['created_at']) ? (string) $manifest['created_at'] : null,
+            'app_version' => $archiveVersion,
+        ];
+    }
+
+    /** Сколько таблиц уже есть в целевой базе (защита от пустой БД в режиме migrate). */
+    private function existingTableCount(): int
+    {
+        $database = (string) config('database.connections.mysql.database', '');
+        if ($database === '') {
+            return 0;
+        }
+
+        try {
+            $row = DB::selectOne(
+                'SELECT COUNT(*) AS total FROM information_schema.tables WHERE table_schema = ?',
+                [$database],
+            );
+        } catch (\Throwable) {
+            return 0;
+        }
+
+        return (int) ($row->total ?? 0);
+    }
+
+    /**
+     * После восстановления/переноса база обязана содержать ядро схемы.
+     * Иначе мастер закрыл бы установку, а админка открылась бы пустой.
+     */
+    private function assertCoreSchemaPresent(string $mode): void
+    {
+        $database = (string) config('database.connections.mysql.database', '');
+        $required = ['users', 'migrations', 'orders', 'tickets', 'organizations'];
+
+        $present = [];
+        foreach ($required as $table) {
+            try {
+                $exists = DB::selectOne(
+                    'SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = ? AND table_name = ? LIMIT 1',
+                    [$database, $table],
+                ) !== null;
+            } catch (\Throwable) {
+                $exists = false;
+            }
+            $present[$table] = $exists;
+        }
+
+        $missing = array_keys(array_filter($present, static fn (bool $ok): bool => ! $ok));
+        if ($missing !== []) {
+            throw new \RuntimeException(
+                ($mode === 'restore' ? 'Архив' : 'База данных')
+                . ' не содержит обязательных таблиц: ' . implode(', ', $missing)
+                . '. Восстановление остановлено до открытия системы.'
+            );
+        }
+    }
+
+    /**
+     * Что перенастроить снаружи после переезда/восстановления и какой период
+     * данных мог быть потерян. Никаких секретов — только адреса и названия.
+     *
+     * @param  array{archive?: string, created_at?: string|null, app_version?: string|null}|null  $archive
+     * @return array<string, mixed>
+     */
+    private function migrationReport(string $mode, ?array $archive): array
+    {
+        return [
+            'mode' => $mode,
+            'archive' => $archive['archive'] ?? null,
+            'archive_created_at' => $archive['created_at'] ?? null,
+            'archive_app_version' => $archive['app_version'] ?? null,
+            // Восстановление заменяет данные состоянием на дату архива. Всё,
+            // что появилось после неё (заказы, оплаты, билеты), отсутствует —
+            // это и есть честно названный период возможной потери.
+            'possible_data_loss' => $mode === 'restore'
+                ? 'Данные после даты архива отсутствуют; сверьте заказы и платежи за период после неё.'
+                : 'Данные сохранены. Проверьте заказы и платежи, созданные во время переезда.',
+            'integrations_to_reregister' => [
+                'Платёжные провайдеры: URL вебхуков и allowed IP на новый домен.',
+                'OAuth-вход (Яндекс/VK): redirect_uri в кабинете приложения.',
+                'Яндекс.Диск: переподключить OAuth-токен, если он был привязан к старому домену.',
+                'Почта: SPF/DKIM/DMARC и ссылки в письмах на новый домен.',
+                'Cron: команда расписания и её URL/путь на новом хостинге.',
+                'Внешние календари/рассылки/аналитика: адреса колбэков и домены.',
+            ],
+            'domain_note' => 'Строки в базе не переписывались: проверьте сохранённые абсолютные адреса '
+                . '(настройки, страницы, шаблоны писем) в админке после переезда.',
+        ];
     }
 
     /**
@@ -726,7 +934,14 @@ ENV;
      */
     private function writeEnvFile(array $data): string
     {
-        $appKey = 'base64:' . base64_encode(random_bytes(32));
+        // При переезде/восстановлении важен ИСХОДНЫЙ APP_KEY: им зашифрованы
+        // токены интеграций и cookies. Без него они станут нечитаемыми, поэтому
+        // мастер принимает ключ явно, а генерирует новый только если он не задан.
+        $provided = trim((string) ($data['app_key'] ?? ''));
+        $appKey = $provided !== ''
+            ? $provided
+            : 'base64:' . base64_encode(random_bytes(32));
+
         $envContent = $this->buildEnvContent($data, $appKey);
 
         $envPath = base_path('.env');
@@ -779,6 +994,7 @@ ENV;
             '{NABILET_PLATFORM_ADMINS}' => $this->envValue(strtolower(trim((string) $data['admin_email']))),
             '{NABILET_UPDATE_PUBLIC_KEY}' => $this->publicKeyForEnv(trim((string) ($data['updates_public_key'] ?? ''))),
             '{NABILET_UPDATE_FEED_URL}' => $this->envValue(trim((string) ($data['updates_feed_url'] ?? ''))),
+            '{NABILET_BACKUP_ENCRYPTION_KEY}' => $this->envValue(trim((string) ($data['backup_key'] ?? ''))),
             '{LOG_CHANNEL}' => 'stack',
             '{LOG_LEVEL}' => 'debug',
             '{DB_CONNECTION}' => 'mysql',
