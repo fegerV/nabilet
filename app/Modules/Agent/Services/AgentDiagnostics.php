@@ -257,7 +257,41 @@ final class AgentDiagnostics
     /** @return array<string, mixed> */
     public function backupStatus(): array
     {
-        return $this->host->lastBackup();
+        $status = $this->host->lastBackup();
+
+        // Даты последнего восстановления (без содержимого/секретов).
+        try {
+            $restore = app(\Nabilet\Modules\Backups\Services\BackupRestoreStatus::class)->read();
+            if (is_array($restore)) {
+                $status['last_restore'] = [
+                    'state' => $restore['state'] ?? null,
+                    'file' => isset($restore['file']) ? (string) $restore['file'] : null,
+                    'finished_at' => $restore['finished_at'] ?? null,
+                ];
+            }
+        } catch (\Throwable) {
+            // Статус восстановления недоступен — не раскрываем ошибку.
+        }
+
+        // Число локальных копий и их суммарный размер (без имён и содержимого).
+        try {
+            $dir = storage_path('app/backups');
+            $count = 0;
+            $bytes = 0;
+            if (is_dir($dir)) {
+                foreach (glob($dir . '/*') ?: [] as $f) {
+                    if (is_file($f)) {
+                        $count++;
+                        $bytes += (int) filesize($f);
+                    }
+                }
+            }
+            $status['local_backups'] = ['count' => $count, 'bytes' => $bytes];
+        } catch (\Throwable) {
+            $status['local_backups'] = ['count' => 0, 'bytes' => 0];
+        }
+
+        return $status;
     }
 
     /** @return array<string, mixed> */
