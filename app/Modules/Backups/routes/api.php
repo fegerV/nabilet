@@ -20,6 +20,7 @@ Route::prefix('admin/backups')->middleware(['auth:api', 'admin', \Nabilet\Core\H
     Route::post('/yandex/token', [BackupController::class, 'saveToken']);
     Route::post('/yandex/disconnect', [BackupController::class, 'disconnect']);
     Route::get('/yandex/test', [BackupController::class, 'testConnection']);
+    Route::post('/yandex/download', [BackupController::class, 'yandexDownload']);
     Route::get('/remote', [BackupController::class, 'remote']);
     Route::post('/run', [BackupController::class, 'run']);
 

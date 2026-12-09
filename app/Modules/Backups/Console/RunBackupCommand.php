@@ -25,6 +25,7 @@ final class RunBackupCommand extends Command
         {--mode=full : Режим: db (только БД), files (только файлы), full (БД + файлы)}
         {--database-only : Только дамп БД, без файлов storage (алиас --mode=db)}
         {--keep-local : Не удалять локальную копию после выгрузки}
+        {--local : Создать только локальную копию без выгрузки на Диск (Диск не требуется)}
         {--no-encrypt : НЕ шифровать бэкап (по умолчанию шифруем, если задан ключ)}
         {--keep= : Сколько последних копий хранить в каждой очереди (по умолчанию NABILET_BACKUP_KEEP)}
         {--no-rotate : Не удалять старые копии после успешной выгрузки}';
@@ -35,14 +36,19 @@ final class RunBackupCommand extends Command
     {
         $service = app(YandexDiskBackupService::class);
 
+        $localOnly = (bool) $this->option('local');
         $token = (string) (config('services.yandex_disk.oauth_token') ?? '');
+
+        if ($localOnly) {
+            return $this->handleLocal($service);
+        }
 
         if ($token === '') {
             // Без внешнего хранилища бэкап на том же диске не защищает от отказа
             // этого диска. Сообщаем громко и не делаем вид, что всё хорошо.
             Log::error('Backup skipped: YANDEX_DISK_OAUTH_TOKEN is not configured');
 
-            $this->error('YANDEX_DISK_OAUTH_TOKEN не задан — выгрузка во внешнее хранилище невозможна.');
+            $this->error('YANDEX_DISK_OAUTH_TOKEN не задан — выгрузка во внешнее хранилище невозможна. Используйте --local для локальной копии.');
 
             return self::FAILURE;
         }
@@ -99,6 +105,53 @@ final class RunBackupCommand extends Command
             } catch (\Throwable $e) {
                 Log::warning('Backup rotation failed', ['exception' => $e->getMessage()]);
                 $this->warn('Ротация старых копий не удалась: ' . $e->getMessage());
+            }
+        }
+
+        return self::SUCCESS;
+    }
+
+    /**
+     * Создать только локальную копию, без выгрузки на Диск.
+     *
+     * Диск и токен не требуются. Ротация затрагивает только локальные копии.
+     */
+    private function handleLocal(YandexDiskBackupService $service): int
+    {
+        $encrypt = ! (bool) $this->option('no-encrypt');
+        $hasKey = (string) (config('nabilet.backup.encryption_key') ?? '') !== '';
+        if ($encrypt && ! $hasKey) {
+            $this->warn('NABILET_BACKUP_ENCRYPTION_KEY не задан — локальная копия пойдёт БЕЗ шифрования.');
+            $encrypt = false;
+        }
+
+        $mode = $this->backupMode();
+
+        try {
+            $result = match ($mode) {
+                'db' => ['path' => $db = $service->createDatabaseBackup($encrypt), 'name' => basename($db)],
+                'files' => $service->createFilesBackupLocal($encrypt),
+                'full' => $service->createFullBackupLocal($encrypt),
+            };
+        } catch (\Throwable $e) {
+            Log::error('Local backup failed', ['exception' => $e->getMessage(), 'mode' => $mode]);
+            $this->error('Локальная резервная копия не создана: ' . $e->getMessage());
+
+            return self::FAILURE;
+        }
+
+        $name = (string) $result['name'];
+        $this->info(sprintf('Локальный бэкап [%s] создан: %s', $mode, $name));
+
+        if (! (bool) $this->option('no-rotate')) {
+            try {
+                $rotated = $service->rotateLocalBackups($this->rotationKeep(), $name !== '' ? [$name] : []);
+                if ($rotated['deleted'] !== []) {
+                    $this->line('Ротация локальных копий: удалено ' . count($rotated['deleted']) . '.');
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Local backup rotation failed', ['exception' => $e->getMessage()]);
+                $this->warn('Ротация локальных копий не удалась: ' . $e->getMessage());
             }
         }
 

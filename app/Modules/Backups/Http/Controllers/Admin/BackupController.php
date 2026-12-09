@@ -161,6 +161,33 @@ final class BackupController extends Controller
         }
     }
 
+    /** Скачать копию с Диска в локальное хранилище. */
+    public function yandexDownload(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'path' => ['required', 'string', 'max:1024'],
+        ]);
+        $path = (string) $data['path'];
+
+        if (! $this->settings->isConnected()) {
+            throw new ValidationError(['disk' => ['Яндекс.Диск не подключён.']]);
+        }
+
+        try {
+            $downloaded = $this->disk->downloadFromYandexDisk($path);
+        } catch (\Throwable $e) {
+            throw new ValidationError(['disk' => [$e->getMessage()]]);
+        }
+
+        \Illuminate\Support\Facades\Log::channel('security')->info('Backup downloaded from Yandex Disk', [
+            'name' => $downloaded['name'],
+            'size' => $downloaded['size'],
+            'user_id' => $request->user()->getAuthIdentifier(),
+        ]);
+
+        return response()->json(['data' => $downloaded + ['queued' => false]]);
+    }
+
     /**
      * Поставить бэкап в очередь. Режим db | files | full.
      *
@@ -171,25 +198,31 @@ final class BackupController extends Controller
     {
         $data = $request->validate([
             'mode' => ['required', 'string', 'in:db,files,full'],
+            'location' => ['sometimes', 'string', 'in:auto,local'],
         ]);
         $mode = (string) $data['mode'];
+        $local = ($data['location'] ?? 'auto') === 'local';
 
-        if (! $this->settings->isConnected()) {
-            throw new ValidationError(['disk' => ['Сначала подключите Яндекс.Диск.']]);
+        if (! $local && ! $this->settings->isConnected()) {
+            throw new ValidationError(['disk' => ['Яндекс.Диск не подключён. Выберите локальную копию (location=local) или подключите Диск.']]);
         }
 
-        RunBackupJob::dispatch($mode, (int) $request->user()->getAuthIdentifier());
-        $this->settings->recordRun($mode, 'queued', 'Задача поставлена в очередь.');
+        RunBackupJob::dispatch($mode, (int) $request->user()->getAuthIdentifier(), $local);
+        $this->settings->recordRun($mode . ($local ? '/local' : ''), 'queued', 'Задача поставлена в очередь.');
 
         \Illuminate\Support\Facades\Log::channel('security')->info('Backup queued', [
             'mode' => $mode,
+            'local' => $local,
             'user_id' => $request->user()->getAuthIdentifier(),
         ]);
 
         return response()->json(['data' => [
             'queued' => true,
             'mode' => $mode,
-            'message' => 'Бэкап поставлен в очередь. Результат появится в статусе последнего запуска.',
+            'location' => $local ? 'local' : 'disk',
+            'message' => $local
+                ? 'Локальный бэкап поставлен в очередь.'
+                : 'Бэкап поставлен в очередь. Результат появится в статусе последнего запуска.',
         ]], 202);
     }
 

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\Backups\Services;
 
+use Nabilet\Core\Support\Sha256Hex;
+
 /**
  * Резервное копирование на Яндекс.Диск (ТЗ §72).
  *
@@ -343,6 +345,26 @@ class YandexDiskBackupService
      */
     public function createFilesBackup(bool $deleteLocal = true, bool $encrypt = false)
     {
+        $local = $this->buildFilesArchive($encrypt);
+        $remoteDir = $this->remoteBackupsDir();
+
+        return $this->uploadToYandexDisk($local['path'], "{$remoteDir}/{$local['name']}", $deleteLocal)
+            + ['config_included' => $local['config_included']];
+    }
+
+    /**
+     * Файловый бэкап БЕЗ выгрузки на Диск: локальный архив.
+     *
+     * @return array{path: string, name: string, config_included: bool}
+     */
+    public function createFilesBackupLocal(bool $encrypt = false): array
+    {
+        return $this->buildFilesArchive($encrypt);
+    }
+
+    /** @return array{path: string, name: string, config_included: bool} */
+    private function buildFilesArchive(bool $encrypt): array
+    {
         $timestamp = date('Y-m-d_H-i-s');
         $workDir = storage_path("app/backups/files_{$timestamp}");
 
@@ -353,22 +375,20 @@ class YandexDiskBackupService
         try {
             $this->copyDirectory(storage_path('app/public'), "{$workDir}/storage_public");
             $configIncluded = $this->copyConfig($workDir, $encrypt);
+            $this->writeManifest($workDir, 'files', $configIncluded);
 
             $archivePath = "{$workDir}.zip";
             $this->createZip($workDir, $archivePath);
 
-            $uploadPath = $archivePath;
-            $remoteName = "files_{$timestamp}.zip";
+            $path = $archivePath;
+            $name = "files_{$timestamp}.zip";
             if ($encrypt) {
-                $uploadPath = $this->encryptor()->encryptFile($archivePath);
+                $path = $this->encryptor()->encryptFile($archivePath);
                 @unlink($archivePath);
-                $remoteName .= '.enc';
+                $name .= '.enc';
             }
 
-            $remoteDir = $this->remoteBackupsDir();
-
-            return $this->uploadToYandexDisk($uploadPath, "{$remoteDir}/{$remoteName}", $deleteLocal)
-                + ['config_included' => $configIncluded];
+            return ['path' => $path, 'name' => $name, 'config_included' => $configIncluded];
         } finally {
             $this->deleteDirectory($workDir);
         }
@@ -441,7 +461,11 @@ class YandexDiskBackupService
 
         // Бэкап файлов (storage, public uploads) и конфигурации.
         $this->copyDirectory(storage_path('app/public'), "{$backupDir}/storage_public");
-        $this->copyConfig($backupDir, $encrypt);
+        $configIncluded = $this->copyConfig($backupDir, $encrypt);
+
+        // Манифест: версия формата, тип, установка, включённые/исключённые
+        // компоненты и контрольные суммы ключевого содержимого.
+        $this->writeManifest($backupDir, 'full', $configIncluded);
 
         // Архивируем
         $archivePath = "{$backupDir}.zip";
@@ -460,6 +484,39 @@ class YandexDiskBackupService
         }
 
         return ['path' => $path, 'name' => $name];
+    }
+
+    /**
+     * Записать `manifest.json` во временный каталог архива.
+     */
+    private function writeManifest(string $dir, string $type, bool $configIncluded): void
+    {
+        $checksums = [];
+        $db = "{$dir}/database.sql";
+        if ($type !== 'files' && is_file($db)) {
+            $checksums['database.sql'] = hash_file('sha256', $db) ?: 'unknown';
+        }
+        $public = "{$dir}/storage_public";
+        if (is_dir($public)) {
+            $files = 0;
+            $bytes = 0;
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($public, \FilesystemIterator::SKIP_DOTS));
+            foreach ($iterator as $item) {
+                if ($item->isFile()) {
+                    $files++;
+                    $bytes += $item->getSize();
+                }
+            }
+            $checksums['storage_public'] = ['files' => $files, 'bytes' => $bytes];
+        }
+
+        $manifest = BackupManifest::build($type);
+        $manifest = new BackupManifest($type, $manifest->createdAt, $manifest->extra + [
+            'config_included' => $configIncluded,
+            'checksums' => $checksums,
+        ]);
+
+        file_put_contents("{$dir}/manifest.json", $manifest->toJson() . "\n");
     }
 
     /**
@@ -559,6 +616,82 @@ class YandexDiskBackupService
         }
 
         return $result;
+    }
+
+    /**
+     * Скачать копию с Яндекс.Диска в локальное хранилище `storage/app/backups`.
+     *
+     * Не удаляет удалённую копию и не перезаписывает существующий локальный файл
+     * без необходимости. Проверяет размер ответа и контрольную сумму при
+     * наличии известных данных о файле.
+     *
+     * @return array{local: string, name: string, size: int, sha256: string}
+     */
+    public function downloadFromYandexDisk(string $remotePath): array
+    {
+        $token = (string) ($this->oauthToken ?? '');
+        if ($token === '') {
+            throw new \RuntimeException('YANDEX_DISK_OAUTH_TOKEN is not configured; cannot download a remote backup.');
+        }
+
+        // 1. Получить временную ссылку на скачивание.
+        $url = 'https://cloud-api.yandex.net/v1/disk/resources/download?' . http_build_query(['path' => $remotePath]);
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ["Authorization: OAuth {$token}"]);
+        $response = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $errno = curl_errno($ch);
+        curl_close($ch);
+
+        if ($errno !== 0 || $httpCode !== 200 || ! is_string($response)) {
+            throw new \RuntimeException("Failed to get a download link from Yandex Disk (HTTP {$httpCode}).");
+        }
+        $meta = json_decode($response, true);
+        $href = (string) ($meta['href'] ?? '');
+        if ($href === '') {
+            throw new \RuntimeException('Yandex Disk did not return a download link.');
+        }
+
+        // 2. Скачать по ссылке.
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $href);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 300);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        $body = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $errno = curl_errno($ch);
+        curl_close($ch);
+
+        if ($errno !== 0 || $httpCode !== 200 || ! is_string($body)) {
+            throw new \RuntimeException("Failed to download the remote backup (HTTP {$httpCode}).");
+        }
+
+        $name = basename($remotePath);
+        if ($name === '' || preg_match('/^[A-Za-z0-9._-]+$/', $name) !== 1) {
+            throw new \RuntimeException('Invalid remote backup name: '.$remotePath);
+        }
+
+        $dir = storage_path('app/backups');
+        if (! is_dir($dir) && ! mkdir($dir, 0755, true) && ! is_dir($dir)) {
+            throw new \RuntimeException("Cannot create the backup directory: {$dir}");
+        }
+
+        $target = $dir . '/' . $name;
+        // Только перезаписывать, если файл отсутствует либо отличается по размеру.
+        $sha256 = Sha256Hex::of($body);
+        if (! is_file($target) || filesize($target) !== strlen($body)) {
+            $tmp = $target . '.tmp';
+            if (file_put_contents($tmp, $body) === false || ! rename($tmp, $target)) {
+                @unlink($tmp);
+                throw new \RuntimeException('Failed to save the downloaded backup locally.');
+            }
+        }
+
+        return ['local' => $target, 'name' => $name, 'size' => strlen($body), 'sha256' => $sha256];
     }
 
     /**

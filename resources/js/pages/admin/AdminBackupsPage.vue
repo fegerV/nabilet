@@ -79,9 +79,11 @@ const loading = ref(true)
 const error = ref<string | null>(null)
 
 const selectedMode = ref<Mode>('db')
+const storageLocation = ref<'auto' | 'local'>('auto')
 const starting = ref(false)
 const testing = ref(false)
 const downloading = ref<string | null>(null)
+const diskDownloading = ref<string | null>(null)
 const clientIdDraft = ref('')
 
 const restoreModal = ref<{ file: string; targets: string[] } | null>(null)
@@ -184,13 +186,30 @@ async function disconnect(): Promise<void> {
 async function startBackup(): Promise<void> {
   starting.value = true
   try {
-    const res = await send<{ message: string }>('/admin/backups/run', 'POST', { mode: selectedMode.value })
+    const res = await send<{ message: string }>('/admin/backups/run', 'POST', {
+      mode: selectedMode.value,
+      location: storageLocation.value,
+    })
     ui.notify('mint', 'Бэкап в очереди', res.data.message)
     await load()
   } catch (e) {
     ui.notify('rose', 'Не удалось поставить задачу', e instanceof Error ? e.message : String(e))
   } finally {
     starting.value = false
+  }
+}
+
+async function downloadFromDisk(item: { path: string; name: string }): Promise<void> {
+  diskDownloading.value = item.name
+  try {
+    await send<{ name: string; size: number }>('/admin/backups/yandex/download', 'POST', { path: item.path })
+    ui.notify('mint', 'Скачано с Диска', 'Копия сохранена в локальных. Проверить и восстановить можно из списка ниже.')
+    await load()
+    await loadRemote()
+  } catch (e) {
+    ui.notify('rose', 'Не удалось скачать с Диска', e instanceof Error ? e.message : String(e))
+  } finally {
+    diskDownloading.value = null
   }
 }
 
@@ -371,11 +390,30 @@ onMounted(() => {
         </label>
       </div>
 
+      <div class="mt-4 rounded-xl border border-line p-3">
+        <p class="text-sm font-medium text-content">Место хранения</p>
+        <div class="mt-2 flex flex-wrap gap-2">
+          <label class="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+                 :class="storageLocation === 'auto' ? 'border-brand-500 bg-brand-500/10' : 'border-line'">
+            <input type="radio" v-model="storageLocation" value="auto" class="accent-brand-500" />
+            На Яндекс.Диск (если подключён)
+          </label>
+          <label class="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+                 :class="storageLocation === 'local' ? 'border-brand-500 bg-brand-500/10' : 'border-line'">
+            <input type="radio" v-model="storageLocation" value="local" class="accent-brand-500" />
+            Только локально
+          </label>
+        </div>
+        <p class="mt-2 text-xs text-subtle">
+          Локальная копия не требует Яндекс.Диска, но остаётся на том же сервере.
+        </p>
+      </div>
+
       <div class="mt-4 flex flex-wrap items-center gap-3">
-        <NButton variant="primary" :disabled="!connected || starting" @click="startBackup">
+        <NButton variant="primary" :disabled="starting" @click="startBackup">
           {{ starting ? 'Отправляем…' : 'Создать бэкап' }}
         </NButton>
-        <span v-if="!connected" class="text-xs text-sun-400">Сначала подключите Яндекс.Диск</span>
+        <span v-if="storageLocation === 'auto' && !connected" class="text-xs text-sun-400">Диск не подключён — выберите «Только локально»</span>
       </div>
 
       <div v-if="lastRun?.status" class="mt-4 rounded-xl border border-line bg-surface-2 px-4 py-3">
@@ -441,7 +479,12 @@ onMounted(() => {
         <h2 class="text-sm font-semibold text-content">На Яндекс.Диске ({{ remote.length }})</h2>
       </header>
       <ul class="divide-y divide-line">
-        <li v-for="r in remote" :key="r.path" class="px-5 py-2 font-mono text-xs text-muted">{{ r.name }}</li>
+        <li v-for="r in remote" :key="r.path" class="flex flex-wrap items-center gap-3 px-5 py-2">
+          <span class="min-w-0 flex-1 font-mono text-xs text-muted">{{ r.name }}</span>
+          <NButton variant="secondary" size="sm" :disabled="diskDownloading === r.name" @click="downloadFromDisk(r)">
+            {{ diskDownloading === r.name ? 'Скачивание…' : 'Скачать на сервер' }}
+          </NButton>
+        </li>
       </ul>
     </section>
 

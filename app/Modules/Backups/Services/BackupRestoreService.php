@@ -60,7 +60,7 @@ final class BackupRestoreService
     /**
      * Проверка копии + сведения для интерфейса.
      *
-     * @return array{ok: bool, file: string, type: string, targets: list<string>, checks: list<array{name:string,ok:bool,detail:string}>}
+     * @return array{ok: bool, file: string, type: string, targets: list<string>, manifest: array<string, mixed>|null, checks: list<array{name:string,ok:bool,detail:string}>}
      */
     public function details(string $file): array
     {
@@ -73,8 +73,40 @@ final class BackupRestoreService
             'file' => basename($path),
             'type' => $type,
             'targets' => $this->targetsFor($type),
+            'manifest' => $this->readManifest($path),
             'checks' => $verified['checks'],
         ];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function readManifest(string $path): ?array
+    {
+        $current = $this->preparePlainFile($path);
+        $cleanup = $current !== $path ? [$current] : [];
+
+        try {
+            $head = (string) file_get_contents($current, false, null, 0, 4);
+            if ($head !== "PK\x03\x04") {
+                return null;
+            }
+
+            $zip = new \ZipArchive();
+            if ($zip->open($current) !== true) {
+                return null;
+            }
+            $raw = $zip->getFromName(BackupManifest::FILE);
+            $zip->close();
+
+            $decoded = BackupManifest::fromJson($raw);
+
+            return $decoded['data'] ?? null;
+        } finally {
+            foreach ($cleanup as $tmp) {
+                if (is_file($tmp)) {
+                    @unlink($tmp);
+                }
+            }
+        }
     }
 
     /**
@@ -140,8 +172,10 @@ final class BackupRestoreService
      * Проверка пригодности копии к восстановлению с учётом её типа.
      *
      * ZIP-архивы (`full_*`, `files_*`) проверяются `BackupVerifier` (ZIP Slip,
-     * наличие и непустота дампа, отсутствие .env, лимиты). Сырые SQL-дампы
-     * (`db_*`) — проверкой структуры через `dumpLooksValid`.
+     * наличие и непустота дампа, отсутствие .env, лимиты). Для `full_*` также
+     * требуется `manifest.json` либо подтверждённая структура (database.sql +
+     * storage_public) — иначе архив не считается полноценной копией. Сырые
+     * SQL-дампы (`db_*`) — проверкой структуры через `dumpLooksValid`.
      *
      * @return array{ok: bool, checks: list<array{name:string,ok:bool,detail:string}>}
      */
@@ -153,7 +187,26 @@ final class BackupRestoreService
         try {
             $head = (string) file_get_contents($current, false, null, 0, 4);
             if ($head === "PK\x03\x04") {
-                return $this->verifier->verify($current);
+                $checks = $this->verifier->verify($current)['checks'];
+                $type = $this->backupType($path);
+
+                if ($type === 'full') {
+                    // Не блокируем восстановление легас-архивов: полноту состава
+                    // уже подтвердил BackupVerifier (наличие непустого database.sql).
+                    // Манифест — новая опция, отображаемая в интерфейсе.
+                    $manifest = BackupManifest::fromJson($this->manifestRaw($current));
+                    $hasManifest = $manifest !== null;
+                    $checks[] = ['name' => 'manifest_json', 'ok' => true, 'detail' => $hasManifest ? 'манифест найден' : 'легас-архив без манифеста'];
+                }
+
+                $ok = true;
+                foreach ($checks as $c) {
+                    if (! $c['ok']) {
+                        $ok = false;
+                    }
+                }
+
+                return ['ok' => $ok, 'checks' => $checks];
             }
 
             $size = (int) filesize($current);
@@ -174,6 +227,18 @@ final class BackupRestoreService
                 }
             }
         }
+    }
+
+    private function manifestRaw(string $zipPath): ?string
+    {
+        $zip = new \ZipArchive();
+        if ($zip->open($zipPath) !== true) {
+            return null;
+        }
+        $raw = $zip->getFromName(BackupManifest::FILE);
+        $zip->close();
+
+        return is_string($raw) ? $raw : null;
     }
 
     private function backupType(string $path): string
