@@ -14,7 +14,7 @@ import NButton from '@/components/ui/NButton.vue'
 import NInput from '@/components/ui/NInput.vue'
 import NBadge from '@/components/ui/NBadge.vue'
 import NPageHeader from '@/components/ui/NPageHeader.vue'
-import { get, send } from '@/lib/api'
+import { get, send, upload } from '@/lib/api'
 import { useUiStore } from '@/stores/ui'
 import { humanSize } from '@/lib/format'
 
@@ -86,11 +86,13 @@ const downloading = ref<string | null>(null)
 const diskDownloading = ref<string | null>(null)
 const clientIdDraft = ref('')
 
-const restoreModal = ref<{ file: string; targets: string[] } | null>(null)
+const restoreModal = ref<{ file: string; targets: string[]; fromImport?: boolean } | null>(null)
 const restoreTarget = ref<string>('full')
 const restoreAccepted = ref(false)
 const restoring = ref(false)
 const restoreStatus = ref<RestoreStatus | null>(null)
+const importFile = ref<File | null>(null)
+const importing = ref(false)
 
 const connected = computed(() => settings.value?.connected ?? false)
 const lastRun = computed(() => settings.value?.last_run ?? null)
@@ -303,6 +305,34 @@ async function loadRestoreStatus(): Promise<void> {
   }
 }
 
+function onImportFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement
+  importFile.value = input.files?.[0] ?? null
+}
+
+async function importArchive(): Promise<void> {
+  if (!importFile.value || importing.value) return
+  importing.value = true
+  try {
+    const form = new FormData()
+    form.append('file', importFile.value)
+    const res = await upload<{ file: string; type: string; targets: string[]; ok: boolean }>('/admin/backups/import', form)
+    const d = res.data
+    if (!d.ok || !d.targets?.length) {
+      ui.notify('rose', 'Архив не пригоден', 'Файл не прошёл проверку или не является резервной копией Nabilet.')
+      return
+    }
+    restoreTarget.value = d.targets.includes('full') ? 'full' : d.targets[0]
+    restoreAccepted.value = false
+    restoreModal.value = { file: d.file, targets: d.targets, fromImport: true }
+    ui.notify('mint', 'Архив загружен', 'Проверьте содержимое и подтвердите восстановление.')
+  } catch (e) {
+    ui.notify('rose', 'Не удалось загрузить архив', e instanceof Error ? e.message : String(e))
+  } finally {
+    importing.value = false
+  }
+}
+
 onMounted(() => {
   void load()
   void loadRestoreStatus()
@@ -486,6 +516,28 @@ onMounted(() => {
           </NButton>
         </li>
       </ul>
+    </section>
+
+    <!-- Импорт загруженного архива -->
+    <section class="surface-card mt-5 p-5">
+      <h2 class="text-sm font-semibold text-content">Импорт архива</h2>
+      <p class="mt-1 text-xs text-muted">
+        Загрузите резервную копию (.zip, .enc или .sql) с компьютера. Файл будет проверен, после чего
+        станет доступен мастер восстановления.
+      </p>
+      <div class="mt-3 flex flex-wrap items-center gap-3">
+        <input
+          id="backup-import-file"
+          type="file"
+          accept=".zip,application/zip,.enc,.sql,application/sql"
+          class="block w-full max-w-md rounded-lg border border-line bg-surface text-sm text-content file:mr-3 file:h-10 file:border-0 file:bg-surface-3 file:px-3 file:text-sm file:text-content"
+          @change="onImportFileChange"
+        />
+        <NButton variant="secondary" size="sm" :disabled="!importFile || importing" :loading="importing" @click="importArchive">
+          Загрузить и проверить
+        </NButton>
+        <p v-if="importFile" class="text-xs text-subtle">{{ importFile.name }}</p>
+      </div>
     </section>
 
     <!-- Статус восстановления -->

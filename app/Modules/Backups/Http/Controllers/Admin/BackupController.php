@@ -16,6 +16,7 @@ use Nabilet\Modules\Backups\Services\BackupRestoreStatus;
 use Nabilet\Modules\Backups\Services\YandexDiskBackupService;
 use Nabilet\Modules\Backups\Services\YandexDiskSettings;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Illuminate\Http\UploadedFile;
 
 /**
  * Ручное скачивание локальных резервных копий (админка, ТЗ §72).
@@ -224,6 +225,38 @@ final class BackupController extends Controller
                 ? 'Локальный бэкап поставлен в очередь.'
                 : 'Бэкап поставлен в очередь. Результат появится в статусе последнего запуска.',
         ]], 202);
+    }
+
+    /**
+     * Импорт загруженного архива + предварительная проверка.
+     *
+     * Загруженный файл сохраняется в локальное хранилище и сразу проверяется
+     * (`BackupRestoreService::details`): формат, целостность, тип и доступные
+     * режимы восстановления возвращаются интерфейсу ДО запуска мастера.
+     */
+    public function import(Request $request): JsonResponse
+    {
+        /** @var UploadedFile|null $file */
+        $file = $request->file('file');
+        if ($file === null) {
+            throw new ValidationError(['file' => ['Выберите файл резервной копии.']]);
+        }
+
+        $real = $file->getRealPath();
+        if ($real === false) {
+            throw new ValidationError(['file' => ['Не удалось прочитать загруженный файл.']]);
+        }
+
+        $imported = $this->restore->import($real, (string) $file->getClientOriginalName(), (int) $file->getSize());
+        $details = $this->restore->details($imported['name']);
+
+        \Illuminate\Support\Facades\Log::channel('security')->info('Backup archive imported', [
+            'name' => $imported['name'],
+            'type' => $details['type'],
+            'user_id' => $request->user()->getAuthIdentifier(),
+        ]);
+
+        return response()->json(['data' => $details]);
     }
 
     /**

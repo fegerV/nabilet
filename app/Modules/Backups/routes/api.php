@@ -26,6 +26,7 @@ Route::prefix('admin/backups')->middleware(['auth:api', 'admin', \Nabilet\Core\H
 
     // Статус восстановления ДО /{file}, иначе строгий паттерн имени перехватит.
     Route::get('/restore-status', [BackupController::class, 'restoreStatus']);
+    Route::post('/import', [BackupController::class, 'import']);
     Route::post('/{file}/restore', [BackupController::class, 'restore'])
         ->where('file', '[A-Za-z0-9._-]+');
 

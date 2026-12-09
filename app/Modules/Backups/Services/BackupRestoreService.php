@@ -6,6 +6,7 @@ namespace Nabilet\Modules\Backups\Services;
 
 use Nabilet\Core\Errors\NotFoundError;
 use Nabilet\Core\Errors\ValidationError;
+use Nabilet\Core\Support\Sha256Hex;
 
 /**
  * Восстановление из резервной копии.
@@ -97,7 +98,7 @@ final class BackupRestoreService
             $raw = $zip->getFromName(BackupManifest::FILE);
             $zip->close();
 
-            $decoded = BackupManifest::fromJson($raw);
+            $decoded = BackupManifest::fromJson(is_string($raw) ? $raw : null);
 
             return $decoded['data'] ?? null;
         } finally {
@@ -107,6 +108,48 @@ final class BackupRestoreService
                 }
             }
         }
+    }
+
+    /**
+     * Импорт загруженного архива в локальное хранилище восстановления.
+     *
+     * Файл сохраняется в `storage/app/backups/` под безопасным именем (та же
+     * зона, где лежат локальные копии), благодаря чему `details()`/`restore()`
+     * работают с ним без изменения контракта. Имя перегенерируется как
+     * `import_<unix>_<hash>.zip[.enc]`, чтобы исключить подмену и конфликты.
+     *
+     * @param  string  $sourcePath  реальный путь к загруженному временному файлу
+     * @param  string  $originalName  оригинальное имя с клиента (для проверки типа)
+     * @param  int  $sizeBytes  размер (для лимита)
+     * @return array{name: string, path: string}
+     */
+    public function import(string $sourcePath, string $originalName, int $sizeBytes): array
+    {
+        $name = basename($originalName);
+        if (! str_ends_with(strtolower($name), '.zip')
+            && ! str_ends_with(strtolower($name), '.enc')
+            && ! str_ends_with(strtolower($name), '.sql')) {
+            throw new ValidationError(['file' => ['Разрешены только архивы .zip, .enc или дампы .sql.']]);
+        }
+
+        if ($sizeBytes > (int) config('updates.max_bytes', 64 * 1024 * 1024) * 4) {
+            throw new ValidationError(['file' => ['Файл слишком большой.']]);
+        }
+
+        $dir = storage_path('app/' . self::DIR);
+        if (! is_dir($dir) && ! mkdir($dir, 0755, true) && ! is_dir($dir)) {
+            throw new \RuntimeException('Не удалось создать каталог восстановления.');
+        }
+
+        $storedName = 'import_' . time() . '_' . substr(Sha256Hex::of($sourcePath), 0, 12)
+            . (str_ends_with(strtolower($name), '.enc') ? '.enc' : (str_ends_with(strtolower($name), '.sql') ? '.sql' : '.zip'));
+        $target = $dir . '/' . $storedName;
+
+        if (! copy($sourcePath, $target)) {
+            throw new \RuntimeException('Не удалось сохранить загруженный архив.');
+        }
+
+        return ['name' => $storedName, 'path' => $target];
     }
 
     /**
@@ -244,21 +287,76 @@ final class BackupRestoreService
     private function backupType(string $path): string
     {
         $name = basename($path);
-        if (str_ends_with($name, '.enc')) {
-            $name = substr($name, 0, -4);
+        $orig = $name;
+        if (str_ends_with($orig, '.enc')) {
+            $orig = substr($orig, 0, -4);
         }
 
-        if (str_starts_with($name, 'db_')) {
+        // Импортированные файлы (`import_*`) не несут префикс типа в имени —
+        // определяем по содержимому: манифест или наличие database.sql.
+        if (str_starts_with($orig, 'import_')) {
+            return $this->typeFromContents($path);
+        }
+
+        if (str_starts_with($orig, 'db_')) {
             return 'database';
         }
-        if (str_starts_with($name, 'full_')) {
+        if (str_starts_with($orig, 'full_')) {
             return 'full';
         }
-        if (str_starts_with($name, 'files_')) {
+        if (str_starts_with($orig, 'files_')) {
             return 'files';
         }
 
-        return 'unknown';
+        return $this->typeFromContents($path);
+    }
+
+    /** Определение типа по содержимому архива/дампу. */
+    private function typeFromContents(string $path): string
+    {
+        $current = $this->preparePlainFile($path);
+        $cleanup = $current !== $path ? [$current] : [];
+
+        try {
+            $head = (string) file_get_contents($current, false, null, 0, 4);
+            if ($head !== "PK\x03\x04") {
+                // Сырой (: если есть структура — считаем БД.
+                return YandexDiskBackupService::dumpLooksValid($current) ? 'database' : 'unknown';
+            }
+
+            $zip = new \ZipArchive();
+            if ($zip->open($current) !== true) {
+                return 'unknown';
+            }
+            $hasSql = $zip->locateName('database.sql') !== false;
+            $hasFiles = false;
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $name = (string) $zip->getNameIndex($i);
+                if (str_starts_with($name, 'storage_public/')) {
+                    $hasFiles = true;
+                    break;
+                }
+            }
+            $zip->close();
+
+            if ($hasSql && $hasFiles) {
+                return 'full';
+            }
+            if ($hasSql) {
+                return 'database';
+            }
+            if ($hasFiles) {
+                return 'files';
+            }
+
+            return 'unknown';
+        } finally {
+            foreach ($cleanup as $tmp) {
+                if (is_file($tmp)) {
+                    @unlink($tmp);
+                }
+            }
+        }
     }
 
     /**
