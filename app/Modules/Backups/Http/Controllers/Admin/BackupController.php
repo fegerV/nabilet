@@ -314,6 +314,50 @@ final class BackupController extends Controller
         return response()->json(['data' => $data]);
     }
 
+    /** Включить/выключить аварийный интерфейс восстановления. */
+    public function emergencyMode(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'enabled' => ['required', 'boolean'],
+        ]);
+        $enabled = (bool) $data['enabled'];
+
+        $marker = storage_path('framework/backups/emergency.enable');
+        $dir = dirname($marker);
+        if (! is_dir($dir) && ! mkdir($dir, 0775, true) && ! is_dir($dir)) {
+            throw new \RuntimeException('Не удалось создать каталог аварийного режима.');
+        }
+
+        if ($enabled) {
+            file_put_contents($marker, (string) time());
+            $notice = 'Аварийный интерфейс включён: /emergency-restore.php. После восстановления отключите его.';
+        } else {
+            @unlink($marker);
+            $notice = 'Аварийный интерфейс отключён.';
+        }
+
+        \Illuminate\Support\Facades\Log::channel('security')->info('Emergency restore mode toggled', [
+            'enabled' => $enabled,
+            'user_id' => $request->user()->getAuthIdentifier(),
+        ]);
+
+        return response()->json(['data' => [
+            'enabled' => $enabled,
+            'notice' => $notice,
+        ]]);
+    }
+
+    /** Состояние аварийного режима. */
+    public function emergencyStatus(): JsonResponse
+    {
+        $marker = storage_path('framework/backups/emergency.enable');
+
+        return response()->json(['data' => [
+            'enabled' => is_file($marker),
+            'url' => '/emergency-restore.php',
+        ]]);
+    }
+
     /**
      * Допустимое имя файла: никакой навигации по директориям.
      */

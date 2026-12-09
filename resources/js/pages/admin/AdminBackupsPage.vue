@@ -93,6 +93,8 @@ const restoring = ref(false)
 const restoreStatus = ref<RestoreStatus | null>(null)
 const importFile = ref<File | null>(null)
 const importing = ref(false)
+const emergencyStatus = ref<{ enabled: boolean; url: string } | null>(null)
+const emergencyToggling = ref(false)
 
 const connected = computed(() => settings.value?.connected ?? false)
 const lastRun = computed(() => settings.value?.last_run ?? null)
@@ -305,6 +307,31 @@ async function loadRestoreStatus(): Promise<void> {
   }
 }
 
+async function loadEmergencyStatus(): Promise<void> {
+  try {
+    const res = await get<{ enabled: boolean; url: string }>('/admin/backups/emergency')
+    emergencyStatus.value = res.data
+  } catch {
+    emergencyStatus.value = null
+  }
+}
+
+async function toggleEmergency(): Promise<void> {
+  if (emergencyToggling.value || !emergencyStatus.value) return
+  const next = !emergencyStatus.value.enabled
+  if (next && !window.confirm('Включить аварийный интерфейс восстановления /emergency-restore.php? Он доступен без Laravel, но его нужно отключить после восстановления.')) return
+  emergencyToggling.value = true
+  try {
+    const res = await send<{ enabled: boolean; notice: string }>('/admin/backups/emergency', 'POST', { enabled: next })
+    emergencyStatus.value = { enabled: res.data.enabled, url: '/emergency-restore.php' }
+    ui.notify('mint', res.data.enabled ? 'Аварийный режим включён' : 'Аварийный режим отключён', res.data.notice)
+  } catch (e) {
+    ui.notify('rose', 'Не удалось переключить режим', e instanceof Error ? e.message : String(e))
+  } finally {
+    emergencyToggling.value = false
+  }
+}
+
 function onImportFileChange(event: Event): void {
   const input = event.target as HTMLInputElement
   importFile.value = input.files?.[0] ?? null
@@ -336,6 +363,7 @@ async function importArchive(): Promise<void> {
 onMounted(() => {
   void load()
   void loadRestoreStatus()
+  void loadEmergencyStatus()
 })
 </script>
 
@@ -537,6 +565,30 @@ onMounted(() => {
           Загрузить и проверить
         </NButton>
         <p v-if="importFile" class="text-xs text-subtle">{{ importFile.name }}</p>
+      </div>
+    </section>
+
+    <!-- Аварийный интерфейс восстановления -->
+    <section class="surface-card mt-5 p-5">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold text-content">Аварийное восстановление</h2>
+          <p class="mt-1 text-xs text-muted">
+            Независимый интерфейс <code class="rounded bg-surface-2 px-1">/emergency-restore.php</code> —
+            работает даже без Laravel/vendor. Позволяет восстановить файлы и посмотреть копии.
+            Включите его только на время восстановления, затем отключите.
+          </p>
+        </div>
+        <NBadge :tone="emergencyStatus?.enabled ? 'sun' : 'neutral'">
+          {{ emergencyStatus?.enabled ? 'Включён' : 'Выключен' }}
+        </NBadge>
+      </div>
+      <div class="mt-3 flex flex-wrap items-center gap-3">
+        <NButton variant="secondary" size="sm" :loading="emergencyToggling" @click="toggleEmergency">
+          {{ emergencyStatus?.enabled ? 'Отключить' : 'Включить' }}
+        </NButton>
+        <a v-if="emergencyStatus?.enabled" :href="emergencyStatus.url" target="_blank" rel="noopener"
+           class="text-sm text-brand-300 underline">Открыть интерфейс</a>
       </div>
     </section>
 

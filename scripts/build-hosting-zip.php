@@ -406,7 +406,7 @@ try {
     if (! is_dir($stage . '/public_html') && ! mkdir($stage . '/public_html', 0775, true)) {
         throw new RuntimeException('Не удалось создать public_html/.');
     }
-    foreach (['index.php', '.htaccess', '.user.ini', 'maintenance.php'] as $file) {
+    foreach (['index.php', '.htaccess', '.user.ini', 'maintenance.php', 'emergency-restore.php'] as $file) {
         copy($repo . '/public_html/' . $file, $stage . '/public_html/' . $file);
     }
     foreach (['robots.txt', 'favicon.svg', 'installer-tailwind.js'] as $file) {

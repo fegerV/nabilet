@@ -77,7 +77,7 @@ try {
         throw new RuntimeException('Архив не открывается.');
     }
     $required = [
-        'public_html/index.php', 'public_html/maintenance.php', 'public/index.php', 'vendor/autoload.php', 'dist/index.html',
+        'public_html/index.php', 'public_html/maintenance.php', 'public_html/emergency-restore.php', 'public/index.php', 'vendor/autoload.php', 'dist/index.html',
         'artisan', 'composer.lock', '.env.example', 'scripts/updater-recover.php', 'release.json',
     ];
     // Dev-пакеты определяем по самому архиву: termwind — это prod-зависимость
