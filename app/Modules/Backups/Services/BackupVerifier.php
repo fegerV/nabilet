@@ -45,13 +45,16 @@ final class BackupVerifier
                 return ['ok' => false, 'checks' => $checks];
             }
             $encryptor = new BackupEncryptor($key);
-            $checks[] = $this->check('hmac', $encryptor->verifyIntegrity($path), 'HMAC зашифрованного архива');
-            if (! $encryptor->verifyIntegrity($path)) {
+            $integrity = $encryptor->verifyIntegrity($path);
+            $checks[] = $this->check('hmac', $integrity, 'Целостность зашифрованного архива');
+            if (! $integrity) {
                 return ['ok' => false, 'checks' => $checks];
             }
-            $plain = $encryptor->decrypt($path);
             $temp = tempnam(sys_get_temp_dir(), 'nabilet-backup-');
-            file_put_contents($temp, $plain);
+            if ($temp === false) {
+                return ['ok' => false, 'checks' => $checks];
+            }
+            $encryptor->decryptToFile($path, $temp);
             $zipPath = $temp;
         }
 

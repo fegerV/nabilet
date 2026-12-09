@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\Backups\Services;
 
-use Nabilet\Core\Support\Sha256Hex;
-
 /**
  * Резервное копирование на Яндекс.Диск (ТЗ §72).
  *
@@ -655,21 +653,6 @@ class YandexDiskBackupService
             throw new \RuntimeException('Yandex Disk did not return a download link.');
         }
 
-        // 2. Скачать по ссылке.
-        $ch = curl_init();
-        curl_setopt($ch, CURLOPT_URL, $href);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 300);
-        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-        $body = curl_exec($ch);
-        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $errno = curl_errno($ch);
-        curl_close($ch);
-
-        if ($errno !== 0 || $httpCode !== 200 || ! is_string($body)) {
-            throw new \RuntimeException("Failed to download the remote backup (HTTP {$httpCode}).");
-        }
-
         $name = basename($remotePath);
         if ($name === '' || preg_match('/^[A-Za-z0-9._-]+$/', $name) !== 1) {
             throw new \RuntimeException('Invalid remote backup name: '.$remotePath);
@@ -681,17 +664,60 @@ class YandexDiskBackupService
         }
 
         $target = $dir . '/' . $name;
-        // Только перезаписывать, если файл отсутствует либо отличается по размеру.
-        $sha256 = Sha256Hex::of($body);
-        if (! is_file($target) || filesize($target) !== strlen($body)) {
-            $tmp = $target . '.tmp';
-            if (file_put_contents($tmp, $body) === false || ! rename($tmp, $target)) {
-                @unlink($tmp);
-                throw new \RuntimeException('Failed to save the downloaded backup locally.');
-            }
+        $tmp = $target . '.tmp';
+
+        // 2. Скачать по ссылке потоково в .tmp: память не зависит от размера
+        //    архива, а хэш считается на лету. Целевой файл не трогаем до
+        //    успешного завершения.
+        $fh = fopen($tmp, 'wb');
+        if ($fh === false) {
+            throw new \RuntimeException("Cannot open the temporary download file: {$tmp}");
         }
 
-        return ['local' => $target, 'name' => $name, 'size' => strlen($body), 'sha256' => $sha256];
+        $hash = hash_init('sha256');
+        $bytes = 0;
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $href);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 600);
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION, static function ($ch, string $data) use ($fh, $hash, &$bytes): int {
+            $length = strlen($data);
+            $written = fwrite($fh, $data);
+            if ($written === false || $written < $length) {
+                return 0; // прервать загрузку
+            }
+            hash_update($hash, $data);
+            $bytes += $length;
+
+            return $length;
+        });
+        $ok = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $errno = curl_errno($ch);
+        curl_close($ch);
+        fclose($fh);
+
+        if ($ok === false || $errno !== 0 || $httpCode !== 200) {
+            @unlink($tmp);
+
+            throw new \RuntimeException("Failed to download the remote backup (HTTP {$httpCode}).");
+        }
+
+        $sha256 = hash_final($hash);
+
+        // Перезаписываем, только если файл отсутствует или отличается (по
+        // размеру/хэшу). Иначе оставляем уже лежащую локальную копию.
+        if (is_file($target) && filesize($target) === $bytes && hash_file('sha256', $target) === $sha256) {
+            @unlink($tmp);
+        } elseif (! rename($tmp, $target)) {
+            @unlink($tmp);
+
+            throw new \RuntimeException('Failed to save the downloaded backup locally.');
+        }
+
+        return ['local' => $target, 'name' => $name, 'size' => $bytes, 'sha256' => $sha256];
     }
 
     /**

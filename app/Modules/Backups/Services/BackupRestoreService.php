@@ -530,15 +530,15 @@ final class BackupRestoreService
 
         $encryptor = new BackupEncryptor($key);
         if (! $encryptor->verifyIntegrity($path)) {
-            throw new \RuntimeException('Нарушена целостность зашифрованного архива (HMAC).');
+            throw new \RuntimeException('Нарушена целостность зашифрованного архива.');
         }
-
-        $plain = $encryptor->decrypt($path);
 
         $tmp = tempnam(sys_get_temp_dir(), 'nabilet-restore-');
-        if ($tmp === false || file_put_contents($tmp, $plain) === false) {
-            throw new \RuntimeException('Не удалось сохранить расшифрованный архив.');
+        if ($tmp === false) {
+            throw new \RuntimeException('Не удалось создать временный файл для расшифровки.');
         }
+
+        $encryptor->decryptToFile($path, $tmp);
 
         return $tmp;
     }

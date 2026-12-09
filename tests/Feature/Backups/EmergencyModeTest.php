@@ -7,6 +7,7 @@ namespace Tests\Feature\Backups;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Nabilet\Modules\Backups\Services\EmergencyAccess;
 use Nabilet\Modules\Core\Users\Models\User;
 use Nabilet\Tests\Support\StaffAuth;
 use Tests\TestCase;
@@ -15,8 +16,8 @@ use Tests\TestCase;
  * Управление аварийным интерфейсом восстановления
  * (`GET/POST /admin/backups/emergency`).
  *
- * Проверяет включение/выключение по маркеру `storage/framework/backups/
- * emergency.enable` и защиту маршрута (только admin).
+ * Проверяет включение/выключение, одноразовый ключ с TTL, отказ при неверном
+ * ключе и автодеактивацию по истечении срока.
  */
 final class EmergencyModeTest extends TestCase
 {
@@ -25,7 +26,9 @@ final class EmergencyModeTest extends TestCase
 
     protected function tearDown(): void
     {
-        @unlink(storage_path('framework/backups/emergency.enable'));
+        $access = app(EmergencyAccess::class);
+        @unlink($access->markerPath());
+        @unlink($access->keyPath());
         parent::tearDown();
     }
 
@@ -64,25 +67,71 @@ final class EmergencyModeTest extends TestCase
     {
         $this->actingAsStaff($this->organization());
 
-        $marker = storage_path('framework/backups/emergency.enable');
+        $access = app(EmergencyAccess::class);
+        $marker = $access->markerPath();
+        $keyFile = $access->keyPath();
 
         // Изначально выключен.
         $this->getJson('/api/v1/admin/backups/emergency')
             ->assertOk()->assertJsonPath('data.enabled', false);
 
-        // Включить.
-        $this->postJson('/api/v1/admin/backups/emergency', ['enabled' => true])
-            ->assertOk()->assertJsonPath('data.enabled', true);
+        // Включить: возвращается одноразовая ссылка с ключом и срок действия.
+        $enable = $this->postJson('/api/v1/admin/backups/emergency', ['enabled' => true])
+            ->assertOk()
+            ->assertJsonPath('data.enabled', true)
+            ->json('data');
+
+        $this->assertIsString($enable['url']);
+        $this->assertStringContainsString('/emergency-restore.php?key=', $enable['url']);
+        $this->assertGreaterThan(time(), (int) $enable['expires_at']);
         $this->assertFileExists($marker);
+        $this->assertFileExists($keyFile);
 
-        // Статус отражает включение.
-        $this->getJson('/api/v1/admin/backups/emergency')
-            ->assertOk()->assertJsonPath('data.enabled', true)
-            ->assertJsonPath('data.url', '/emergency-restore.php');
+        // Плейнтекст ключа на диск не пишется — только SHA-256.
+        $saved = json_decode((string) file_get_contents($keyFile), true);
+        $plainKey = substr((string) $enable['url'], strlen('/emergency-restore.php?key='));
+        $this->assertIsArray($saved);
+        $this->assertSame(hash('sha256', $plainKey), $saved['hash']);
+        $this->assertStringNotContainsString($plainKey, (string) file_get_contents($keyFile));
 
-        // Выключить.
+        // Статус: включён, ключ не раскрывается.
+        $status = $this->getJson('/api/v1/admin/backups/emergency')
+            ->assertOk()
+            ->assertJsonPath('data.enabled', true)
+            ->assertJsonPath('data.url', '/emergency-restore.php')
+            ->json('data');
+        $this->assertArrayNotHasKey('key', $status);
+
+        // Выключить: удаляются и маркер, и ключ.
         $this->postJson('/api/v1/admin/backups/emergency', ['enabled' => false])
             ->assertOk()->assertJsonPath('data.enabled', false);
         $this->assertFileDoesNotExist($marker);
+        $this->assertFileDoesNotExist($keyFile);
+    }
+
+    public function test_one_time_key_verification_and_mismatch(): void
+    {
+        $access = app(EmergencyAccess::class);
+        $issued = $access->enable(600);
+
+        $this->assertTrue($access->verify($issued['key']));
+        $this->assertFalse($access->verify('wrong-key'));
+        $this->assertFalse($access->verify(''));
+    }
+
+    public function test_expired_key_deactivates_the_mode_automatically(): void
+    {
+        $access = app(EmergencyAccess::class);
+        $issued = $access->enable(600);
+
+        // Искусственно состариваем ключ.
+        $data = json_decode((string) file_get_contents($access->keyPath()), true);
+        $data['expires_at'] = time() - 5;
+        file_put_contents($access->keyPath(), json_encode($data));
+
+        $this->assertFalse($access->expiresAt() !== null && $access->verify($issued['key']));
+        $this->assertFalse($access->enabled());
+        $this->assertFileDoesNotExist($access->markerPath());
+        $this->assertFileDoesNotExist($access->keyPath());
     }
 }

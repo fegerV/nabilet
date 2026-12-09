@@ -16,6 +16,9 @@ use Nabilet\Modules\Agent\Mcp\Tools\PrepareContentTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApiCapabilitiesTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApplicationVersionTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetBackupStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetLastRestoreTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetRestorePlanTool;
+use Nabilet\Modules\Agent\Mcp\Tools\ListBackupsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetHallSchemaTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetPageTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetSeoReportTool;
@@ -195,6 +198,9 @@ class NabiletAgentServer extends Server
         GetModuleStatusTool::class,
         GetIntegrationStatusTool::class,
         GetBackupStatusTool::class,
+        ListBackupsTool::class,
+        GetLastRestoreTool::class,
+        GetRestorePlanTool::class,
         GetUpdateStatusTool::class,
         GetApiCapabilitiesTool::class,
         GetInstallationReportTool::class,

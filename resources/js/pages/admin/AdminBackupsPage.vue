@@ -93,7 +93,8 @@ const restoring = ref(false)
 const restoreStatus = ref<RestoreStatus | null>(null)
 const importFile = ref<File | null>(null)
 const importing = ref(false)
-const emergencyStatus = ref<{ enabled: boolean; url: string } | null>(null)
+const emergencyStatus = ref<{ enabled: boolean; url: string; expires_at?: number | null } | null>(null)
+const emergencyLink = ref<string | null>(null)
 const emergencyToggling = ref(false)
 
 const connected = computed(() => settings.value?.connected ?? false)
@@ -309,7 +310,7 @@ async function loadRestoreStatus(): Promise<void> {
 
 async function loadEmergencyStatus(): Promise<void> {
   try {
-    const res = await get<{ enabled: boolean; url: string }>('/admin/backups/emergency')
+    const res = await get<{ enabled: boolean; url: string; expires_at?: number | null }>('/admin/backups/emergency')
     emergencyStatus.value = res.data
   } catch {
     emergencyStatus.value = null
@@ -319,11 +320,16 @@ async function loadEmergencyStatus(): Promise<void> {
 async function toggleEmergency(): Promise<void> {
   if (emergencyToggling.value || !emergencyStatus.value) return
   const next = !emergencyStatus.value.enabled
-  if (next && !window.confirm('Включить аварийный интерфейс восстановления /emergency-restore.php? Он доступен без Laravel, но его нужно отключить после восстановления.')) return
+  if (next && !window.confirm('Включить аварийный интерфейс восстановления /emergency-restore.php? Доступ будет по одноразовому ключу с ограниченным сроком, после восстановления режим отключится сам.')) return
   emergencyToggling.value = true
   try {
-    const res = await send<{ enabled: boolean; notice: string }>('/admin/backups/emergency', 'POST', { enabled: next })
-    emergencyStatus.value = { enabled: res.data.enabled, url: '/emergency-restore.php' }
+    const res = await send<{ enabled: boolean; url: string; expires_at: number | null; notice: string }>(
+      '/admin/backups/emergency',
+      'POST',
+      { enabled: next },
+    )
+    emergencyStatus.value = { enabled: res.data.enabled, url: '/emergency-restore.php', expires_at: res.data.expires_at }
+    emergencyLink.value = res.data.enabled ? res.data.url : null
     ui.notify('mint', res.data.enabled ? 'Аварийный режим включён' : 'Аварийный режим отключён', res.data.notice)
   } catch (e) {
     ui.notify('rose', 'Не удалось переключить режим', e instanceof Error ? e.message : String(e))
@@ -575,8 +581,8 @@ onMounted(() => {
           <h2 class="text-sm font-semibold text-content">Аварийное восстановление</h2>
           <p class="mt-1 text-xs text-muted">
             Независимый интерфейс <code class="rounded bg-surface-2 px-1">/emergency-restore.php</code> —
-            работает даже без Laravel/vendor. Позволяет восстановить файлы и посмотреть копии.
-            Включите его только на время восстановления, затем отключите.
+            работает даже без Laravel/vendor. Доступ выдаётся одноразовым ключом с ограниченным сроком;
+            после успешного восстановления режим отключается автоматически.
           </p>
         </div>
         <NBadge :tone="emergencyStatus?.enabled ? 'sun' : 'neutral'">
@@ -587,9 +593,16 @@ onMounted(() => {
         <NButton variant="secondary" size="sm" :loading="emergencyToggling" @click="toggleEmergency">
           {{ emergencyStatus?.enabled ? 'Отключить' : 'Включить' }}
         </NButton>
-        <a v-if="emergencyStatus?.enabled" :href="emergencyStatus.url" target="_blank" rel="noopener"
-           class="text-sm text-brand-300 underline">Открыть интерфейс</a>
+        <a v-if="emergencyLink" :href="emergencyLink" target="_blank" rel="noopener"
+           class="text-sm text-brand-300 underline">Открыть интерфейс с ключом</a>
       </div>
+      <p v-if="emergencyLink" class="mt-2 rounded-lg bg-surface-2 px-3 py-2 font-mono text-xs text-content break-all">
+        {{ emergencyLink }}
+      </p>
+      <p v-if="emergencyStatus?.enabled && emergencyStatus.expires_at" class="mt-2 text-xs text-subtle">
+        Ключ действует до {{ new Date(emergencyStatus.expires_at * 1000).toLocaleString('ru-RU') }}.
+        Ключ показывается только при включении: чтобы выпустить новый, выключите и включите режим снова.
+      </p>
     </section>
 
     <!-- Статус восстановления -->

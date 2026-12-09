@@ -13,6 +13,7 @@ use Nabilet\Modules\Backups\Jobs\RestoreBackupJob;
 use Nabilet\Modules\Backups\Jobs\RunBackupJob;
 use Nabilet\Modules\Backups\Services\BackupRestoreService;
 use Nabilet\Modules\Backups\Services\BackupRestoreStatus;
+use Nabilet\Modules\Backups\Services\EmergencyAccess;
 use Nabilet\Modules\Backups\Services\YandexDiskBackupService;
 use Nabilet\Modules\Backups\Services\YandexDiskSettings;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -41,6 +42,7 @@ final class BackupController extends Controller
         private readonly YandexDiskBackupService $disk,
         private readonly BackupRestoreService $restore,
         private readonly BackupRestoreStatus $restoreStatus,
+        private readonly EmergencyAccess $emergency,
     ) {}
 
     /**
@@ -322,39 +324,43 @@ final class BackupController extends Controller
         ]);
         $enabled = (bool) $data['enabled'];
 
-        $marker = storage_path('framework/backups/emergency.enable');
-        $dir = dirname($marker);
-        if (! is_dir($dir) && ! mkdir($dir, 0775, true) && ! is_dir($dir)) {
-            throw new \RuntimeException('Не удалось создать каталог аварийного режима.');
-        }
-
         if ($enabled) {
-            file_put_contents($marker, (string) time());
-            $notice = 'Аварийный интерфейс включён: /emergency-restore.php. После восстановления отключите его.';
+            $issued = $this->emergency->enable();
+            $notice = 'Аварийный интерфейс включён на ограниченное время. Откройте ссылку с ключом; после восстановления режим отключится сам.';
+            $payload = [
+                'enabled' => true,
+                'url' => '/emergency-restore.php?key=' . $issued['key'],
+                'expires_at' => $issued['expires_at'],
+                'notice' => $notice,
+            ];
         } else {
-            @unlink($marker);
-            $notice = 'Аварийный интерфейс отключён.';
+            $this->emergency->disable();
+            $payload = [
+                'enabled' => false,
+                'url' => '/emergency-restore.php',
+                'expires_at' => null,
+                'notice' => 'Аварийный интерфейс отключён.',
+            ];
         }
 
         \Illuminate\Support\Facades\Log::channel('security')->info('Emergency restore mode toggled', [
             'enabled' => $enabled,
+            'expires_at' => $payload['expires_at'],
             'user_id' => $request->user()->getAuthIdentifier(),
         ]);
 
-        return response()->json(['data' => [
-            'enabled' => $enabled,
-            'notice' => $notice,
-        ]]);
+        return response()->json(['data' => $payload]);
     }
 
-    /** Состояние аварийного режима. */
+    /** Состояние аварийного режима (без выдачи ключа). */
     public function emergencyStatus(): JsonResponse
     {
-        $marker = storage_path('framework/backups/emergency.enable');
+        $expiresAt = $this->emergency->expiresAt();
 
         return response()->json(['data' => [
-            'enabled' => is_file($marker),
+            'enabled' => $expiresAt !== null,
             'url' => '/emergency-restore.php',
+            'expires_at' => $expiresAt,
         ]]);
     }
 

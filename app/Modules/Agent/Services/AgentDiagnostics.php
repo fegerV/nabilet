@@ -294,6 +294,154 @@ final class AgentDiagnostics
         return $status;
     }
 
+    /**
+     * Список локальных копий для агента: имена, размеры, даты, тип.
+     * Содержимое, хэши и любые данные из архивов не раскрываются.
+     *
+     * @return array<string, mixed>
+     */
+    public function backupList(int $limit): array
+    {
+        $limit = max(1, min(50, $limit));
+        $dir = storage_path('app/backups');
+
+        if (! is_dir($dir)) {
+            return ['available' => true, 'count' => 0, 'items' => []];
+        }
+
+        $items = [];
+        foreach (glob($dir . '/*') ?: [] as $path) {
+            if (! is_file($path) || str_ends_with($path, '.part') || str_ends_with($path, '.tmp')) {
+                continue;
+            }
+            $name = basename($path);
+            $items[] = [
+                'name' => $name,
+                'size' => (int) filesize($path),
+                'modified_at' => date('c', (int) filemtime($path)),
+                'type' => $this->backupTypeByName($name),
+                'encrypted' => str_ends_with(strtolower($name), '.enc'),
+            ];
+        }
+
+        usort($items, static fn (array $a, array $b): int => strcmp($b['modified_at'], $a['modified_at']));
+
+        return [
+            'available' => true,
+            'count' => count($items),
+            'items' => array_slice($items, 0, $limit),
+        ];
+    }
+
+    /** Статус последнего восстановления (даты, без содержимого).
+     * @return array<string, mixed>
+     */
+    public function lastRestore(): array
+    {
+        try {
+            $restore = app(\Nabilet\Modules\Backups\Services\BackupRestoreStatus::class)->read();
+
+            return [
+                'available' => true,
+                'state' => $restore['state'] ?? null,
+                'file' => isset($restore['file']) ? (string) $restore['file'] : null,
+                'target' => $restore['target'] ?? null,
+                'started_at' => $restore['started_at'] ?? null,
+                'finished_at' => $restore['finished_at'] ?? null,
+            ];
+        } catch (\Throwable) {
+            return ['available' => false];
+        }
+    }
+
+    /**
+     * План восстановления из конкретной локальной копии. Это только ПЛАН:
+     * агент не запускает восстановление. Человек подтверждает операцию в
+     * админке (`confirm_in_admin_url`), потому что восстановление необратимо
+     * заменяет данные.
+     *
+     * @return array<string, mixed>
+     */
+    public function restorePlan(string $file, string $target): array
+    {
+        $file = basename($file);
+        if ($file === '' || preg_match('/^[A-Za-z0-9._-]+$/', $file) !== 1) {
+            return ['ok' => false, 'error' => 'Некорректное имя файла резервной копии.'];
+        }
+
+        if (! in_array($target, ['full', 'database', 'files'], true)) {
+            return ['ok' => false, 'error' => 'Цель должна быть full, database или files.'];
+        }
+
+        try {
+            $details = app(\Nabilet\Modules\Backups\Services\BackupRestoreService::class)->details($file);
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'error' => mb_substr($e->getMessage(), 0, 300)];
+        }
+
+        $targets = $details['targets'];
+        if (! in_array($target, $targets, true)) {
+            return [
+                'ok' => false,
+                'file' => $details['file'],
+                'error' => 'Копия не поддерживает выбранную цель.',
+                'available_targets' => $targets,
+            ];
+        }
+
+        $checks = [];
+        foreach ($details['checks'] as $check) {
+            $checks[] = [
+                'name' => $check['name'],
+                'ok' => $check['ok'],
+                'detail' => $check['detail'],
+            ];
+        }
+
+        return [
+            'ok' => $details['ok'],
+            'file' => $details['file'],
+            'type' => $details['type'],
+            'target' => $target,
+            'encrypted' => str_ends_with(strtolower($file), '.enc'),
+            'checks' => $checks,
+            'requires_human_confirmation' => true,
+            'confirm_in_admin_url' => '/admin/backups?restore=' . rawurlencode($details['file']) . '&target=' . $target,
+            'steps' => [
+                'Проверка целостности и расшифровка (уже выполнены для плана).',
+                'Включение режима обслуживания и остановка фоновых задач.',
+                'Создание страховочной копии текущего состояния.',
+                'Замена выбранных данных (база и/или файлы).',
+                'Проверка БД/файлов и сверка коммерческих данных.',
+                'Выключение обслуживания и отчёт.',
+            ],
+            'warnings' => [
+                'Восстановление заменяет данные, созданные после даты копии.',
+                'Идентификаторы заказов, билетов и организаций не меняются.',
+                'Операцию запускает человек в админке; агент её не выполняет.',
+            ],
+        ];
+    }
+
+    private function backupTypeByName(string $name): string
+    {
+        $base = str_ends_with(strtolower($name), '.enc') ? substr($name, 0, -4) : $name;
+        if (str_starts_with($base, 'db_')) {
+            return 'database';
+        }
+        if (str_starts_with($base, 'full_')) {
+            return 'full';
+        }
+        if (str_starts_with($base, 'files_')) {
+            return 'files';
+        }
+        if (str_ends_with(strtolower($base), '.sql')) {
+            return 'database';
+        }
+
+        return 'unknown';
+    }
+
     /** @return array<string, mixed> */
     public function updateStatus(): array
     {

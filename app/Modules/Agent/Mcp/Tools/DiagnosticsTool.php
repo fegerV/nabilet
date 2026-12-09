@@ -74,6 +74,8 @@ abstract class DiagnosticsTool extends Tool
             'moduleStatus' => $diagnostics->moduleStatus(),
             'integrationStatus' => $diagnostics->integrationStatus(),
             'backupStatus' => $diagnostics->backupStatus(),
+            'backupList' => $diagnostics->backupList($limit),
+            'lastRestore' => $diagnostics->lastRestore(),
             'updateStatus' => $diagnostics->updateStatus(),
             'apiCapabilities' => $diagnostics->apiCapabilities(),
             'installationReport' => $diagnostics->installationReport(),

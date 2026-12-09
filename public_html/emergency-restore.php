@@ -28,13 +28,48 @@ declare(strict_types=1);
 $root = dirname(__DIR__);
 $backupDir = $root . '/storage/app/backups';
 $marker = $root . '/storage/framework/backups/emergency.enable';
+$keyFile = $root . '/storage/framework/backups/emergency.key.json';
 
-// Включение по маркеру: если его нет — 404 (не публичный endpoint).
-if (! is_file($marker)) {
-    http_response_code(404);
-    header('Content-Type: text/plain; charset=utf-8');
-    echo "Emergency restore interface is disabled.\n";
-    exit;
+/**
+ * Отключить аварийный режим (маркер + ключ).
+ * Формат emergency.key.json совпадает с App\Modules\Backups\Services\
+ * EmergencyAccess: хранится только SHA-256 ключа и метка expires_at.
+ */
+function emergency_disable(string $marker, string $keyFile): void
+{
+    @unlink($marker);
+    @unlink($keyFile);
+}
+
+/** @return array{hash:string,expires_at:int}|null */
+function emergency_key_state(string $marker, string $keyFile): ?array
+{
+    if (! is_file($marker) || ! is_file($keyFile)) {
+        return null;
+    }
+    $data = json_decode((string) file_get_contents($keyFile), true);
+    if (! is_array($data) || ! isset($data['hash'], $data['expires_at'])) {
+        emergency_disable($marker, $keyFile);
+
+        return null;
+    }
+    if ((int) $data['expires_at'] <= time()) {
+        emergency_disable($marker, $keyFile);
+
+        return null;
+    }
+
+    return ['hash' => (string) $data['hash'], 'expires_at' => (int) $data['expires_at']];
+}
+
+function emergency_key_valid(string $marker, string $keyFile, string $key): bool
+{
+    $state = emergency_key_state($marker, $keyFile);
+    if ($state === null || $key === '') {
+        return false;
+    }
+
+    return hash_equals($state['hash'], hash('sha256', $key));
 }
 
 /** Найти корень по artisan. */
@@ -183,6 +218,40 @@ function emergency_restore_files(string $root, string $backupDir, string $name):
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $action = (string) ($_GET['action'] ?? '');
+$providedKey = (string) ($_POST['key'] ?? $_GET['key'] ?? '');
+
+// Режим выключен или ключ истёк — 404 (неотличимо от отсутствия страницы).
+if (emergency_key_state($marker, $keyFile) === null) {
+    http_response_code(404);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo "Emergency restore interface is disabled.\n";
+    exit;
+}
+
+// Ключ неверный/отсутствует — 403 без доступа к данным и без подсказок.
+if (! emergency_key_valid($marker, $keyFile, $providedKey)) {
+    http_response_code(403);
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-store');
+    ?><!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Доступ закрыт — Nabilet</title></head>
+<body style="margin:0;background:#0b1020;color:#e8ecf7;font:16px/1.55 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif">
+<div style="max-width:520px;margin:60px auto;padding:0 20px">
+  <h1 style="font-size:20px;margin:0 0 8px">Доступ закрыт</h1>
+  <p style="color:#a9b4cf;margin:0">
+    Аварийный интерфейс включён, но одноразовый ключ не передан или неверен.
+    Откройте ссылку с ключом из админки («Бэкапы → Аварийное восстановление»).
+  </p>
+  <form method="get" style="margin-top:16px;display:flex;gap:8px">
+    <input type="password" name="key" autocomplete="off" placeholder="Одноразовый ключ"
+           style="flex:1;padding:9px 12px;border-radius:10px;border:1px solid #253050;background:#121a30;color:#e8ecf7">
+    <button type="submit" style="background:#4f7cff;color:#fff;border:0;border-radius:10px;padding:9px 16px;cursor:pointer">Войти</button>
+  </form>
+</div>
+</body></html><?php
+    exit;
+}
 
 // POST-обработка восстановления файлов.
 if ($method === 'POST' && $action === 'restore-files') {
@@ -195,6 +264,10 @@ if ($method === 'POST' && $action === 'restore-files') {
     }
 
     $result = emergency_restore_files($root, $backupDir, $name);
+    // Успешное восстановление закрывает доступ автоматически.
+    if (($result['ok'] ?? false) === true) {
+        emergency_disable($marker, $keyFile);
+    }
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode($result, JSON_UNESCAPED_UNICODE);
     exit;
