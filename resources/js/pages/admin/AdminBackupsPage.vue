@@ -9,7 +9,7 @@
  * Токен OAuth приходит с Яндекса во фрагменте URL и обрабатывается отдельной
  * страницей /admin/backups/oauth; здесь токен НИКОГДА не отображается.
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import NButton from '@/components/ui/NButton.vue'
 import NInput from '@/components/ui/NInput.vue'
 import NBadge from '@/components/ui/NBadge.vue'
@@ -77,6 +77,12 @@ interface RestoreStatus {
     config_included?: boolean
   } | null
   error?: string | null
+  progress?: {
+    percent: number
+    stage: string | null
+    stage_label: string | null
+    stages: Array<[string, string, 'pending' | 'running' | 'done' | 'failed', string]>
+  } | null
 }
 
 const MODES = [
@@ -361,6 +367,9 @@ async function confirmRestore(): Promise<void> {
     ui.notify('sun', 'Восстановление запущено', 'Сайт временно на паузе. Результат появится в статусе.')
     restoreModal.value = null
     await loadRestoreStatus()
+    if (restoreStatus.value?.state === 'running') {
+      startRestorePolling()
+    }
   } catch (e) {
     ui.notify('rose', 'Не удалось запустить восстановление', e instanceof Error ? e.message : String(e))
   } finally {
@@ -374,6 +383,28 @@ async function loadRestoreStatus(): Promise<void> {
     restoreStatus.value = res.data
   } catch {
     restoreStatus.value = null
+  }
+}
+
+// Пока восстановление идёт, опрашиваем статус (этапы и проценты лежат на
+// диске, поэтому опрос переживает перезагрузку страницы).
+let restorePollTimer: ReturnType<typeof setInterval> | null = null
+
+function startRestorePolling(): void {
+  stopRestorePolling()
+  restorePollTimer = setInterval(() => {
+    void loadRestoreStatus().then(() => {
+      if (restoreStatus.value?.state !== 'running') {
+        stopRestorePolling()
+      }
+    })
+  }, 2500)
+}
+
+function stopRestorePolling(): void {
+  if (restorePollTimer) {
+    clearInterval(restorePollTimer)
+    restorePollTimer = null
   }
 }
 
@@ -437,8 +468,16 @@ async function importArchive(): Promise<void> {
 
 onMounted(() => {
   void load()
-  void loadRestoreStatus()
+  void loadRestoreStatus().then(() => {
+    if (restoreStatus.value?.state === 'running') {
+      startRestorePolling()
+    }
+  })
   void loadEmergencyStatus()
+})
+
+onBeforeUnmount(() => {
+  stopRestorePolling()
 })
 </script>
 
@@ -739,6 +778,27 @@ onMounted(() => {
         Файлы: {{ restoreStatus.result.restored_files ? 'восстановлены' : '—' }} ·
         Конфиг в архиве: {{ restoreStatus.result.config_included ? 'есть (не применён)' : 'нет' }}
       </p>
+
+      <!-- Блок прогресса: этапы и процент реальной работы (не время). -->
+      <div v-else-if="restoreStatus.state === 'running' && restoreStatus.progress" class="mt-3">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-medium text-content">{{ restoreStatus.progress.stage_label ?? 'Идёт восстановление…' }}</span>
+          <span class="text-subtle">{{ restoreStatus.progress.percent }}%</span>
+        </div>
+        <div class="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-2">
+          <div class="h-full rounded-full bg-brand-500 transition-all duration-500"
+               :style="{ width: restoreStatus.progress.percent + '%' }"></div>
+        </div>
+        <ul class="mt-3 space-y-1.5">
+          <li v-for="[key, label, st, detail] in restoreStatus.progress.stages" :key="key"
+              class="flex items-center gap-2 text-xs">
+            <span class="inline-block h-2 w-2 rounded-full"
+                  :class="st === 'done' ? 'bg-mint-500' : st === 'running' ? 'animate-pulse bg-sun-500' : st === 'failed' ? 'bg-rose-500' : 'bg-line'"></span>
+            <span class="text-content">{{ label }}</span>
+            <span v-if="detail" class="truncate text-subtle">{{ detail }}</span>
+          </li>
+        </ul>
+      </div>
       <p v-else-if="restoreStatus.state === 'running'" class="mt-2 text-xs text-sun-400">Идёт замена данных… обновите страницу позже.</p>
     </section>
 

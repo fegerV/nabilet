@@ -336,7 +336,7 @@ final class BackupController extends Controller
         }
 
         RestoreBackupJob::dispatch($details['file'], (string) $data['target'], (int) $request->user()->getAuthIdentifier());
-        $this->restoreStatus->begin($details['file'], (string) $data['target']);
+        $this->restoreStatus->begin($details['file'], (string) $data['target'], $this->stagesForTarget((string) $data['target']));
 
         \Illuminate\Support\Facades\Log::channel('security')->info('Restore queued', [
             'file' => $details['file'],
@@ -358,6 +358,26 @@ final class BackupController extends Controller
         $data = $this->restoreStatus->read();
 
         return response()->json(['data' => $data]);
+    }
+
+    /**
+     * Этапы для статуса по цели. Совпадает с логикой `RestoreBackupJob`:
+     * проверка и сброс кешей есть всегда, БД/файлы — в зависимости от цели.
+     *
+     * @return list<array{string, string}>
+     */
+    private function stagesForTarget(string $target): array
+    {
+        $stages = [[BackupRestoreStatus::STAGE_VERIFY, 'Проверка архива']];
+        if ($target !== 'files') {
+            $stages[] = [BackupRestoreStatus::STAGE_DATABASE, 'Восстановление базы данных'];
+        }
+        if ($target !== 'database') {
+            $stages[] = [BackupRestoreStatus::STAGE_FILES, 'Восстановление файлов'];
+        }
+        $stages[] = [BackupRestoreStatus::STAGE_CACHE, 'Сброс кешей'];
+
+        return $stages;
     }
 
     /** Включить/выключить аварийный интерфейс восстановления. */

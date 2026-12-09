@@ -157,9 +157,11 @@ final class BackupRestoreService
      *
      * @param  string  $file  имя файла в storage/app/backups
      * @param  string  $scope  database | files | full
+     * @param  (callable(string, int, string, string): void)|null  $onProgress
+     *         вызывается по мере выполнения этапов: (этап, процент, состояние, деталь)
      * @return array{restored_database: bool, restored_files: bool, archive: string, config_included: bool}
      */
-    public function restore(string $file, string $scope): array
+    public function restore(string $file, string $scope, ?callable $onProgress = null): array
     {
         $path = $this->resolveLocalPath($file);
         $type = $this->backupType($path);
@@ -172,6 +174,13 @@ final class BackupRestoreService
             throw new ValidationError(['target' => ['Для этого архива недоступен выбранный режим восстановления.']]);
         }
 
+        $report = static function (string $stage, int $percent, string $state, string $detail = '') use ($onProgress): void {
+            if ($onProgress !== null) {
+                $onProgress($stage, $percent, $state, $detail);
+            }
+        };
+
+        $report('verify', 0, 'running', 'Проверка целостности архива');
         $verified = $this->verifyCopy($path);
         if (! $verified['ok']) {
             $failed = [];
@@ -181,15 +190,21 @@ final class BackupRestoreService
                 }
             }
 
+            $report('verify', 100, 'failed', implode('; ', $failed));
             throw new ValidationError(['file' => ['Архив не прошёл проверку перед восстановлением: '.implode('; ', $failed)]]);
         }
+        $report('verify', 100, 'done', 'Архив проверен');
 
         $configIncluded = false;
         if ($doDatabase) {
+            $report('database', 0, 'running', 'Накат дампа базы данных');
             $configIncluded = $this->restoreDatabase($path);
+            $report('database', 100, 'done', 'База данных восстановлена');
         }
         if ($doFiles) {
-            $this->restoreFiles($path);
+            $report('files', 0, 'running', 'Восстановление файлов и медиа');
+            $this->restoreFiles($path, $report);
+            $report('files', 100, 'done', 'Файлы восстановлены');
         }
 
         return [
@@ -449,8 +464,10 @@ final class BackupRestoreService
 
     /**
      * Восстановить файлы storage/public из архива.
+     *
+     * @param  (callable(string, int, string, string): void)|null  $onProgress
      */
-    private function restoreFiles(string $path): void
+    private function restoreFiles(string $path, ?callable $onProgress = null): void
     {
         $current = $this->preparePlainFile($path);
         $stage = sys_get_temp_dir() . '/nabilet-restore-files-' . bin2hex(random_bytes(6));
@@ -466,7 +483,16 @@ final class BackupRestoreService
             }
 
             $extracted = 0;
+            $total = 0;
             $prefix = 'storage_public/';
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $name = (string) $zip->getNameIndex($i);
+                if (str_starts_with($name, $prefix) && ! str_ends_with($name, '/')) {
+                    $total++;
+                }
+            }
+            $total = max(1, $total);
+
             for ($i = 0; $i < $zip->numFiles; $i++) {
                 $name = (string) $zip->getNameIndex($i);
                 if (! str_starts_with($name, $prefix)) {
@@ -499,6 +525,9 @@ final class BackupRestoreService
                     throw new \RuntimeException('Не удалось восстановить файл: '.$relative);
                 }
                 $extracted++;
+                if ($onProgress !== null) {
+                    $onProgress('files', (int) ($extracted / $total * 100), 'running', $relative);
+                }
             }
             $zip->close();
 

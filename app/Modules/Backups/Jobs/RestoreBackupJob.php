@@ -44,7 +44,18 @@ final class RestoreBackupJob implements ShouldQueue
 
     public function handle(BackupRestoreService $service, BackupRestoreStatus $status): void
     {
-        $status->begin($this->file, $this->target);
+        // Этапы зависят от цели: для `database` файлового этапа нет, для
+        // `files` — нет БД. Проверка и сброс кешей есть всегда.
+        $stages = [[BackupRestoreStatus::STAGE_VERIFY, 'Проверка архива']];
+        if ($this->target !== 'files') {
+            $stages[] = [BackupRestoreStatus::STAGE_DATABASE, 'Восстановление базы данных'];
+        }
+        if ($this->target !== 'database') {
+            $stages[] = [BackupRestoreStatus::STAGE_FILES, 'Восстановление файлов'];
+        }
+        $stages[] = [BackupRestoreStatus::STAGE_CACHE, 'Сброс кешей'];
+
+        $status->begin($this->file, $this->target, $stages);
         Log::channel('security')->info('Restore queued job started', [
             'file' => $this->file,
             'target' => $this->target,
@@ -61,13 +72,19 @@ final class RestoreBackupJob implements ShouldQueue
             'retry' => 30,
         ]);
 
+        $report = static function (string $stage, int $percent, string $state, string $detail = '') use ($status): void {
+            $status->progress($stage, $state, $percent, $detail);
+        };
+
         try {
-            $result = $service->restore($this->file, $this->target);
+            $result = $service->restore($this->file, $this->target, $report);
 
             // После восстановления БД/файлов сбрасываем кеши.
+            $status->progress(BackupRestoreStatus::STAGE_CACHE, 'running', 0, 'Очистка кешей');
             foreach (['cache:clear', 'config:clear', 'route:clear', 'view:clear'] as $command) {
                 Artisan::call($command);
             }
+            $status->progress(BackupRestoreStatus::STAGE_CACHE, 'done', 100, 'Кеши сброшены');
         } catch (\Throwable $e) {
             // Оставляем режим обслуживания включённым: система не должна работать
             // на возможно частично восстановленной/несогласованной БД.
