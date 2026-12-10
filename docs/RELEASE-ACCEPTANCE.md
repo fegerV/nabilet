@@ -42,3 +42,15 @@
 - Сборка ZIP ≠ подтверждённая установка на Timeweb.
 - Версия без commit SHA не считается доказательством сборки
   (`get_release_identity`, `identified=false`).
+
+## 4. Финальные артефакты 1.17.6 (2026-12-10)
+
+| Артефакт | Commit | SHA-256 | Проверка |
+|---|---|---|---|
+| `releases/nabilet-hosting-v1.17.6-20261210-170554.zip` | `3cc9043` | `97c9be236c8c6bc6f5e788a8b50b0f674dc673162429b89c942dd5e56d3f2812` | `verify-release-artifact` ARTIFACT OK (8800 записей) |
+| `releases/nabilet-update-safe-v1.17.6-20261210-170625.zip` | `3cc9043` | `eafb499ad8dbe03631bb306530e2400f75df9ffe1e6f0669d5e63d4c2d85c660` | `verify-release-artifact` ARTIFACT OK (8798 записей) |
+
+Манифесты `releases/manifest.json` и `releases/manifest-update-safe.json`
+содержат фактический commit `3cc9043`, SHA-256 и размер.
+`signed:false` — приватного ключа подписи нет; автоматические обновления из
+ленты без подписи остаются заблокированными (проверка подписи не отключалась).
