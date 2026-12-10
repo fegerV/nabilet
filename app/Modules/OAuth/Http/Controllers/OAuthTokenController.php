@@ -19,31 +19,55 @@ use Nabilet\Modules\OAuth\Support\OAuthIssuer;
 use Nabilet\Modules\OAuth\Support\OAuthScopeService;
 use Nabilet\Modules\OAuth\Support\OAuthTokenService;
 
-/** POST /oauth/token — authorization_code + PKCE S256 и refresh_token rotation. */
+/**
+ * POST /oauth/token — authorization_code + PKCE S256 и refresh_token rotation.
+ *
+ * Resource на этапе обмена кода опционален (практика MCP-клиентов): audience
+ * берётся из authorization code, в который ресурс был зафиксирован при
+ * авторизации. Привязка токена к аудитории не ослабляется.
+ */
 final class OAuthTokenController extends Controller
 {
     public function issue(Request $request): JsonResponse
     {
+        OAuthAuditService::record('token.request_received', null, null, [
+            'grant_type' => (string) $request->input('grant_type', ''),
+        ], $request);
+
         if (! (bool) config('oauth.enabled', true)) {
             return $this->error('invalid_request', 'OAuth disabled.');
         }
 
         $grant = (string) $request->input('grant_type', '');
         if (! in_array($grant, ['authorization_code', 'refresh_token'], true)) {
+            OAuthAuditService::record('token.exchange_failed', null, null, [
+                'grant_type' => $grant, 'error' => 'unsupported_grant_type',
+            ], $request);
+
             return $this->error('unsupported_grant_type', 'Only authorization_code and refresh_token are supported.');
         }
 
         $clientId = trim((string) $request->input('client_id', ''));
         $client = OAuthClientResolver::resolve($clientId);
         if ($client === null) {
+            OAuthAuditService::record('token.exchange_failed', null, OAuthClientResolver::hash($clientId), [
+                'grant_type' => $grant, 'error' => 'invalid_client',
+            ], $request);
+
             return $this->error('invalid_client', 'Unknown client.');
         }
 
         $resource = trim((string) $request->input('resource', ''));
-        if (! ResourceIdentifier::matches($resource, OAuthIssuer::resource())) {
-            return $this->error('invalid_request', 'The resource parameter must identify this MCP server.');
-        }
         $audience = (string) OAuthIssuer::resource();
+        if ($resource !== '') {
+            if (! ResourceIdentifier::matches($resource, $audience)) {
+                OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
+                    'grant_type' => $grant, 'error' => 'invalid_resource',
+                ], $request);
+
+                return $this->error('invalid_request', 'The resource parameter must identify this MCP server.');
+            }
+        }
 
         if ($grant === 'authorization_code') {
             return $this->exchangeCode($request, $client, $audience);
@@ -58,6 +82,10 @@ final class OAuthTokenController extends Controller
         $verifier = trim((string) $request->input('code_verifier', ''));
         $redirectUri = trim((string) $request->input('redirect_uri', ''));
         if ($code === '' || $verifier === '' || $redirectUri === '') {
+            OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
+                'grant_type' => 'authorization_code', 'error' => 'missing_params',
+            ], $request);
+
             return $this->error('invalid_request', 'code, code_verifier and redirect_uri are required.');
         }
 
@@ -79,11 +107,19 @@ final class OAuthTokenController extends Controller
         /** @var User|null $user */
         $user = User::query()->find((int) $row->user_id);
         if ($user === null || ! StaffRole::isStaff($user)) {
+            OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
+                'grant_type' => 'authorization_code', 'error' => 'owner_not_staff',
+            ], $request);
+
             return $this->error('invalid_grant', 'Token owner is no longer an administrator.');
         }
 
         $scopes = OAuthScopeService::allowedFor($user, (array) $row->scopes);
         if ($scopes === []) {
+            OAuthAuditService::record('token.exchange_failed', (int) $row->user_id, (string) $client->client_id_hash, [
+                'grant_type' => 'authorization_code', 'error' => 'invalid_scope',
+            ], $request);
+
             return $this->error('invalid_scope', 'No permitted scopes requested.');
         }
 
@@ -93,6 +129,16 @@ final class OAuthTokenController extends Controller
             $scopes,
             $audience,
         );
+
+        // Отметить транзакцию согласия как обменённую (если код привязан).
+        if ($row->request_nonce_hash !== null) {
+            $tx = \Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest::query()
+                ->where('nonce_hash', $row->request_nonce_hash)
+                ->first();
+            if ($tx !== null && $tx->status === \Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest::STATUS_CODE_ISSUED) {
+                OAuthAuthorizationService::markExchanged($tx);
+            }
+        }
 
         $client->forceFill(['last_used_at' => now()])->save();
         OAuthAuditService::record('token.issued', (int) $user->id, (string) $client->client_id_hash, [
@@ -106,6 +152,10 @@ final class OAuthTokenController extends Controller
     {
         $refresh = trim((string) $request->input('refresh_token', ''));
         if ($refresh === '') {
+            OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
+                'grant_type' => 'refresh_token', 'error' => 'missing_params',
+            ], $request);
+
             return $this->error('invalid_request', 'refresh_token is required.');
         }
 
@@ -117,12 +167,20 @@ final class OAuthTokenController extends Controller
             ->first();
         if ($old === null || (string) $old->audience !== $audience
             || $old->refresh_expires_at === null || $old->refresh_expires_at->lt(now())) {
+            OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
+                'grant_type' => 'refresh_token', 'error' => 'invalid_grant',
+            ], $request);
+
             return $this->error('invalid_grant', 'Invalid or expired refresh token.');
         }
 
         /** @var User|null $user */
         $user = User::query()->find((int) $old->user_id);
         if ($user === null || ! StaffRole::isStaff($user)) {
+            OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
+                'grant_type' => 'refresh_token', 'error' => 'owner_not_staff',
+            ], $request);
+
             return $this->error('invalid_grant', 'Token owner is no longer an administrator.');
         }
 
@@ -134,6 +192,10 @@ final class OAuthTokenController extends Controller
 
         $issued = OAuthTokenService::rotate($refresh, $scopes);
         if ($issued === null) {
+            OAuthAuditService::record('token.exchange_failed', (int) $old->user_id, (string) $client->client_id_hash, [
+                'grant_type' => 'refresh_token', 'error' => 'invalid_grant_rotated',
+            ], $request);
+
             return $this->error('invalid_grant', 'Refresh token was already rotated.');
         }
 

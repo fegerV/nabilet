@@ -15,6 +15,7 @@ use Nabilet\Modules\OAuth\Domain\OAuthScope;
 use Nabilet\Modules\OAuth\Domain\Pkce;
 use Nabilet\Modules\OAuth\Domain\RedirectUri;
 use Nabilet\Modules\OAuth\Domain\ResourceIdentifier;
+use Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest;
 use Nabilet\Modules\OAuth\Models\OAuthClient;
 use Nabilet\Modules\OAuth\Support\OAuthAuditService;
 use Nabilet\Modules\OAuth\Support\OAuthAuthorizationService;
@@ -25,79 +26,107 @@ use Nabilet\Modules\OAuth\Support\OAuthScopeService;
 /**
  * GET /oauth/authorize и POST /oauth/authorize — экран входа и согласия.
  *
- * У админки нет cookie-сессии: SPA хранит Bearer-токен в localStorage. Поэтому
- * OAuth-авторизация использует отдельный, узкий web-session маркер subject —
- * он НЕ авторизует админку и живёт только внутри этого потока согласия.
+ * Параметры запроса хранятся в СЕРВЕРНОЙ транзакции (`oauth_authorization_requests`),
+ * а не в PHP-сессии: повторный GET/POST с тем же nonce (двойной клик,
+ * обновление страницы, ретрай клиента) больше не теряет контекст.
+ *
+ * Статусы транзакции: pending → authenticated → code_issued → exchanged/denied/expired.
+ * Код выпускается атомарно ровно один раз на транзакцию.
  */
 final class OAuthAuthorizeController extends Controller
 {
     public function __construct(private readonly UserService $users) {}
 
-    public function show(Request $request): View|RedirectResponse
+    public function show(Request $request): \Illuminate\Http\Response|RedirectResponse
     {
         if (! (bool) config('oauth.enabled', true)) {
             return $this->errorPage('OAuth отключён на этой установке.');
         }
 
+        OAuthAuthorizationService::expireStale();
+
         $nonce = trim((string) $request->query('nonce', ''));
         if ($nonce !== '') {
-            $params = $this->pending($nonce);
-            if ($params === null) {
-                // nonce есть, а сохранённого запроса нет: это потерянная сессия,
-                // а НЕ «неизвестный клиент». Повторная валидация параметров
-                // после логина давала именно это неверное сообщение.
+            $tx = OAuthAuthorizationService::findRequest($nonce);
+            if ($tx === null) {
                 OAuthAuditService::record('authorize.session_lost', null, null, [
                     'error' => 'pending_request_missing',
+                    'transaction_id' => self::transactionId($nonce),
                 ], $request);
 
                 return $this->errorPage(
                     'Сессия авторизации истекла или потеряна. Начните подключение заново из ChatGPT.',
                 );
             }
+            if ($tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
+                OAuthAuditService::record('authorize.session_lost', $tx->user_id, $tx->client_id_hash, [
+                    'error' => 'request_expired',
+                    'transaction_id' => self::transactionId($nonce),
+                ], $request);
+
+                return $this->errorPage('Время ожидания подтверждения истекло. Начните подключение заново.');
+            }
+            if (in_array($tx->status, [
+                OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
+                OAuthAuthorizationRequest::STATUS_EXCHANGED,
+                OAuthAuthorizationRequest::STATUS_DENIED,
+            ], true)) {
+                return $this->errorPage(
+                    $tx->status === OAuthAuthorizationRequest::STATUS_DENIED
+                        ? 'Доступ отклонён. Вернитесь в ChatGPT и повторите подключение.'
+                        : 'Запрос авторизации уже обработан. Вернитесь в ChatGPT и продолжите подключение.',
+                );
+            }
+            $params = self::paramsFromRequest($tx);
         } else {
             $params = $this->validateRequest($request);
-            if ($params instanceof View) {
+            if ($params instanceof \Illuminate\Http\Response) {
                 return $params;
             }
             $nonce = bin2hex(random_bytes(16));
-            $request->session()->put('oauth.pending.' . $nonce, $params);
+            $tx = OAuthAuthorizationService::createRequest($nonce, $params, $request->session()->getId());
+            OAuthAuditService::record('authorize.started', null, (string) $params['client_id_hash'], [
+                'transaction_id' => self::transactionId($nonce),
+                'scopes' => implode(' ', $params['scopes']),
+                'resource' => $params['resource'],
+            ], $request);
         }
 
         /** @var OAuthClient $client */
-        $client = OAuthClient::query()->where('client_id_hash', $params['client_id_hash'])->firstOrFail();
+        $client = OAuthClient::query()->where('client_id_hash', $tx->client_id_hash)->firstOrFail();
         $subject = $this->subject($request, $nonce);
 
         if ($subject === null) {
-            return view('oauth::login', [
+            return $this->page(view('oauth::login', [
                 'nonce' => $nonce,
                 'client' => $client,
-                'scopes' => OAuthScopeService::labels($params['scopes']),
-            ]);
+                'scopes' => OAuthScopeService::labels($tx->scopes),
+            ]));
         }
 
         $consent = OAuthAuthorizationService::validConsent((int) $subject->id, (string) $client->client_id_hash);
         $already = $consent !== null
-            && array_diff($params['scopes'], (array) $consent->scopes) === []
-            && ResourceIdentifier::matches((string) $consent->resource, $params['resource']);
+            && array_diff((array) $tx->scopes, (array) $consent->scopes) === []
+            && ResourceIdentifier::matches((string) $consent->resource, (string) $tx->resource);
 
         if ($already) {
-            return $this->issueAndRedirect($request, $client, $subject, $params);
+            return $this->issueAndRedirect($request, $client, $subject, $tx);
         }
 
-        return view('oauth::authorize', [
+        return $this->page(view('oauth::authorize', [
             'nonce' => $nonce,
             'client' => $client,
-            'scopes' => OAuthScopeService::labels($params['scopes']),
-            'resource' => $params['resource'],
-        ]);
+            'scopes' => OAuthScopeService::labels($tx->scopes),
+            'resource' => $tx->resource,
+        ]));
     }
 
-    public function login(Request $request): View|RedirectResponse
+    public function login(Request $request): \Illuminate\Http\Response|RedirectResponse
     {
         $nonce = (string) $request->input('nonce', '');
-        $params = $this->pending($nonce);
-        if ($params === null) {
-            return $this->expiredRequest($request);
+        $tx = OAuthAuthorizationService::findRequest($nonce);
+        if ($tx === null || $tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
+            return $this->expiredRequest($request, $nonce);
         }
 
         $credentials = $request->validate([
@@ -107,8 +136,9 @@ final class OAuthAuthorizeController extends Controller
 
         $user = $this->users->authenticate((string) $credentials['email'], (string) $credentials['password']);
         if ($user === null || ! StaffRole::isStaff($user)) {
-            OAuthAuditService::record('authorize.login_failed', null, $params['client_id_hash'], [
+            OAuthAuditService::record('authorize.login_failed', null, $tx->client_id_hash, [
                 'error' => 'invalid_credentials',
+                'transaction_id' => self::transactionId($nonce),
             ], $request);
 
             return back()->with('oauth_error', 'Неверные данные или у пользователя нет прав администратора.');
@@ -117,51 +147,75 @@ final class OAuthAuthorizeController extends Controller
         $request->session()->regenerate();
         $request->session()->put('oauth.subject_user_id', (int) $user->id);
         $request->session()->put('oauth.subject_nonce', $nonce);
-        OAuthAuditService::record('authorize.login', (int) $user->id, $params['client_id_hash'], [
+        OAuthAuthorizationService::authenticateRequest($tx, (int) $user->id, $request->session()->getId());
+        OAuthAuditService::record('authorize.login', (int) $user->id, $tx->client_id_hash, [
             'result' => 'ok',
+            'transaction_id' => self::transactionId($nonce),
         ], $request);
 
         return redirect('/oauth/authorize?nonce=' . urlencode($nonce));
     }
 
-    public function decide(Request $request): View|RedirectResponse
+    public function decide(Request $request): \Illuminate\Http\Response|RedirectResponse
     {
         $nonce = (string) $request->input('nonce', '');
-        $params = $this->pending($nonce);
-        if ($params === null) {
-            return $this->expiredRequest($request);
+        $tx = OAuthAuthorizationService::findRequest($nonce);
+        if ($tx === null || $tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
+            return $this->expiredRequest($request, $nonce);
         }
-        $request->session()->forget('oauth.pending.' . $nonce);
 
         $subject = $this->subject($request, $nonce);
-        $client = OAuthClient::query()->where('client_id_hash', $params['client_id_hash'])->firstOrFail();
         if ($subject === null) {
-            return $this->redirectError($params, 'login_required', 'Authentication required.');
+            return $this->redirectError(self::paramsFromRequest($tx), 'login_required', 'Authentication required.');
         }
 
+        $client = OAuthClient::query()->where('client_id_hash', $tx->client_id_hash)->firstOrFail();
+
         if ($request->input('decision') !== 'approve') {
+            OAuthAuthorizationService::denyRequest($tx);
             OAuthAuditService::record('authorize.denied', (int) $subject->id, (string) $client->client_id_hash, [
                 'result' => 'access_denied',
+                'transaction_id' => self::transactionId($nonce),
             ], $request);
 
-            return $this->redirectError($params, 'access_denied', 'Access denied by the user.');
+            return $this->redirectError(self::paramsFromRequest($tx), 'access_denied', 'Access denied by the user.');
         }
 
         // Повторная проверка потолка прав на шаге подтверждения.
-        $scopes = OAuthScopeService::allowedFor($subject, $params['scopes']);
+        $scopes = OAuthScopeService::allowedFor($subject, (array) $tx->scopes);
         if ($scopes === []) {
-            return $this->redirectError($params, 'invalid_scope', 'No permitted scopes.');
+            return $this->redirectError(self::paramsFromRequest($tx), 'invalid_scope', 'No permitted scopes.');
         }
-        OAuthAuthorizationService::saveConsent((int) $subject->id, $client, $scopes, $params['resource']);
+
+        $issued = OAuthAuthorizationService::approveAndIssueCode($tx, $client, (int) $subject->id, $scopes);
+        if ($issued === null) {
+            return $this->errorPage('Состояние запроса авторизации изменилось. Начните подключение заново.');
+        }
+        if (isset($issued['already'])) {
+            // Двойной клик/повторная отправка формы: код уже выпущен ранее,
+            // второй код не создаём. Первый редирект уже ушёл клиенту.
+            OAuthAuditService::record('authorize.repeated', (int) $subject->id, (string) $client->client_id_hash, [
+                'result' => 'already_issued',
+                'transaction_id' => self::transactionId($nonce),
+            ], $request);
+
+            return $this->errorPage('Запрос авторизации уже обработан. Вернитесь в ChatGPT.');
+        }
+
+        OAuthAuthorizationService::saveConsent((int) $subject->id, $client, $scopes, (string) $tx->resource);
         OAuthAuditService::record('authorize.approved', (int) $subject->id, (string) $client->client_id_hash, [
-            'scopes' => implode(' ', $scopes), 'resource' => $params['resource'], 'result' => 'ok',
+            'scopes' => implode(' ', $scopes), 'resource' => $tx->resource, 'result' => 'ok',
+            'transaction_id' => self::transactionId($nonce),
+        ], $request);
+        OAuthAuditService::record('authorize.code_issued', (int) $subject->id, (string) $client->client_id_hash, [
+            'transaction_id' => self::transactionId($nonce),
         ], $request);
 
-        return $this->issueAndRedirect($request, $client, $subject, array_merge($params, ['scopes' => $scopes]));
+        return $this->redirectWithCode($request, $client, $subject, $tx, (string) $issued['code']);
     }
 
-    /** @return array<string, mixed>|View */
-    private function validateRequest(Request $request): array|View
+    /** @return array<string, mixed>|\Illuminate\Http\Response */
+    private function validateRequest(Request $request): array|\Illuminate\Http\Response
     {
         $clientId = trim((string) $request->query('client_id', ''));
         if ($clientId === '') {
@@ -236,23 +290,50 @@ final class OAuthAuthorizeController extends Controller
         ];
     }
 
-    /** @param array<string, mixed> $params */
-    private function issueAndRedirect(Request $request, OAuthClient $client, User $subject, array $params): RedirectResponse
+    private function issueAndRedirect(Request $request, OAuthClient $client, User $subject, OAuthAuthorizationRequest $tx): \Illuminate\Http\Response|RedirectResponse
     {
-        $code = OAuthAuthorizationService::issueCode(
-            $client,
-            (int) $subject->id,
-            (array) $params['scopes'],
-            (string) $params['redirect_uri'],
-            (string) $params['resource'],
-            (string) $params['code_challenge'],
-            $params['state'] === null ? null : (string) $params['state'],
-        );
-        $request->session()->forget('oauth.pending.' . (string) $request->input('nonce', ''));
+        $scopes = (array) $tx->scopes;
+        $issued = OAuthAuthorizationService::approveAndIssueCode($tx, $client, (int) $subject->id, $scopes);
+        if ($issued === null) {
+            return $this->errorPage('Состояние запроса авторизации изменилось. Начните подключение заново.');
+        }
+        if (isset($issued['already'])) {
+            // Уже был выпущен код (например, повторный GET с nonce после
+            // одобрения с согласием) — повторный выпуск запрещён.
+            return $this->redirectDone($tx);
+        }
+        OAuthAuditService::record('authorize.code_issued', (int) $subject->id, (string) $client->client_id_hash, [
+            'transaction_id' => self::transactionId(self::currentNonce($request)),
+        ], $request);
 
-        return redirect($this->withQuery((string) $params['redirect_uri'], [
+        return $this->redirectWithCode($request, $client, $subject, $tx, (string) $issued['code']);
+    }
+
+    private function redirectWithCode(Request $request, OAuthClient $client, User $subject, OAuthAuthorizationRequest $tx, string $code): RedirectResponse
+    {
+        $redirect = redirect($this->withQuery((string) $tx->redirect_uri, [
             'code' => $code,
-            'state' => $params['state'],
+            'state' => $tx->state,
+            'iss' => OAuthIssuer::issuer(),
+        ]));
+        OAuthAuditService::record('authorize.redirect_sent', (int) $subject->id, (string) $client->client_id_hash, [
+            'transaction_id' => self::transactionId(self::currentNonce($request)),
+        ], $request);
+
+        return $redirect;
+    }
+
+    private static function currentNonce(Request $request): string
+    {
+        return (string) ($request->input('nonce') ?: $request->query('nonce', ''));
+    }
+
+    private function redirectDone(OAuthAuthorizationRequest $tx): RedirectResponse
+    {
+        return redirect($this->withQuery((string) $tx->redirect_uri, [
+            'error' => 'access_denied',
+            'error_description' => 'The authorization request was already processed; start a new connection.',
+            'state' => $tx->state,
             'iss' => OAuthIssuer::issuer(),
         ]));
     }
@@ -296,15 +377,17 @@ final class OAuthAuthorizeController extends Controller
         return $base . '?' . $queryString . (isset($parts['fragment']) ? '#' . $parts['fragment'] : '');
     }
 
-    /** @return array<string, mixed>|null */
-    private function pending(string $nonce): ?array
+    /** @return array<string, mixed> */
+    private static function paramsFromRequest(OAuthAuthorizationRequest $tx): array
     {
-        if ($nonce === '' || preg_match('/^[a-f0-9]{32}$/', $nonce) !== 1) {
-            return null;
-        }
-        $value = request()->session()->get('oauth.pending.' . $nonce);
-
-        return is_array($value) ? $value : null;
+        return [
+            'client_id_hash' => (string) $tx->client_id_hash,
+            'redirect_uri' => (string) $tx->redirect_uri,
+            'code_challenge' => (string) $tx->code_challenge,
+            'resource' => (string) $tx->resource,
+            'scopes' => (array) $tx->scopes,
+            'state' => $tx->state,
+        ];
     }
 
     private function subject(Request $request, string $nonce): ?User
@@ -320,23 +403,39 @@ final class OAuthAuthorizeController extends Controller
         return $user !== null && StaffRole::isStaff($user) ? $user : null;
     }
 
-    private function expiredRequest(Request $request): View
+    private function expiredRequest(Request $request, string $nonce): \Illuminate\Http\Response
     {
         OAuthAuditService::record('authorize.session_lost', null, null, [
             'error' => 'pending_request_missing',
+            'transaction_id' => self::transactionId($nonce),
         ], $request);
 
         return $this->errorPage('Сессия авторизации истекла или потеряна. Начните подключение заново из вашего MCP-клиента.');
     }
 
-    private function errorPage(string $message): View
+    private function errorPage(string $message): \Illuminate\Http\Response
     {
-        // RFC 9207: iss должен присутствовать и в error-ответах. Когда
-        // redirect_uri непригоден (неизвестный клиент/подмена), безопасно
-        // показывать страницу — но iss всё равно объявляем явно.
-        return view('oauth::error', [
+        return $this->page(view('oauth::error', [
             'message' => $message,
             'iss' => OAuthIssuer::issuer(),
+        ]));
+    }
+
+    /** Страницы согласия не должны кешироваться ни прокси, ни браузером. */
+    private function page(View $view): \Illuminate\Http\Response
+    {
+        return response($view)->withHeaders([
+            'Cache-Control' => 'no-store, no-cache, must-revalidate',
+            'Pragma' => 'no-cache',
         ]);
     }
+
+    private static function transactionId(string $nonce): string
+    {
+        return mb_substr($nonce, 0, 12);
+    }
 }
+
+
+
+

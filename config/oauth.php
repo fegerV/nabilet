@@ -40,7 +40,12 @@ return [
     'cimd_max_bytes' => max(1024, min(65536, (int) env('NABILET_OAUTH_CIMD_MAX_BYTES', 16384))),
 
     'max_redirect_uris' => max(1, min(20, (int) env('NABILET_OAUTH_MAX_REDIRECT_URIS', 5))),
-    'max_scopes' => 8,
+    // Меньше, чем поддерживается scopes, нельзя: ChatGPT запрашивает широкий
+    // набор. Ограничение остаётся защитой от мусорных запросов.
+    'max_scopes' => 32,
+
+    // TTL серверной транзакции согласия (pending/authenticated).
+    'authorization_request_ttl_seconds' => max(120, min(3600, (int) env('NABILET_OAUTH_REQUEST_TTL', 600))),
 
     // Префикс токенов: по нему /mcp отличает OAuth-токен от Sanctum PAT и
     // от api-guard Bearer-сессии, не ломая обратную совместимость.

@@ -50,7 +50,52 @@ final class LogMcpRequest
             // Журнал не должен ронять сам MCP-запрос при недоступности БД.
         }
 
+        // Этапы MCP в OAuth-журнале: authenticated (статус < 400), initialize,
+        // tools/list, tools/call.
+        if ($status < 400) {
+            $method = $this->rpcMethod($request);
+            $event = match ($method) {
+                'initialize' => 'mcp.initialized',
+                'tools/list' => 'mcp.tools_list',
+                'tools/call' => 'mcp.tools_call',
+                default => null,
+            };
+            if ($event !== null) {
+                $this->recordOAuthAudit($event, $method, $request);
+            }
+            $this->recordOAuthAudit('mcp.authenticated', $method, $request);
+        }
+
         return $response;
+    }
+
+    /** JSON-RPC метод из тела запроса (безопасно, без секретов). */
+    private function rpcMethod(Request $request): ?string
+    {
+        $raw = (string) $request->getContent();
+        $data = json_decode($raw, true);
+        if (is_array($data) && isset($data['method']) && is_string($data['method'])) {
+            return mb_substr($data['method'], 0, 64);
+        }
+
+        return null;
+    }
+
+    private function recordOAuthAudit(string $event, ?string $method, Request $request): void
+    {
+        try {
+            DB::table('oauth_audit')->insert([
+                'user_id' => $request->user()?->getAuthIdentifier(),
+                'client_id_hash' => null,
+                'event' => mb_substr($event, 0, 48),
+                'details' => json_encode(['method' => $method]),
+                'ip' => mb_substr((string) $request->ip(), 0, 64),
+                'user_agent' => mb_substr((string) $request->userAgent(), 0, 512),
+                'created_at' => now(),
+            ]);
+        } catch (\Throwable) {
+            // Лог не должен ронять запрос.
+        }
     }
 
     private function hash(string $value): string
