@@ -35,7 +35,7 @@ final class TestScenarioRegistry
                 'description' => 'SPA-оболочка отдаётся с HTTP 200 и содержит #app.',
                 'mode' => self::MODE_DIAGNOSTICS,
                 'mutates' => false,
-                'steps' => ['GET /', 'проверка статуса', 'наличие #app'],
+                'steps' => ['GET /', 'проверка #app'],
             ],
             'diagnostics.api_health' => [
                 'title' => 'Здоровье API',

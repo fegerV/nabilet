@@ -141,6 +141,24 @@ final class QATest extends TestCase
         $this->getJson('/api/v1/admin/qa/runs/' . $runId)->assertOk();
     }
 
+    public function test_store_sanitize_removes_nested_secrets(): void
+    {
+        $value = [
+            'steps' => [
+                ['label' => 'db', 'state' => 'failed', 'detail' => 'DB_PASSWORD=rootpass на хосте db.example.com'],
+            ],
+            'error_message' => 'buyer@example.com заказал билет с токеном abc123',
+            'nested' => ['token' => 'super-secret-token-value'],
+        ];
+
+        $sanitized = TestRunStore::sanitize($value);
+        $json = json_encode($sanitized, JSON_UNESCAPED_UNICODE);
+
+        $this->assertStringNotContainsString('rootpass', $json);
+        $this->assertStringNotContainsString('super-secret-token-value', $json);
+        $this->assertStringNotContainsString('buyer@example.com', $json);
+    }
+
     public function test_unknown_scenario_is_rejected(): void
     {
         $orgId = $this->organization();

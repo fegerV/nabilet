@@ -10,6 +10,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Nabilet\Modules\QA\Services\TestRunner;
+use Nabilet\Modules\QA\Support\ProductionFingerprint;
 use Nabilet\Modules\QA\Support\TestRunStore;
 
 /**
@@ -76,12 +77,34 @@ final class RunTestScenarioJob implements ShouldQueue
         TestRunStore::write($run);
     }
 
+    /**
+     * Зависшие запуски (running без heartbeat дольше 30 минут) помечаются как
+     * failed: они не должны вечно блокировать лок параллельных запусков.
+     */
+    private function sweepStaleRuns(): void
+    {
+        foreach (TestRunStore::all(200) as $stale) {
+            if (($stale['state'] ?? '') !== TestRunStore::STATE_RUNNING) {
+                continue;
+            }
+            $heartbeat = strtotime((string) ($stale['heartbeat_at'] ?? ''));
+            if ($heartbeat === false || (time() - $heartbeat) <= 1800) {
+                continue;
+            }
+            $stale['state'] = TestRunStore::STATE_FAILED;
+            $stale['error'] = 'STUCK_TIMEOUT';
+            $stale['finished_at'] = now()->toIso8601String();
+            TestRunStore::write($stale);
+        }
+    }
+
     /** @param array<string, mixed> $run */
     private function handleLocked(TestRunner $runner, array $run): void
     {
+        $this->sweepStaleRuns();
         $run['state'] = TestRunStore::STATE_RUNNING;
         $run['started_at'] = now()->toIso8601String();
-        $run['production_before'] = $this->productionFingerprint();
+        $run['production_before'] = ProductionFingerprint::capture();
         TestRunStore::write($run);
 
         $onStep = function (string $scenario, array $step): void {
@@ -122,66 +145,20 @@ final class RunTestScenarioJob implements ShouldQueue
 
             return;
         }
-        $final['state'] = $result['ok'] ? TestRunStore::STATE_DONE : TestRunStore::STATE_FAILED;
+        // Всё, что попадает на диск, в журнал и в API/MCP, проходит
+        // рекурсивное обезличивание: исходные тексты исключений наружу не
+        // возвращаются даже при сбое самого механизма обезличивания.
+        $safeResult = TestRunStore::sanitize($result);
+
+        $final['state'] = $safeResult['ok'] ? TestRunStore::STATE_DONE : TestRunStore::STATE_FAILED;
         $final['finished_at'] = now()->toIso8601String();
-        foreach ($final['steps'] as $i => $step) {
-            if (($step['state'] ?? '') === 'failed' && isset($step['detail'])) {
-                $final['steps'][$i]['detail'] = self::scrub((string) $step['detail']);
-            }
-        }
-        $final['result'] = $result;
-        $final['error'] = self::scrub((string) ($result['error'] ?? $result['error_message'] ?? ''));
-        $final['production_after'] = $this->productionFingerprint();
+        $final['steps'] = $safeResult['steps'];
+        $final['result'] = $safeResult;
+        $final['error'] = (string) ($safeResult['error_message'] ?? '');
+        $final['production_after'] = ProductionFingerprint::capture();
         $before = $final['production_before'] ?? null;
         $after = $final['production_after'];
-        $final['production_changed'] = is_array($before) && $before['db'] !== $after['db'];
+        $final['production_changed'] = $before !== null && ProductionFingerprint::changed($before, $after);
         TestRunStore::write($final);
-    }
-
-    /** Редактирование чувствительных данных перед сохранением запуска. */
-    private static function scrub(string $text): string
-    {
-        if ($text === '') {
-            return '';
-        }
-
-        try {
-            return app(\Nabilet\Core\Logging\RedactSensitiveData::class)->scrubText($text);
-        } catch (\Throwable) {
-            return mb_substr($text, 0, 500);
-        }
-    }
-
-    /**
-     * Лёгкий отпечаток production: число строк ключевых таблиц и хэш списка
-     * медиа-файлов. Используется для проверки неизменности production до и
-     * после тестового запуска.
-     *
-     * @return array{db: array<string, int|null>, files_hash: string}
-     */
-    private function productionFingerprint(): array
-    {
-        $counts = [];
-        foreach (['users', 'organizations', 'events', 'orders', 'tickets', 'migrations'] as $table) {
-            try {
-                $counts[$table] = (int) \Illuminate\Support\Facades\DB::connection('mysql')->table($table)->count();
-            } catch (\Throwable) {
-                $counts[$table] = null;
-            }
-        }
-
-        $media = [];
-        $dir = storage_path('app/public');
-        if (is_dir($dir)) {
-            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS));
-            foreach ($iterator as $item) {
-                if ($item->isFile()) {
-                    $media[] = substr((string) $item->getPathname(), strlen($dir)) . ':' . $item->getSize();
-                }
-            }
-            sort($media);
-        }
-
-        return ['db' => $counts, 'files_hash' => \Nabilet\Core\Support\Sha256Hex::of(implode("\n", $media))];
     }
 }

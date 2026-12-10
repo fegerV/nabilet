@@ -96,40 +96,44 @@ final class TestRunner
         $this->isCancelled = $isCancelled;
         $prevDefault = (string) config('database.default', 'mysql');
         $sandboxActivated = false;
-        if ($mode === TestScenarioRegistry::MODE_SANDBOX) {
-            $env = $this->sandboxEnvironment();
-            if (! $env['enabled'] || $env['connection'] === null) {
-                foreach ($steps as $i => $step) {
-                    $steps[$i]['state'] = 'failed';
-                    $steps[$i]['detail'] = 'sandbox не настроен';
-                }
-
-                return $fail('SANDBOX_NOT_CONFIGURED: ' . $env['note']);
-            }
-            $this->activateSandbox($scenarioId, $steps, $onStep);
-            $sandboxActivated = true;
-        }
-
-        $runner = match ($scenarioId) {
-            'diagnostics.homepage' => fn (): array => $this->diagnosticsHomepage($steps, $onStep),
-            'diagnostics.api_health' => fn (): array => $this->diagnosticsApiHealth($steps, $onStep),
-            'diagnostics.database_invariants' => fn (): array => $this->diagnosticsDatabaseInvariants($steps, $onStep),
-            'diagnostics.scheduler_heartbeat' => fn (): array => $this->diagnosticsScheduler($steps, $onStep),
-            'diagnostics.backup_recent' => fn (): array => $this->diagnosticsBackup($steps, $onStep),
-            'diagnostics.frontend_assets' => fn (): array => $this->diagnosticsAssets($steps, $onStep),
-            'diagnostics.storage_writable' => fn (): array => $this->diagnosticsStorage($steps, $onStep),
-            'sandbox.ticket_purchase' => fn (): array => $this->sandboxTicketPurchase($steps, $onStep),
-            'sandbox.event_crud' => fn (): array => $this->sandboxEventCrud($steps, $onStep),
-            'sandbox.queue_roundtrip' => fn (): array => $this->sandboxQueueRoundtrip($steps, $onStep),
-            'sandbox.backup_create_verify' => fn (): array => $this->sandboxBackupCreateVerify($steps, $onStep),
-            default => null,
-        };
-
-        if ($runner === null) {
-            return $fail('SCENARIO_NOT_IMPLEMENTED: ' . $scenarioId);
-        }
 
         try {
+            // Подготовка sandbox выполняется ВНУТРИ защищённого блока: любое
+            // исключение (включая migrate:fresh) гарантированно проходит через
+            // finally, который восстанавливает исходную конфигурацию соединения.
+            if ($mode === TestScenarioRegistry::MODE_SANDBOX) {
+                $env = $this->sandboxEnvironment();
+                if (! $env['enabled'] || $env['connection'] === null) {
+                    foreach ($steps as $i => $step) {
+                        $steps[$i]['state'] = 'failed';
+                        $steps[$i]['detail'] = 'sandbox не настроен';
+                    }
+
+                    return $fail('SANDBOX_NOT_CONFIGURED: ' . $env['note']);
+                }
+                $sandboxActivated = true;
+                $this->activateSandbox($scenarioId, $steps, $onStep);
+            }
+
+            $runner = match ($scenarioId) {
+                'diagnostics.homepage' => fn (): array => $this->diagnosticsHomepage($steps, $onStep),
+                'diagnostics.api_health' => fn (): array => $this->diagnosticsApiHealth($steps, $onStep),
+                'diagnostics.database_invariants' => fn (): array => $this->diagnosticsDatabaseInvariants($steps, $onStep),
+                'diagnostics.scheduler_heartbeat' => fn (): array => $this->diagnosticsScheduler($steps, $onStep),
+                'diagnostics.backup_recent' => fn (): array => $this->diagnosticsBackup($steps, $onStep),
+                'diagnostics.frontend_assets' => fn (): array => $this->diagnosticsAssets($steps, $onStep),
+                'diagnostics.storage_writable' => fn (): array => $this->diagnosticsStorage($steps, $onStep),
+                'sandbox.ticket_purchase' => fn (): array => $this->sandboxTicketPurchase($steps, $onStep),
+                'sandbox.event_crud' => fn (): array => $this->sandboxEventCrud($steps, $onStep),
+                'sandbox.queue_roundtrip' => fn (): array => $this->sandboxQueueRoundtrip($steps, $onStep),
+                'sandbox.backup_create_verify' => fn (): array => $this->sandboxBackupCreateVerify($steps, $onStep),
+                default => null,
+            };
+
+            if ($runner === null) {
+                return $fail('SCENARIO_NOT_IMPLEMENTED: ' . $scenarioId);
+            }
+
             return $runner();
         } catch (\Throwable $e) {
             if (str_contains($e->getMessage(), 'TEST_CANCELLED')) {
