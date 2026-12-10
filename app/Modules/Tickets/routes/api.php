@@ -41,6 +41,7 @@ Route::prefix('ticket-templates')->middleware(['auth:api', 'admin'])->group(func
 // Скоупровано по токену корзины, поэтому чужие билеты не отдаются. Вынесен из
 // auth:api-группы ниже: идентификация идёт по гостевому токену, а не по Bearer.
 Route::get('/my-tickets', [TicketController::class, 'mine']);
+Route::get('/my-tickets/{publicId}/pdf', [TicketController::class, 'buyerPdf'])->middleware('throttle:60,1');
 
 // Раньше ВСЕ маршруты модуля были открыты, включая `GET /tickets/{ticket}/qr`,
 // который отдаёт `qr_payload` — подписанный токен входа. Анонимный запрос мог

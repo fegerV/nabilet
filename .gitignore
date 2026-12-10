@@ -68,6 +68,8 @@ tools/.tmp-*
 # Playwright E2E: артефакты прогонов, не исходники.
 /playwright-report/
 /test-results/
+/e2e-diagnostics/
+/.previous-release/
 
 # Ключи подписи релизов: только вне репозитория; приватный ключ — в CI-секрете.
 /update-keys/
