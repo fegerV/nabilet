@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 return [
-    'version' => '1.17.4',
+    'version' => '1.17.5',
 
     // Региональные defaults мастера установки (не привязывают систему к городу).
     'locale' => env('NABILET_LOCALE', 'ru'),
@@ -226,6 +226,14 @@ return [
      */
     'media' => [
         'disk' => env('MEDIA_DISK', 'public'),
+        // Ключ подписи capability-URL: пусто → APP_KEY. Ротация делает
+        // ранее выданные ссылки недействительными — это ожидаемо.
+        'signing_key' => (string) env('NABILET_MEDIA_SIGNING_KEY', ''),
+        'signed_url_ttl_seconds' => max(60, (int) env('NABILET_MEDIA_URL_TTL', 3600)),
+        // TTL для постеров в письмах: письмо могут открыть через дни, поэтому
+        // короткий TTL сломал бы картинку. Отдельный ключ позволяет держать
+        // сеансный TTL коротким, а письменный — длинным.
+        'signed_email_ttl_seconds' => max(3600, (int) env('NABILET_MEDIA_EMAIL_TTL', 2592000)),
     ],
 
     /*

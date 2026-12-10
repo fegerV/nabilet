@@ -6,6 +6,7 @@ namespace Nabilet\Modules\Updater\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Nabilet\Modules\Backups\Services\BackupVerifier;
 use Nabilet\Modules\Backups\Services\YandexDiskSettings;
 use Nabilet\Modules\System\Services\HostChecks;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
@@ -125,62 +126,25 @@ final class UpdatePreflight
         $dir = storage_path('app/backups');
         $threshold = time() - (int) config('updates.backup_max_age_hours', 6) * 3600;
 
+        $key = (string) config('nabilet.backup.encryption_key', '');
+        $verifier = new BackupVerifier($key);
+
         foreach (['full_*.zip', 'full_*.zip.enc'] as $pattern) {
             foreach (glob($dir . '/' . $pattern) ?: [] as $file) {
                 $mtime = @filemtime($file);
                 if ($mtime === false || $mtime < $threshold || (int) filesize($file) <= 0) {
                     continue;
                 }
-                // Само существование ненулевого файла НЕ доказательство:
-                // проверяем целостность и наличие дампа БД внутри архива.
-                if (str_ends_with($file, '.enc')) {
-                    $key = (string) config('nabilet.backup.encryption_key', '');
-                    if ($key === '') {
-                        continue;
-                    }
-                    $encryptor = new \Nabilet\Modules\Backups\Services\BackupEncryptor($key);
-                    if (! $encryptor->verifyIntegrity($file)) {
-                        continue;
-                    }
-                    // Содержимое зашифрованного архива проверить нельзя, пока
-                    // ключ не расшифрован; HMAC и ключ доступны — принимаем.
-                    return true;
-                }
-                if ($this->archiveHasDbDump($file)) {
+                // Одна проверка на оба формата: ZIP открывается, внутри есть
+                // SQL-дамп, нет .env и ZIP Slip; для .enc дополнительно
+                // проверяются ключ и HMAC, затем содержимое после расшифровки.
+                if ($verifier->verify($file)['ok']) {
                     return true;
                 }
             }
         }
 
         return false;
-    }
-
-    /** ZIP-архив должен открываться и содержать SQL-дамп без ZIP Slip. */
-    private function archiveHasDbDump(string $file): bool
-    {
-        $zip = new \ZipArchive();
-        if ($zip->open($file) !== true) {
-            return false;
-        }
-        try {
-            if ($zip->numFiles < 1) {
-                return false;
-            }
-            $hasDump = false;
-            for ($i = 0; $i < $zip->numFiles; $i++) {
-                $name = (string) $zip->getNameIndex($i);
-                if (str_contains($name, '..') || str_starts_with($name, '/')) {
-                    return false;
-                }
-                if (str_ends_with(strtolower($name), '.sql')) {
-                    $hasDump = true;
-                }
-            }
-
-            return $hasDump;
-        } finally {
-            $zip->close();
-        }
     }
 
     /** @return list<string> */

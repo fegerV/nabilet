@@ -288,6 +288,16 @@ jobs:
           if [ "$READY" != "1" ]; then cat "$RUNNER_TEMP/php-server.log"; exit 1; fi
           php "$RUNNER_TEMP/smoke-install.php"
 
+      # A grep that matches nothing exits 0 in Playwright: the job would be
+      # green with zero browser coverage. Assert the selection before running.
+      - name: The browser scenario is actually selected
+        shell: bash
+        run: |
+          set -e
+          COUNT=$(npx playwright test --grep "smoke stand" --list --reporter=list | grep -c "smoke stand" || true)
+          [ "$COUNT" -ge 1 ] || { echo "::error::no browser test matches 'smoke stand'"; exit 1; }
+          echo "selected browser tests: $COUNT"
+
       - name: Run browser scenarios
         shell: bash
         env:
