@@ -146,6 +146,40 @@ final class BackupRestoreTest extends TestCase
         $this->assertTrue($data === null || is_array($data));
     }
 
+    public function test_details_endpoint_shows_checks_without_leaking_env_contents(): void
+    {
+        $dir = storage_path('app/backups');
+        if (! is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+        $name = 'full_details_test.zip';
+        $zip = new \ZipArchive();
+        $this->assertTrue($zip->open($dir . '/' . $name, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) === true);
+        $zip->addFromString('database.sql', $this->validDump());
+        $zip->addFromString('storage_public/poster.jpg', 'JPEG');
+        $zip->addFromString('env.txt', 'APP_KEY=base64:SUPER-SECRET-DO-NOT-EXPOSE');
+        $zip->addFromString(\Nabilet\Modules\Backups\Services\BackupManifest::FILE, json_encode([
+            'type' => 'full',
+            'format_version' => 1,
+            'created_at' => gmdate('c'),
+            'app_version' => (string) config('nabilet.version', '1.17.6'),
+            'schema_version' => 0,
+        ]));
+        $zip->close();
+
+        $this->actingAsStaff($this->organization());
+        $response = $this->getJson('/api/v1/admin/backups/' . $name . '/details')->assertOk();
+        $data = $response->json('data');
+
+        $this->assertSame('full', $data['type']);
+        $this->assertSame('local', $data['source']);
+        $this->assertTrue($data['ok']);
+        $this->assertSame(['database', 'files', 'full'], $data['targets']);
+        $this->assertNotEmpty($data['checks']);
+        $this->assertStringContainsString('заказы', implode(' ', $data['warnings']));
+        $this->assertStringNotContainsString('SUPER-SECRET', json_encode($data, JSON_UNESCAPED_UNICODE));
+    }
+
     public function test_service_exposes_targets_by_archive_type(): void
     {
         $service = app(BackupRestoreService::class);

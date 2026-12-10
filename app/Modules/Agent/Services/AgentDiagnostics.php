@@ -259,14 +259,32 @@ final class AgentDiagnostics
     {
         $status = $this->host->lastBackup();
 
-        // Даты последнего восстановления (без содержимого/секретов).
+        // Результат проверки последней копии: только итог и имена проваленных
+        // проверок, без содержимого архива и без env.txt.
+        try {
+            $status['verification'] = $this->lastBackupVerification($status);
+        } catch (\Throwable) {
+            $status['verification'] = ['ok' => false, 'checks' => ['unavailable']];
+        }
+
+        // Даты последнего восстановления (без содержимого/секретов). Текст
+        // ошибки обезличивается: в нём могут быть пути и параметры подключения.
         try {
             $restore = app(\Nabilet\Modules\Backups\Services\BackupRestoreStatus::class)->read();
             if (is_array($restore)) {
                 $status['last_restore'] = [
                     'state' => $restore['state'] ?? null,
                     'file' => isset($restore['file']) ? (string) $restore['file'] : null,
+                    'target' => $restore['target'] ?? null,
                     'finished_at' => $restore['finished_at'] ?? null,
+                    'error' => isset($restore['error']) ? $this->anonymizeError((string) $restore['error']) : null,
+                    'next_action' => isset($restore['next_action'])
+                        ? $this->anonymizeError((string) $restore['next_action']) : null,
+                    'result' => is_array($restore['result'] ?? null)
+                        ? array_intersect_key($restore['result'], array_flip([
+                            'restored_database', 'restored_files', 'verification', 'rollback',
+                        ]))
+                        : null,
                 ];
             }
         } catch (\Throwable) {
@@ -292,6 +310,56 @@ final class AgentDiagnostics
         }
 
         return $status;
+    }
+
+    /**
+     * Проверка последней копии. Для .enc проверяется только HMAC и наличие
+     * ключа (без распаковки архива на диск), для открытых копий — состав и
+     * целостность через BackupVerifier.
+     *
+     * @param  array<string, mixed>  $status
+     * @return array{ok:bool, checks:list<string>}
+     */
+    private function lastBackupVerification(array $status): array
+    {
+        $name = (string) ($status['file'] ?? '');
+        if ($name === '' || preg_match('/^[A-Za-z0-9._-]+$/', $name) !== 1) {
+            return ['ok' => false, 'checks' => ['invalid_name']];
+        }
+        $path = storage_path('app/backups/' . $name);
+        if (! is_file($path)) {
+            return ['ok' => false, 'checks' => ['file_missing']];
+        }
+
+        $key = (string) config('nabilet.backup.encryption_key', '');
+        if (str_ends_with(strtolower($name), '.enc')) {
+            $ok = $key !== ''
+                && (new \Nabilet\Modules\Backups\Services\BackupEncryptor($key))->verifyIntegrity($path);
+
+            return ['ok' => $ok, 'checks' => $ok ? ['hmac', 'decryption_key'] : ['hmac_or_key']];
+        }
+
+        $result = (new \Nabilet\Modules\Backups\Services\BackupVerifier($key))
+            ->verify($path, \Nabilet\Modules\Backups\Services\BackupVerifier::inferType($name));
+        $failed = [];
+        foreach ($result['checks'] as $check) {
+            if (! $check['ok']) {
+                $failed[] = $check['name'];
+            }
+        }
+
+        return ['ok' => (bool) $result['ok'], 'checks' => $failed === [] ? ['passed'] : $failed];
+    }
+
+    /** Убрать пути, адреса и параметры подключения из текста для агента. */
+    private function anonymizeError(string $message): string
+    {
+        $message = preg_replace('~[A-Za-z]:[\\\\/][^\s,;]+~u', '<path>', $message) ?? $message;
+        $message = preg_replace('~/(?:home|var|storage|tmp|usr|srv|opt)/[^\s,;]+~u', '<path>', $message) ?? $message;
+        $message = preg_replace('~(password|token|secret|key)\s*=\s*\S+~iu', '$1=<redacted>', $message) ?? $message;
+        $message = preg_replace('~[\w.+-]+@[\w.-]+~u', '<email>', $message) ?? $message;
+
+        return mb_substr($message, 0, 300);
     }
 
     /**
@@ -348,6 +416,9 @@ final class AgentDiagnostics
                 'target' => $restore['target'] ?? null,
                 'started_at' => $restore['started_at'] ?? null,
                 'finished_at' => $restore['finished_at'] ?? null,
+                'error' => isset($restore['error']) ? $this->anonymizeError((string) $restore['error']) : null,
+                'next_action' => isset($restore['next_action'])
+                    ? $this->anonymizeError((string) $restore['next_action']) : null,
             ];
         } catch (\Throwable) {
             return ['available' => false];

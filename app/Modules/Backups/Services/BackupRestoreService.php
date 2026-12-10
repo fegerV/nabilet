@@ -241,20 +241,18 @@ final class BackupRestoreService
     {
         $current = $this->preparePlainFile($path);
         $cleanup = $current !== $path ? [$current] : [];
+        $type = $this->backupType($path);
 
         try {
             $head = (string) file_get_contents($current, false, null, 0, 4);
-            if ($head === "PK\x03\x04") {
-                $checks = $this->verifier->verify($current)['checks'];
-                $type = $this->backupType($path);
+            if ($head === "PK\x03\x04" || $head === "PK\x05\x06") {
+                // Тип передаётся явно: files_* не обязан содержать SQL, а full_*
+                // обязан содержать database.sql. Проверка всегда предшествует
+                // любой записи (включая расшифровку).
+                $checks = $this->verifier->verify($current, $type)['checks'];
 
-                if ($type === 'full') {
-                    // Не блокируем восстановление легас-архивов: полноту состава
-                    // уже подтвердил BackupVerifier (наличие непустого database.sql).
-                    // Манифест — новая опция, отображаемая в интерфейсе.
-                    $manifest = BackupManifest::fromJson($this->manifestRaw($current));
-                    $hasManifest = $manifest !== null;
-                    $checks[] = ['name' => 'manifest_json', 'ok' => true, 'detail' => $hasManifest ? 'манифест найден' : 'легас-архив без манифеста'];
+                if ($type === 'full' || $type === 'files') {
+                    $checks = array_merge($checks, $this->verifyManifest($current, $type));
                 }
 
                 $ok = true;
@@ -268,7 +266,10 @@ final class BackupRestoreService
             }
 
             $size = (int) filesize($current);
-            $valid = YandexDiskBackupService::dumpLooksValid($current);
+            $looksLikeDump = YandexDiskBackupService::dumpLooksValid($current);
+            // Обычный текстовый файл под именем .zip не является архивом и не
+            // должен получать «проверено»: тип копии обязан совпадать с содержимым.
+            $valid = $looksLikeDump && $type !== 'files' && $type !== 'unknown';
 
             return [
                 'ok' => $valid,
@@ -297,6 +298,99 @@ final class BackupRestoreService
         $zip->close();
 
         return is_string($raw) ? $raw : null;
+    }
+
+    /**
+     * Проверка манифеста новой копии: состав, версия формата и совместимость
+     * с установленной версией. Легас-архивы без манифеста остаются рабочими —
+     * их состав подтверждается структурой архива. `env.txt` НИКОГДА не читается
+     * и не попадает ни в проверки, ни в ответ API.
+     *
+     * @return list<array{name:string,ok:bool,detail:string}>
+     */
+    private function verifyManifest(string $zipPath, string $type): array
+    {
+        $parsed = BackupManifest::fromJson($this->manifestRaw($zipPath));
+        if ($parsed === null) {
+            return [['name' => 'manifest_json', 'ok' => true, 'detail' => 'легас-архив без манифеста']];
+        }
+
+        $data = $parsed['data'];
+        $checks = [['name' => 'manifest_json', 'ok' => true, 'detail' => 'манифест найден']];
+        $checks[] = [
+            'name' => 'manifest_type',
+            'ok' => ($data['type'] ?? '') === $type,
+            'detail' => 'тип в манифесте: ' . (string) ($data['type'] ?? 'неизвестен'),
+        ];
+
+        $version = (int) ($data['format_version'] ?? 0);
+        $checks[] = [
+            'name' => 'manifest_version',
+            'ok' => $version > 0 && $version <= BackupManifest::FORMAT_VERSION,
+            'detail' => 'формат манифеста: ' . $version,
+        ];
+
+        $schemaVersion = (int) ($data['schema_version'] ?? 0);
+        $currentSchema = (int) config('nabilet.schema_version', 0);
+        $checks[] = [
+            'name' => 'schema_compatible',
+            'ok' => $schemaVersion <= $currentSchema,
+            'detail' => 'схема копии: ' . $schemaVersion . ', установки: ' . $currentSchema,
+        ];
+
+        $archiveVersion = (string) ($data['app_version'] ?? '');
+        $currentVersion = (string) config('nabilet.version', '0.0.0');
+        $compatible = $archiveVersion === '' || version_compare($archiveVersion, $currentVersion, '<=');
+        $checks[] = [
+            'name' => 'app_version_compatible',
+            'ok' => $compatible,
+            'detail' => 'версия копии: ' . ($archiveVersion !== '' ? $archiveVersion : 'не указана'),
+        ];
+
+        $zip = new \ZipArchive();
+        if ($zip->open($zipPath) !== true) {
+            $checks[] = ['name' => 'manifest_checksums', 'ok' => false, 'detail' => 'не удалось открыть архив'];
+
+            return $checks;
+        }
+
+        $checksums = is_array($data['checksums'] ?? null) ? $data['checksums'] : [];
+        $problems = [];
+        if (isset($checksums['database.sql'])) {
+            $sql = $zip->getFromName('database.sql');
+            $actual = is_string($sql) ? Sha256Hex::of($sql) : null;
+            if ($actual === null || ! hash_equals((string) $checksums['database.sql'], $actual)) {
+                $problems[] = 'database.sql';
+            }
+        }
+        if (isset($checksums['storage_public']) && is_array($checksums['storage_public'])) {
+            $files = 0;
+            $bytes = 0;
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $name = (string) $zip->getNameIndex($i);
+                if (! str_starts_with($name, 'storage_public/') || str_ends_with($name, '/')) {
+                    continue;
+                }
+                $stat = $zip->statIndex($i);
+                $files++;
+                $bytes += (int) ($stat['size'] ?? 0);
+            }
+            if ($files !== (int) ($checksums['storage_public']['files'] ?? -1)
+                || $bytes !== (int) ($checksums['storage_public']['bytes'] ?? -1)) {
+                $problems[] = 'storage_public';
+            }
+        }
+        $zip->close();
+
+        $checks[] = [
+            'name' => 'manifest_checksums',
+            'ok' => $problems === [],
+            'detail' => $problems === []
+                ? ($checksums === [] ? 'контрольных сумм нет' : 'суммы совпадают')
+                : 'расхождение: ' . implode(', ', $problems),
+        ];
+
+        return $checks;
     }
 
     private function backupType(string $path): string

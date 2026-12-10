@@ -65,6 +65,19 @@ interface BackupSchedule {
   token_configured: boolean
 }
 
+interface RestoreDetails {
+  file: string
+  type: string
+  source: string
+  created_at: string | null
+  size: number
+  ok: boolean
+  targets: string[]
+  checks: Array<{ name: string; ok: boolean; detail: string }>
+  manifest: Record<string, unknown> | null
+  warnings: string[]
+}
+
 interface RestoreStatus {
   state: 'running' | 'done' | 'failed'
   file: string | null
@@ -77,6 +90,9 @@ interface RestoreStatus {
     config_included?: boolean
   } | null
   error?: string | null
+  next_action?: string | null
+  rollback?: string | null
+  verification?: string | null
   progress?: {
     percent: number
     stage: string | null
@@ -112,7 +128,7 @@ const downloading = ref<string | null>(null)
 const diskDownloading = ref<string | null>(null)
 const clientIdDraft = ref('')
 
-const restoreModal = ref<{ file: string; targets: string[]; fromImport?: boolean } | null>(null)
+const restoreModal = ref<{ details: RestoreDetails; targets: string[]; fromImport?: boolean } | null>(null)
 const restoreTarget = ref<string>('full')
 const restoreAccepted = ref(false)
 const restoring = ref(false)
@@ -337,30 +353,36 @@ async function download(name: string): Promise<void> {
   }
 }
 
-/** Тип копии по имени: db_* → БД; files_* → файлы; full_* → всё. */
-function targetsFor(name: string): string[] {
-  if (name.startsWith('db_')) return ['database']
-  if (name.startsWith('files_')) return ['files']
-  if (name.startsWith('full_')) return ['database', 'files', 'full']
-  return []
+function typeLabel(type: string): string {
+  return type === 'database' ? 'Только база данных' : type === 'files' ? 'Только файлы' : type === 'full' ? 'База + файлы' : type
 }
 
-function openRestore(f: BackupFile): void {
-  const targets = targetsFor(f.name)
+/** Шаг «Проверить»: сервер читает состав копии до показа модалки. */
+async function openRestore(f: BackupFile): Promise<void> {
+  try {
+    const res = await get<RestoreDetails>(`/admin/backups/${encodeURIComponent(f.name)}/details`)
+    showRestoreDetails(res.data)
+  } catch (e) {
+    ui.notify('rose', 'Не удалось проверить копию', e instanceof Error ? e.message : String(e))
+  }
+}
+
+function showRestoreDetails(d: RestoreDetails): void {
+  const targets = d.targets ?? []
   if (targets.length === 0) {
     ui.notify('sun', 'Неизвестный тип копии', 'Этот файл не похож на бэкап Nabilet.')
     return
   }
   restoreTarget.value = targets.includes('full') ? 'full' : targets[0]
   restoreAccepted.value = false
-  restoreModal.value = { file: f.name, targets }
+  restoreModal.value = { details: d, targets }
 }
 
 async function confirmRestore(): Promise<void> {
-  if (!restoreModal.value || !restoreAccepted.value || restoring.value) return
+  if (!restoreModal.value || !restoreModal.value.details.ok || !restoreAccepted.value || restoring.value) return
   restoring.value = true
   try {
-    await send(`/admin/backups/${encodeURIComponent(restoreModal.value.file)}/restore`, 'POST', {
+    await send(`/admin/backups/${encodeURIComponent(restoreModal.value.details.file)}/restore`, 'POST', {
       target: restoreTarget.value,
       confirm: 'RESTORE',
     })
@@ -450,14 +472,13 @@ async function importArchive(): Promise<void> {
     const form = new FormData()
     form.append('file', importFile.value)
     const res = await upload<{ file: string; type: string; targets: string[]; ok: boolean }>('/admin/backups/import', form)
-    const d = res.data
-    if (!d.ok || !d.targets?.length) {
+    if (!res.data.ok || !res.data.targets?.length) {
       ui.notify('rose', 'Архив не пригоден', 'Файл не прошёл проверку или не является резервной копией Nabilet.')
       return
     }
-    restoreTarget.value = d.targets.includes('full') ? 'full' : d.targets[0]
-    restoreAccepted.value = false
-    restoreModal.value = { file: d.file, targets: d.targets, fromImport: true }
+    const checked = await get<RestoreDetails>(`/admin/backups/${encodeURIComponent(res.data.file)}/details`)
+    showRestoreDetails(checked.data)
+    if (restoreModal.value) restoreModal.value.fromImport = true
     ui.notify('mint', 'Архив загружен', 'Проверьте содержимое и подтвердите восстановление.')
   } catch (e) {
     ui.notify('rose', 'Не удалось загрузить архив', e instanceof Error ? e.message : String(e))
@@ -773,10 +794,15 @@ onBeforeUnmount(() => {
         <span v-if="restoreStatus.target" class="text-xs text-subtle">· {{ restoreStatus.target }}</span>
       </div>
       <p v-if="restoreStatus.error" class="mt-2 text-sm text-rose-400">{{ restoreStatus.error }}</p>
+      <p v-if="restoreStatus.next_action" class="mt-2 text-sm text-sun-400">Действие: {{ restoreStatus.next_action }}</p>
+      <p v-if="restoreStatus.rollback && restoreStatus.rollback !== 'not_needed'" class="mt-2 text-xs text-muted">
+        Откат базы: {{ restoreStatus.rollback === 'ok' ? 'выполнен' : 'не удался' }}
+      </p>
       <p v-else-if="restoreStatus.result" class="mt-2 text-xs text-muted">
         База данных: {{ restoreStatus.result.restored_database ? 'восстановлена' : '—' }} ·
         Файлы: {{ restoreStatus.result.restored_files ? 'восстановлены' : '—' }} ·
         Конфиг в архиве: {{ restoreStatus.result.config_included ? 'есть (не применён)' : 'нет' }}
+        <span v-if="restoreStatus.verification">· {{ restoreStatus.verification === 'restore_completed_and_verified' ? 'итог проверен после восстановления' : restoreStatus.verification }}</span>
       </p>
 
       <!-- Блок прогресса: этапы и процент реальной работы (не время). -->
@@ -806,12 +832,36 @@ onBeforeUnmount(() => {
     <div v-if="restoreModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" @click.self="restoreModal = null">
       <div class="w-full max-w-lg rounded-2xl border border-line bg-surface p-6 shadow-2xl">
         <h3 class="text-base font-semibold text-content">Восстановить из копии</h3>
-        <p class="mt-1 font-mono text-xs text-subtle">{{ restoreModal.file }}</p>
+        <p class="mt-1 font-mono text-xs text-subtle">{{ restoreModal.details.file }}</p>
+
+        <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 rounded-xl border border-line px-4 py-3 text-xs">
+          <dt class="text-subtle">Дата копии</dt>
+          <dd class="text-content">{{ restoreModal.details.created_at ? new Date(restoreModal.details.created_at).toLocaleString('ru-RU') : '—' }}</dd>
+          <dt class="text-subtle">Тип</dt>
+          <dd class="text-content">{{ typeLabel(restoreModal.details.type) }}</dd>
+          <dt class="text-subtle">Источник</dt>
+          <dd class="text-content">{{ restoreModal.details.source }}</dd>
+          <dt class="text-subtle">Проверка</dt>
+          <dd :class="restoreModal.details.ok ? 'text-mint-400' : 'text-rose-400'">
+            {{ restoreModal.details.ok ? 'пройдена' : 'НЕ пройдена — восстановление недоступно' }}
+          </dd>
+        </dl>
+
+        <ul class="mt-2 space-y-1 rounded-xl border border-line px-4 py-3 text-xs">
+          <li v-for="c in restoreModal.details.checks" :key="c.name" class="flex items-start gap-2">
+            <span :class="c.ok ? 'text-mint-400' : 'text-rose-400'">{{ c.ok ? '✓' : '✕' }}</span>
+            <span class="text-content">{{ c.name }}</span>
+            <span class="min-w-0 flex-1 truncate text-subtle">{{ c.detail }}</span>
+          </li>
+        </ul>
 
         <div class="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/5 px-4 py-3 text-sm leading-relaxed text-rose-300">
-          Внимание! Текущие данные будут <b>заменены</b> данными из копии. Если после создания копии были новые
-          заказы, продажи или платежи — они будут потеряны. Сначала убедитесь, что это именно та точка,
-          которую нужно вернуть.
+          <p v-for="(w, i) in restoreModal.details.warnings" :key="i">• {{ w }}</p>
+          <p class="mt-1">
+            Внимание! Текущие данные будут <b>заменены</b> данными из копии. Если после создания копии были новые
+            заказы, продажи или платежи — они будут потеряны. Сначала убедитесь, что это именно та точка,
+            которую нужно вернуть.
+          </p>
         </div>
 
         <div class="mt-4 space-y-2">

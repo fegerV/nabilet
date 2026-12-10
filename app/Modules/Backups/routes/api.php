@@ -31,6 +31,10 @@ Route::prefix('admin/backups')->middleware(['auth:api', 'admin', \Nabilet\Core\H
     Route::get('/emergency', [BackupController::class, 'emergencyStatus']);
     Route::post('/emergency', [BackupController::class, 'emergencyMode']);
     Route::post('/import', [BackupController::class, 'import']);
+    // Шаг «Проверить» мастера восстановления: состав, дата, источник и итоги
+    // проверок ДО подтверждения. Ни содержимого архива, ни env.txt.
+    Route::get('/{file}/details', [BackupController::class, 'details'])
+        ->where('file', '[A-Za-z0-9._-]+');
     Route::post('/{file}/restore', [BackupController::class, 'restore'])
         ->where('file', '[A-Za-z0-9._-]+');
 

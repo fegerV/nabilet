@@ -347,8 +347,14 @@ http_response_code(200);
       <p class="dimmer">
         CLI-утилита <code>mysql</code> обнаружена. Для наката БД из дампа используйте:
       </p>
-      <p class="mono dimmer">php storage/framework/backups/restore-cli.php &lt;архив&gt; &lt;target&gt;</p>
-      <p class="dimmer">Либо запустите мастер восстановления из админки, когда Laravel доступен.</p>
+      <p class="dimmer">
+        Проверьте дамп командой <code>bash database/backup/restore.sh &lt;дамп.sql&gt; --verify-only</code>,
+        создайте страховочную копию БД и накатывайте дамп через
+        <code>bash database/backup/restore.sh &lt;дамп.sql&gt; --force</code>.
+        Полный архив <code>full_*.zip</code> требует сначала извлечь <code>database.sql</code>.
+        Пошаговая инструкция: <code>docs/EMERGENCY-RESTORE.md</code>. Либо запустите мастер
+        восстановления из админки, когда Laravel доступен.
+      </p>
     <?php else: ?>
       <div class="warn">
         CLI-утилита <code>mysql</code> не обнаружена. На этом хостинге полное восстановление БД

@@ -306,6 +306,43 @@ final class BackupController extends Controller
     }
 
     /**
+     * Шаг «Проверить» мастера восстановления.
+     *
+     * Возвращает дату, тип, источник, доступные режимы и итоги проверок копии
+     * ДО подтверждения. `env.txt` и другие секреты из архива никогда не
+     * попадают в ответ: манифест отдаётся только по белому списку полей.
+     */
+    public function details(string $file): JsonResponse
+    {
+        $details = $this->restore->details($file);
+        $path = $this->restore->resolveLocalPath($file);
+        $manifest = is_array($details['manifest'] ?? null) ? $details['manifest'] : [];
+        $safeManifest = [];
+        foreach (['created_at', 'type', 'app_version', 'schema_version', 'includes', 'excludes',
+            'config_included', 'checksums'] as $key) {
+            if (array_key_exists($key, $manifest)) {
+                $safeManifest[$key] = $manifest[$key];
+            }
+        }
+
+        return response()->json(['data' => [
+            'file' => $details['file'],
+            'type' => $details['type'],
+            'source' => 'local',
+            'created_at' => date('c', (int) filemtime($path)),
+            'size' => (int) filesize($path),
+            'ok' => (bool) $details['ok'],
+            'targets' => $details['targets'],
+            'checks' => $details['checks'],
+            'manifest' => $safeManifest === [] ? null : $safeManifest,
+            'warnings' => [
+                'Восстановление базы затронет заказы, билеты и продажи, появившиеся после даты копии.',
+                'Текущие файлы storage/app/public будут заменены файлами из копии (для режимов files и full).',
+            ],
+        ]]);
+    }
+
+    /**
      * Восстановление из локального бэкапа.
      *
      * Как и создание бэкапа, это тяжёлая операция: она уходит в очередь
@@ -335,8 +372,9 @@ final class BackupController extends Controller
             throw new ValidationError(['target' => ['Для этого архива недоступен режим '.$data['target'].'.']]);
         }
 
+        // Статус и журнал начинает само задание: оно первым проверяет лок,
+        // возможности хостинга и страховочную копию (до любой записи).
         RestoreBackupJob::dispatch($details['file'], (string) $data['target'], (int) $request->user()->getAuthIdentifier());
-        $this->restoreStatus->begin($details['file'], (string) $data['target'], $this->stagesForTarget((string) $data['target']));
 
         \Illuminate\Support\Facades\Log::channel('security')->info('Restore queued', [
             'file' => $details['file'],
@@ -358,26 +396,6 @@ final class BackupController extends Controller
         $data = $this->restoreStatus->read();
 
         return response()->json(['data' => $data]);
-    }
-
-    /**
-     * Этапы для статуса по цели. Совпадает с логикой `RestoreBackupJob`:
-     * проверка и сброс кешей есть всегда, БД/файлы — в зависимости от цели.
-     *
-     * @return list<array{string, string}>
-     */
-    private function stagesForTarget(string $target): array
-    {
-        $stages = [[BackupRestoreStatus::STAGE_VERIFY, 'Проверка архива']];
-        if ($target !== 'files') {
-            $stages[] = [BackupRestoreStatus::STAGE_DATABASE, 'Восстановление базы данных'];
-        }
-        if ($target !== 'database') {
-            $stages[] = [BackupRestoreStatus::STAGE_FILES, 'Восстановление файлов'];
-        }
-        $stages[] = [BackupRestoreStatus::STAGE_CACHE, 'Сброс кешей'];
-
-        return $stages;
     }
 
     /** Включить/выключить аварийный интерфейс восстановления. */

@@ -386,6 +386,8 @@ class YandexDiskBackupService
                 $name .= '.enc';
             }
 
+            $this->assertArchiveUsable($path, 'files');
+
             return ['path' => $path, 'name' => $name, 'config_included' => $configIncluded];
         } finally {
             $this->deleteDirectory($workDir);
@@ -401,16 +403,20 @@ class YandexDiskBackupService
         $envPath = base_path('.env');
 
         if (! $encrypt || ! is_file($envPath)) {
-            file_put_contents(
+            if (file_put_contents(
                 "{$workDir}/CONFIG-NOT-INCLUDED.txt",
                 "Файл .env не включён: задайте NABILET_BACKUP_ENCRYPTION_KEY, "
                 ."чтобы копировать конфигурацию с секретами в зашифрованном архиве.\n",
-            );
+            ) === false) {
+                throw new \RuntimeException('Cannot write backup configuration notice');
+            }
 
             return false;
         }
 
-        copy($envPath, "{$workDir}/env.txt");
+        if (! copy($envPath, "{$workDir}/env.txt")) {
+            throw new \RuntimeException('Cannot copy configuration into the backup archive');
+        }
 
         return true;
     }
@@ -481,6 +487,8 @@ class YandexDiskBackupService
             $name .= '.enc';
         }
 
+        $this->assertArchiveUsable($path, 'full');
+
         return ['path' => $path, 'name' => $name];
     }
 
@@ -514,7 +522,9 @@ class YandexDiskBackupService
             'checksums' => $checksums,
         ]);
 
-        file_put_contents("{$dir}/manifest.json", $manifest->toJson() . "\n");
+        if (file_put_contents("{$dir}/manifest.json", $manifest->toJson() . "\n") === false) {
+            throw new \RuntimeException('Cannot write the backup manifest');
+        }
     }
 
     /**
@@ -869,50 +879,123 @@ class YandexDiskBackupService
     {
         if (!is_dir($source)) return;
         
-        if (!is_dir($dest)) {
-            mkdir($dest, 0755, true);
+        if (!is_dir($dest) && !mkdir($dest, 0755, true) && !is_dir($dest)) {
+            throw new \RuntimeException("Cannot create the backup directory: {$dest}");
         }
 
         $files = scandir($source);
+        if ($files === false) {
+            throw new \RuntimeException("Cannot read the source directory: {$source}");
+        }
         foreach ($files as $file) {
             if ($file === '.' || $file === '..') continue;
-            
+
             $srcPath = "{$source}/{$file}";
             $destPath = "{$dest}/{$file}";
 
             if (is_dir($srcPath)) {
                 $this->copyDirectory($srcPath, $destPath);
-            } else {
-                copy($srcPath, $destPath);
+            } elseif (! copy($srcPath, $destPath)) {
+                // Частичная копия не должна получить статус успешной.
+                throw new \RuntimeException("Cannot copy file into the backup: {$srcPath}");
             }
         }
     }
 
     /**
-     * Создание ZIP архива
+     * Создание ZIP архива.
+     *
+     * Результат КАЖДОГО addFile и закрытия архива проверяется: partially created
+     * архив удаляется, чтобы такую копию нельзя было объявить успешной (и Later
+     * попытаться восстановить из неё).
      */
     private function createZip($source, $destination)
     {
         $zip = new \ZipArchive();
-        if (!$zip->open($destination, \ZipArchive::CREATE)) {
+        if ($zip->open($destination, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
             throw new \RuntimeException('Failed to create ZIP archive');
         }
 
         $source = realpath($source);
+        if ($source === false) {
+            $zip->close();
+            @unlink($destination);
+            throw new \RuntimeException('Failed to resolve the backup source directory');
+        }
+
         $files = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($source),
             \RecursiveIteratorIterator::LEAVES_ONLY
         );
 
-        foreach ($files as $file) {
-            if (!$file->isDir()) {
+        try {
+            foreach ($files as $file) {
+                if ($file->isDir()) {
+                    continue;
+                }
                 $filePath = $file->getRealPath();
-                $relativePath = substr($filePath, strlen($source) + 1);
-                $zip->addFile($filePath, $relativePath);
+                $relativePath = substr((string) $filePath, strlen($source) + 1);
+                if ($filePath === false || ! $zip->addFile($filePath, $relativePath)) {
+                    throw new \RuntimeException('Failed to add file to the backup archive: ' . $relativePath);
+                }
             }
+            if (! $zip->close()) {
+                throw new \RuntimeException('Failed to finalize the backup archive');
+            }
+        } catch (\Throwable $e) {
+            @$zip->close();
+            @unlink($destination);
+            throw $e;
         }
 
-        $zip->close();
+        clearstatcache(true, $destination);
+        if (! is_file($destination) || filesize($destination) <= 0) {
+            @unlink($destination);
+            throw new \RuntimeException('Backup archive is empty');
+        }
+    }
+
+    /**
+     * Проверка только что созданной копии: ZIP открывается и содержит ожидаемые
+     * компоненты. Полная проверка RestoreVerifier выполняется при восстановлении.
+     */
+    private function assertArchiveUsable(string $path, string $type): void
+    {
+        $plain = $path;
+        $tmp = null;
+        try {
+            if (str_ends_with($path, '.enc')) {
+                if (! $this->encryptor()->verifyIntegrity($path)) {
+                    throw new \RuntimeException('Encrypted backup failed its integrity check');
+                }
+                $tmp = tempnam(sys_get_temp_dir(), 'nabilet-backup-check-');
+                if ($tmp === false) {
+                    throw new \RuntimeException('Cannot create a temporary verification file');
+                }
+                $this->encryptor()->decryptToFile($path, $tmp);
+                $plain = $tmp;
+            }
+
+            $zip = new \ZipArchive();
+            if ($zip->open($plain) !== true || $zip->numFiles === 0) {
+                throw new \RuntimeException('Created backup archive is not a usable ZIP');
+            }
+            $hasManifest = $zip->locateName(BackupManifest::FILE) !== false;
+            if ($type === 'full') {
+                $sql = $zip->getFromName('database.sql');
+                if (! is_string($sql) || trim($sql) === '') {
+                    throw new \RuntimeException('Created full backup has no database.sql');
+                }
+            }
+            $zip->close();
+            if (! $hasManifest) {
+                throw new \RuntimeException('Created backup archive has no manifest');
+            }
+        } finally {
+            if ($tmp !== null && is_file($tmp)) {
+                @unlink($tmp);
+            }
+        }
     }
 
     /**

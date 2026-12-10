@@ -92,8 +92,17 @@ final class BackupScheduleSettings
         }
 
         $tmp = self::path() . '.part';
-        $json = json_encode($normalized, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if ($json === false || file_put_contents($tmp, $json) === false || ! rename($tmp, self::path())) {
+        try {
+            // Флаги сериализации настроек — не подписываемые байты: добавляем
+            // явный отказ при ошибке кодирования, чтобы часть файла не попала
+            // в .part и не была переименована в рабочий файл.
+            $json = json_encode($normalized, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            @unlink($tmp);
+
+            throw new \RuntimeException('Не удалось закодировать расписание резервного копирования.', 0, $e);
+        }
+        if (file_put_contents($tmp, $json) === false || ! rename($tmp, self::path())) {
             @unlink($tmp);
 
             throw new \RuntimeException('Не удалось сохранить расписание резервного копирования.');

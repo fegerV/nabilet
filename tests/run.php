@@ -95,7 +95,12 @@ foreach (discoverTestFiles(__DIR__) as $path) {
         // A PHPUnit test may legitimately live under tests/Unit. Requiring it in
         // this dependency-free runner would fatal before it can be reported and
         // executed by PHPUnit. Keep it in the explicit NOT RUN list instead.
-        if ($source !== false && str_contains($source, 'PHPUnit\\Framework\\TestCase')) {
+        // PHPUnit-тесты живут в пространстве `Tests\...` (Laravel TestCase) или
+        // прямо наследуют PHPUnit\Framework\TestCase. Загрузка такого файла в
+        // в этом раннере фаталит до отчёта — отправляем его PHPUnit.
+        if ($source !== false
+            && (str_contains($source, 'PHPUnit\\Framework\\TestCase')
+                || preg_match('~^namespace\s+Tests\\\\~m', $source) === 1)) {
             $notRunnable[] = $path;
         } else {
             $runnable[] = $path;
