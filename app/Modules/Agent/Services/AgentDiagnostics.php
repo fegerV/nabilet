@@ -6,6 +6,7 @@ namespace Nabilet\Modules\Agent\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use Nabilet\Core\Support\Sha256Hex;
 use Nabilet\Modules\QA\Support\TestScenarioRegistry;
 use Nabilet\Modules\System\Services\HealthProbe;
 use Nabilet\Modules\System\Services\HostChecks;
@@ -143,12 +144,16 @@ final class AgentDiagnostics
             if (! is_array($entry)) {
                 continue;
             }
+            $date = (string) ($entry['date'] ?? '');
+            $level = (string) ($entry['level'] ?? '');
+            $message = mb_substr((string) ($entry['message'] ?? ''), 0, 400);
             $entries[] = [
-                'date' => (string) ($entry['date'] ?? ''),
-                'level' => (string) ($entry['level'] ?? ''),
+                'date' => $date,
+                'level' => $level,
                 // Сообщение уже прошло RedactSensitiveData в LogReader; обрезка
                 // дополнительно не даёт агенту случайно получить длинный дамп.
-                'message' => mb_substr((string) ($entry['message'] ?? ''), 0, 400),
+                'message' => $message,
+                'error_id' => substr(Sha256Hex::of($date . '|' . $level . '|' . $message), 0, 12),
             ];
         }
 
@@ -667,6 +672,7 @@ final class AgentDiagnostics
             'ok' => $problems === [],
             'problems' => $problems,
             'version' => $this->applicationVersion(),
+            'commit_sha' => $this->releaseIdentity()['commit_sha'],
             'release' => $this->releaseIdentity(),
             'system' => $status,
             'database' => $db,
@@ -760,17 +766,17 @@ final class AgentDiagnostics
     {
         $file = basename($file);
         if ($file === '' || preg_match('/^[A-Za-z0-9._-]+$/', $file) !== 1) {
-            return ['ok' => false, 'error' => 'Некорректное имя файла резервной копии.'];
+            return ['ok' => false, 'error_message' => 'Некорректное имя файла резервной копии.'];
         }
 
         if (! in_array($target, ['full', 'database', 'files'], true)) {
-            return ['ok' => false, 'error' => 'Цель должна быть full, database или files.'];
+            return ['ok' => false, 'error_message' => 'Цель должна быть full, database или files.'];
         }
 
         try {
             $details = app(\Nabilet\Modules\Backups\Services\BackupRestoreService::class)->details($file);
         } catch (\Throwable $e) {
-            return ['ok' => false, 'error' => mb_substr($e->getMessage(), 0, 300)];
+            return ['ok' => false, 'error_message' => mb_substr($e->getMessage(), 0, 300)];
         }
 
         $targets = $details['targets'];
@@ -778,7 +784,7 @@ final class AgentDiagnostics
             return [
                 'ok' => false,
                 'file' => $details['file'],
-                'error' => 'Копия не поддерживает выбранную цель.',
+                'error_message' => 'Копия не поддерживает выбранную цель.',
                 'available_targets' => $targets,
             ];
         }

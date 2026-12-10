@@ -72,6 +72,16 @@ final class QATest extends TestCase
         $this->assertNull(TestRunStore::read($run['id']));
     }
 
+    public function test_run_store_counts_created_within_window(): void
+    {
+        $run = TestRunStore::create('diagnostics.storage_writable', [
+            ['label' => 'storage', 'state' => 'pending', 'detail' => ''],
+        ], 'diagnostics');
+        $this->assertGreaterThanOrEqual(1, TestRunStore::countCreatedWithin(3600));
+        $this->assertSame(0, TestRunStore::countCreatedWithin(-1));
+        TestRunStore::delete($run['id']);
+    }
+
     public function test_diagnostics_scenario_runs_without_mutating_data(): void
     {
         $runner = app(TestRunner::class);
@@ -93,7 +103,7 @@ final class QATest extends TestCase
         });
 
         $this->assertFalse($result['ok']);
-        $this->assertStringContainsString('SANDBOX_NOT_CONFIGURED', (string) $result['error']);
+        $this->assertStringContainsString('SANDBOX_NOT_CONFIGURED', (string) ($result['error_message'] ?? $result['error'] ?? ''));
     }
 
     public function test_admin_qa_routes_require_platform_admin(): void

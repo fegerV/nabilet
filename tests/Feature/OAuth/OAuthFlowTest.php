@@ -326,6 +326,42 @@ final class OAuthFlowTest extends TestCase
         $this->assertStringNotContainsString('mcp:system:read', $tokens['scope']);
     }
 
+    public function test_platform_admin_oauth_token_with_test_scopes_can_list_and_call_qa_tools(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:tests:read mcp:tests:run');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
+
+        $this->assertStringContainsString('mcp:tests:read', $tokens['scope']);
+        $this->assertStringContainsString('mcp:tests:run', $tokens['scope']);
+
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $list = $this->mcp($tokens['access_token'], 'tools/list', [])->assertOk();
+        $this->assertStringContainsString('list_test_scenarios', (string) $list->getContent());
+
+        $call = $this->mcp($tokens['access_token'], 'tools/call', [
+            'name' => 'list_test_scenarios',
+            'arguments' => new \stdClass(),
+        ])->assertOk();
+        $this->assertStringContainsString('diagnostics.homepage', (string) $call->getContent());
+    }
+
+    public function test_ordinary_org_admin_cannot_get_test_scopes(): void
+    {
+        config(['nabilet.platform_admins' => [], 'nabilet.single_tenant_admin' => false]);
+        [$client, $verifier, $challenge] = $this->newClient();
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:tests:read mcp:tests:run');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
+
+        $this->assertStringNotContainsString('mcp:tests:', $tokens['scope']);
+    }
+
     public function test_token_without_any_capability_is_forbidden_with_challenge(): void
     {
         $client = $this->newClient()[0];

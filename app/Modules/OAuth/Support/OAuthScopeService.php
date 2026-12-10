@@ -26,6 +26,8 @@ final class OAuthScopeService
         OAuthScope::SCHEMAS_PUBLISH => AgentCapabilities::SCHEMAS_PUBLISH,
         OAuthScope::REFUNDS_WRITE => AgentCapabilities::REFUNDS_WRITE,
         OAuthScope::ACTIONS_CONFIRM => AgentCapabilities::ACTIONS_CONFIRM,
+        OAuthScope::TESTS_READ => AgentCapabilities::TESTS_READ,
+        OAuthScope::TESTS_RUN => AgentCapabilities::TESTS_RUN,
     ];
 
     /** @param list<string> $requested @return list<string> */
@@ -73,9 +75,14 @@ final class OAuthScopeService
         }
 
         $platform = StaffRole::isPlatformAdmin($user);
+        $platformOnly = [
+            OAuthScope::SYSTEM_READ,
+            OAuthScope::TESTS_READ,
+            OAuthScope::TESTS_RUN,
+        ];
         $allowed = [];
         foreach (self::normalize($requested) as $scope) {
-            if ($scope === OAuthScope::SYSTEM_READ && ! $platform) {
+            if (in_array($scope, $platformOnly, true) && ! $platform) {
                 continue;
             }
             $allowed[] = $scope;

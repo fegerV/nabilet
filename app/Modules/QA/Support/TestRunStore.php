@@ -138,4 +138,18 @@ final class TestRunStore
 
         return $run;
     }
+
+    /** Сколько запусков создано за последние `$seconds` секунд. */
+    public static function countCreatedWithin(int $seconds): int
+    {
+        $since = now()->subSeconds(max(1, $seconds))->toIso8601String();
+        $count = 0;
+        foreach (self::all(200) as $run) {
+            if ((string) ($run['created_at'] ?? '') >= $since) {
+                $count++;
+            }
+        }
+
+        return $count;
+    }
 }

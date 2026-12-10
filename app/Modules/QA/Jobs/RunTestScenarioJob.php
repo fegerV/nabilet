@@ -43,8 +43,45 @@ final class RunTestScenarioJob implements ShouldQueue
             return;
         }
 
+        // Лок параллельных запусков: только один тест может исполняться в один
+        // момент (защита от наложения sandbox-подготовок и гонок).
+        $lockDir = dirname(TestRunStore::dir());
+        if (! is_dir($lockDir) && ! mkdir($lockDir, 0775, true) && ! is_dir($lockDir)) {
+            $this->failRun($run, 'TEST_RUN_LOCK_DIR_FAILED');
+            return;
+        }
+        $lock = @fopen($lockDir . '/runs.lock', 'c+b');
+        if ($lock === false || ! flock($lock, LOCK_EX | LOCK_NB)) {
+            if ($lock !== false) {
+                fclose($lock);
+            }
+            $this->failRun($run, 'TEST_RUN_BUSY: уже выполняется другой тестовый запуск.');
+            return;
+        }
+
+        try {
+            $this->handleLocked($runner, $run);
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
+    /** @param array<string, mixed> $run */
+    private function failRun(array $run, string $reason): void
+    {
+        $run['state'] = TestRunStore::STATE_FAILED;
+        $run['finished_at'] = now()->toIso8601String();
+        $run['error'] = $reason;
+        TestRunStore::write($run);
+    }
+
+    /** @param array<string, mixed> $run */
+    private function handleLocked(TestRunner $runner, array $run): void
+    {
         $run['state'] = TestRunStore::STATE_RUNNING;
         $run['started_at'] = now()->toIso8601String();
+        $run['production_before'] = $this->productionFingerprint();
         TestRunStore::write($run);
 
         $onStep = function (string $scenario, array $step): void {
@@ -67,7 +104,8 @@ final class RunTestScenarioJob implements ShouldQueue
             TestRunStore::write($current);
         };
 
-        $result = $runner->run($this->scenario, $onStep);
+        $isCancelled = fn (): bool => (TestRunStore::read($this->runId)['state'] ?? '') === TestRunStore::STATE_CANCELLED;
+        $result = $runner->run($this->scenario, $onStep, $isCancelled);
 
         $final = TestRunStore::read($this->runId) ?? $run;
         foreach ($result['steps'] as $i => $step) {
@@ -77,12 +115,73 @@ final class RunTestScenarioJob implements ShouldQueue
                 $final['steps'][] = $step;
             }
         }
-        $final['state'] = $result['ok']
-            ? TestRunStore::STATE_DONE
-            : ($final['state'] === TestRunStore::STATE_CANCELLED ? TestRunStore::STATE_CANCELLED : TestRunStore::STATE_FAILED);
+        if (($final['state'] ?? '') === TestRunStore::STATE_CANCELLED) {
+            $final['finished_at'] = now()->toIso8601String();
+            $final['error'] = 'cancelled';
+            TestRunStore::write($final);
+
+            return;
+        }
+        $final['state'] = $result['ok'] ? TestRunStore::STATE_DONE : TestRunStore::STATE_FAILED;
         $final['finished_at'] = now()->toIso8601String();
+        foreach ($final['steps'] as $i => $step) {
+            if (($step['state'] ?? '') === 'failed' && isset($step['detail'])) {
+                $final['steps'][$i]['detail'] = self::scrub((string) $step['detail']);
+            }
+        }
         $final['result'] = $result;
-        $final['error'] = $result['error'];
+        $final['error'] = self::scrub((string) ($result['error'] ?? $result['error_message'] ?? ''));
+        $final['production_after'] = $this->productionFingerprint();
+        $before = $final['production_before'] ?? null;
+        $after = $final['production_after'];
+        $final['production_changed'] = is_array($before) && $before['db'] !== $after['db'];
         TestRunStore::write($final);
+    }
+
+    /** Редактирование чувствительных данных перед сохранением запуска. */
+    private static function scrub(string $text): string
+    {
+        if ($text === '') {
+            return '';
+        }
+
+        try {
+            return app(\Nabilet\Core\Logging\RedactSensitiveData::class)->scrubText($text);
+        } catch (\Throwable) {
+            return mb_substr($text, 0, 500);
+        }
+    }
+
+    /**
+     * Лёгкий отпечаток production: число строк ключевых таблиц и хэш списка
+     * медиа-файлов. Используется для проверки неизменности production до и
+     * после тестового запуска.
+     *
+     * @return array{db: array<string, int|null>, files_hash: string}
+     */
+    private function productionFingerprint(): array
+    {
+        $counts = [];
+        foreach (['users', 'organizations', 'events', 'orders', 'tickets', 'migrations'] as $table) {
+            try {
+                $counts[$table] = (int) \Illuminate\Support\Facades\DB::connection('mysql')->table($table)->count();
+            } catch (\Throwable) {
+                $counts[$table] = null;
+            }
+        }
+
+        $media = [];
+        $dir = storage_path('app/public');
+        if (is_dir($dir)) {
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS));
+            foreach ($iterator as $item) {
+                if ($item->isFile()) {
+                    $media[] = substr((string) $item->getPathname(), strlen($dir)) . ':' . $item->getSize();
+                }
+            }
+            sort($media);
+        }
+
+        return ['db' => $counts, 'files_hash' => \Nabilet\Core\Support\Sha256Hex::of(implode("\n", $media))];
     }
 }

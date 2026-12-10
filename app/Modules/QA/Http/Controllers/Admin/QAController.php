@@ -32,6 +32,14 @@ final class QAController extends Controller
         return response()->json(['data' => $this->runner->sandboxEnvironment()]);
     }
 
+    private function assertRateLimit(): void
+    {
+        $max = max(1, (int) config('qa.max_runs_per_hour', 20));
+        if (TestRunStore::countCreatedWithin(3600) >= $max) {
+            throw new ValidationError(['runs' => ['Превышен лимит запусков тестов: ' . $max . ' в час.']]);
+        }
+    }
+
     public function scenarios(): JsonResponse
     {
         return response()->json(['data' => TestScenarioRegistry::all()]);
@@ -52,6 +60,7 @@ final class QAController extends Controller
         ]);
         $scenario = (string) $validated['scenario'];
 
+        $this->assertRateLimit();
         if (! TestScenarioRegistry::exists($scenario)) {
             throw new ValidationError(['scenario' => ['Неизвестный сценарий.']]);
         }
@@ -72,6 +81,7 @@ final class QAController extends Controller
 
     public function runSuite(Request $request): JsonResponse
     {
+        $this->assertRateLimit();
         $validated = $request->validate([
             'scenarios' => ['required', 'array', 'min:1', 'max:20'],
             'scenarios.*' => ['required', 'string'],
@@ -145,6 +155,9 @@ final class QAController extends Controller
         $run = TestRunStore::read((string) $validated['run_id']);
         if ($run === null) {
             throw new ValidationError(['run' => ['Запуск не найден.']]);
+        }
+        if (in_array($run['state'], [TestRunStore::STATE_QUEUED, TestRunStore::STATE_RUNNING], true)) {
+            throw new ValidationError(['run' => ['Нельзя удалить активный запуск: сначала отмените его.']]);
         }
         if (($run['mode'] ?? '') !== TestScenarioRegistry::MODE_SANDBOX && ($run['mode'] ?? '') !== 'suite') {
             throw new ValidationError(['run' => ['Очистка доступна только для sandbox-запусков.']]);

@@ -72,7 +72,7 @@ final class RestoreBackupJob implements ShouldQueue
             } elseif ($dbState === 'running' || $dbState === 'failed') {
                 $status->begin($this->file, $this->target, $stages);
                 $status->finish(false, [
-                    'error' => 'Предыдущее восстановление прервано во время наката базы. Повторный автоматический накат запрещён.',
+                    'error_message' => 'Предыдущее восстановление прервано во время наката базы. Повторный автоматический накат запрещён.',
                     'next_action' => 'Проверьте состояние базы и страховочную копию в журнале восстановления, затем запустите восстановление вручную.',
                 ]);
 
@@ -219,7 +219,7 @@ final class RestoreBackupJob implements ShouldQueue
         if ($outcome === null) {
             // Лок занят обновлением или параллельным восстановлением.
             $status->finish(false, [
-                'error' => 'Одновременно выполняется обновление или другое восстановление.',
+                'error_message' => 'Одновременно выполняется обновление или другое восстановление.',
                 'next_action' => 'Дождитесь завершения текущей операции и повторите.',
             ]);
             Log::warning('Restore skipped: global lock is busy', ['file' => $this->file]);

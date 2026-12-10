@@ -38,6 +38,9 @@ final class CleanupTestRunTool extends QATool
         if ($run === null) {
             return Response::error('TEST_RUN_NOT_FOUND');
         }
+        if (in_array($run['state'], [TestRunStore::STATE_QUEUED, TestRunStore::STATE_RUNNING], true)) {
+            return Response::error('TEST_RUN_ACTIVE: отмените запуск перед удалением');
+        }
         if (($run['mode'] ?? '') !== TestScenarioRegistry::MODE_SANDBOX && ($run['mode'] ?? '') !== 'suite') {
             return Response::error('CLEANUP_ONLY_SANDBOX');
         }

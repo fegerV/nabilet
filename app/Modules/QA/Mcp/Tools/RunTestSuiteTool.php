@@ -38,6 +38,10 @@ final class RunTestSuiteTool extends QATool
             'scenarios.*' => ['required', 'string'],
         ]);
         $scenarios = array_values(array_unique($validated['scenarios']));
+        $max = max(1, (int) config('qa.max_runs_per_hour', 20));
+        if (TestRunStore::countCreatedWithin(3600) >= $max) {
+            return Response::error('TEST_RUN_RATE_LIMIT: превышен лимит запусков за час');
+        }
         foreach ($scenarios as $scenario) {
             if (! TestScenarioRegistry::exists($scenario)) {
                 return Response::error('SCENARIO_UNKNOWN: ' . $scenario);

@@ -244,11 +244,16 @@ final class AgentAdminController extends Controller
      */
     private function guardSystemRead(?\Illuminate\Contracts\Auth\Authenticatable $actor, array $abilities, User $owner): void
     {
-        if (! in_array(AgentCapabilities::SYSTEM_READ, $abilities, true)) {
+        $platformOnly = [
+            AgentCapabilities::SYSTEM_READ,
+            AgentCapabilities::TESTS_READ,
+            AgentCapabilities::TESTS_RUN,
+        ];
+        if (array_intersect($platformOnly, $abilities) === []) {
             return;
         }
         if (! StaffRole::isPlatformAdmin($actor) || ! StaffRole::isPlatformAdmin($owner)) {
-            throw AuthError::forbidden('agent:system:read');
+            throw AuthError::forbidden(implode(', ', array_intersect($platformOnly, $abilities)));
         }
     }
 

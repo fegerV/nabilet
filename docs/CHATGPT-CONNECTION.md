@@ -34,7 +34,6 @@ https://<домен>/mcp
 ```
 GET  /.well-known/oauth-authorization-server   (AS metadata)
 GET  /.well-known/oauth-protected-resource      (resource metadata)
-GET  /.well-known/openid-configuration          (если включено)
 POST /oauth/register                            (DCR, если включён)
 GET  /oauth/authorize
 POST /oauth/token
@@ -50,14 +49,15 @@ GET  /mcp                                     (protected resource)
 - CIMD-политика сети (только публичные адреса, запрет NAT64/6to4/приватных);
 - scope enforcement: каждый инструмент MCP привязан к своему scope (см. §5).
 
-### Callback URL
+### Redirect URI
 
-Для клиента ChatGPT укажите redirect URI:
-```
-https://<домен>/oauth/callback
-```
-Точный адрес виден в админке «ИИ-агент → OAuth → Callback URI» — используйте
-именно его (без завершающего слэша).
+Redirect URI НЕ выдумывается на домене NABILET: для **публичных PKCE-клиентов**
+(например, ChatGPT) redirect URI задаётся интерфейсом самого клиента и передаётся
+при регистрации (DCR `redirect_uris` или предварительная регистрация). Возьмите
+адрес из кабинета/интерфейса реального клиента и укажите его в запросе
+авторизации и обмене кода. Если клиент не требует секрета
+(`token_endpoint_auth_method=none`), `client_secret` не запрашивается и не
+генерируется.
 
 ### Диагностика подключения
 
@@ -71,18 +71,22 @@ https://<домен>/oauth/callback
 
 ## 5. Способности (abilities) и scopes
 
-| Ability | Scope OAuth | Что даёт |
+Токены OAuth получают **публичные OAuth scopes** `mcp:*`; внутри системы они
+маппятся на agent-способности:
+
+| Scope OAuth | Ability (внутр.) | Что даёт |
 |---|---|---|
-| `agent:read` | `agent:read` | чтение данных своей организации |
-| `agent:system:read` | `agent:system:read` | системная диагностика (только системный администратор) |
-| `agent:content:read` | `agent:content:read` | контент, залы, схемы, SEO |
-| `agent:events:write` | `agent:events:write` | черновики мероприятий |
-| `agent:schemas:publish` | `agent:schemas:publish` | публикация схем залов (после одобрения) |
-| `agent:refunds:write` | `agent:refunds:write` | подготовка возвратов (подтверждение REFUND) |
-| `agent:actions:confirm` | `agent:actions:confirm` | исполнение подтверждённых действий |
-| `agent:content:write` | `agent:content:write` | подготовка изменений контента |
-| `agent:tests:read` | `agent:tests:read` | чтение тестовых сценариев и результатов |
-| `agent:tests:run` | `agent:tests:run` | запуск/отмена тестов (только системный администратор) |
+| `mcp:read` | `agent:read` | чтение данных своей организации |
+| `mcp:system:read` | `agent:system:read` | системная диагностика (только системный администратор) |
+| `mcp:content:read` | `agent:content:read` | контент, залы, схемы, SEO |
+| `mcp:events:write` | `agent:events:write` | черновики мероприятий |
+| `mcp:schemas:publish` | `agent:schemas:publish` | публикация схем залов (после одобрения) |
+| `mcp:refunds:write` | `agent:refunds:write` | подготовка возвратов (подтверждение REFUND) |
+| `mcp:actions:confirm` | `agent:actions:confirm` | исполнение подтверждённых действий |
+| `mcp:content:write` | `agent:content:write` | подготовка изменений контента |
+| `mcp:tests:read` | `agent:tests:read` | чтение тестовых сценариев и результатов (только системный администратор) |
+| `mcp:tests:run` | `agent:tests:run` | запуск/отмена тестов (только системный администратор) |
+| `offline_access` | — (технический) | выдача refresh-токена |
 
 Write-инструменты меняют данные только после явного одобрения человека в
 админке («ИИ-агент → Ожидают подтверждения»).
@@ -99,12 +103,15 @@ Write-инструменты меняют данные только после �
         "issuer": "https://<домен>",
         "authorization_endpoint": "https://<домен>/oauth/authorize",
         "token_endpoint": "https://<домен>/oauth/token",
-        "scopes": ["agent:read", "agent:system:read"]
+        "scopes": ["mcp:read", "mcp:system:read"]
       }
     }
   }
 }
 ```
+
+Для публичных PKCE-клиентов `client_secret` не требуется: используйте
+`token_endpoint_auth_method=none` и передавайте `code_verifier`.
 
 ## 7. Что НЕ выдаётся агенту
 

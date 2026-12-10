@@ -29,6 +29,9 @@ use Nabilet\Modules\Updater\Services\UpdateStorage;
  */
 final class TestRunner
 {
+    /** @var (callable(): bool)|null */
+    private $isCancelled = null;
+
     public function __construct(
         private readonly HostChecks $host,
         private readonly UpdateStorage $updates,
@@ -56,9 +59,10 @@ final class TestRunner
      * Выполнить сценарий. `$onStep` вызывается после каждого шага.
      *
      * @param  callable(string, array<string, mixed>): void  $onStep
-     * @return array{ok: bool, scenario: string, mode: string, steps: list<array{label:string, state:string, detail:string}>, error: string|null}
+     * @param  (callable(): bool)|null  $isCancelled  возвращает true, если запуск отменён
+     * @return array{ok: bool, scenario: string, mode: string, steps: list<array{label:string, state:string, detail:string}>, error: string|null, error_message: string|null}
      */
-    public function run(string $scenarioId, callable $onStep): array
+    public function run(string $scenarioId, callable $onStep, ?callable $isCancelled = null): array
     {
         $scenario = TestScenarioRegistry::get($scenarioId);
         if ($scenario === null) {
@@ -67,7 +71,8 @@ final class TestRunner
                 'scenario' => $scenarioId,
                 'mode' => '',
                 'steps' => [],
-                'error' => 'SCENARIO_UNKNOWN: сценарий не зарегистрирован (' . $scenarioId . ').',
+                'error' => null,
+                'error_message' => 'SCENARIO_UNKNOWN: сценарий не зарегистрирован (' . $scenarioId . ').',
             ];
         }
 
@@ -83,10 +88,14 @@ final class TestRunner
                 'scenario' => $scenarioId,
                 'mode' => $mode,
                 'steps' => $steps,
-                'error' => $message,
+                'error' => null,
+                'error_message' => $message,
             ];
         };
 
+        $this->isCancelled = $isCancelled;
+        $prevDefault = (string) config('database.default', 'mysql');
+        $sandboxActivated = false;
         if ($mode === TestScenarioRegistry::MODE_SANDBOX) {
             $env = $this->sandboxEnvironment();
             if (! $env['enabled'] || $env['connection'] === null) {
@@ -98,6 +107,7 @@ final class TestRunner
                 return $fail('SANDBOX_NOT_CONFIGURED: ' . $env['note']);
             }
             $this->activateSandbox($scenarioId, $steps, $onStep);
+            $sandboxActivated = true;
         }
 
         $runner = match ($scenarioId) {
@@ -122,9 +132,36 @@ final class TestRunner
         try {
             return $runner();
         } catch (\Throwable $e) {
+            if (str_contains($e->getMessage(), 'TEST_CANCELLED')) {
+                return $fail('TEST_CANCELLED');
+            }
             $steps[] = ['label' => 'Исключение', 'state' => 'failed', 'detail' => $e->getMessage()];
 
             return $fail('RUNNER_EXCEPTION: ' . $e->getMessage());
+        } finally {
+            $this->isCancelled = null;
+            // Восстановить исходную конфигурацию соединения: sandbox-переключение
+            // не должно «протекать» в оставшуюся часть процесса и воркера.
+            if ($sandboxActivated) {
+                config(['database.default' => $prevDefault]);
+                DB::purge('qa_sandbox');
+                DB::purge($prevDefault);
+            }
+        }
+    }
+
+    /**
+     * Отрицательный признак «настоящей» изоляции sandbox: отдельное соединение
+     * `qa_sandbox` с БД, отличной от production, и явное включение флага.
+     */
+    private function assertSandboxIsolation(): void
+    {
+        $connection = (string) config('database.connections.qa_sandbox.database', '');
+        $production = (string) config('database.connections.mysql.database', '');
+        if ($connection === '' || $connection === $production) {
+            throw new \RuntimeException(
+                'SANDBOX_ISOLATION_FAILED: соединение qa_sandbox отсутствует или совпадает с production БД.'
+            );
         }
     }
 
@@ -132,19 +169,17 @@ final class TestRunner
     private function activateSandbox(string $scenarioId, array &$steps, callable $onStep): void
     {
         // Техническая изоляция: default-соединение переключается на qa_sandbox,
-        // и все сервисы приложения работают с тестовой БД.
+        // и все сервисы приложения работают с тестовой БД. Перед переключением
+        // подтверждаем, что это не production-соединение.
+        $this->assertSandboxIsolation();
         config(['database.default' => 'qa_sandbox']);
         DB::purge('qa_sandbox');
+        $this->assertSandboxIsolation();
 
-        $step = ['label' => 'Подготовка sandbox БД', 'state' => 'running', 'detail' => 'migrate:fresh на qa_sandbox'];
-        $steps[] = $step;
         $onStep($scenarioId, ['state' => 'running', 'detail' => 'migrate:fresh qa_sandbox']);
         try {
             Artisan::call('migrate:fresh', ['--database' => 'qa_sandbox', '--force' => true]);
-            $steps[count($steps) - 1]['state'] = 'done';
         } catch (\Throwable $e) {
-            $steps[count($steps) - 1]['state'] = 'failed';
-            $steps[count($steps) - 1]['detail'] = $e->getMessage();
             throw new \RuntimeException('SANDBOX_PREPARE_FAILED: ' . $e->getMessage());
         }
         $onStep($scenarioId, ['state' => 'done', 'detail' => 'БД sandbox готова']);
@@ -158,9 +193,11 @@ final class TestRunner
     {
         $allOk = $error === null;
         foreach ($steps as $step) {
-            if ($step['state'] === 'failed') {
+            // Обязательные шаги не могут оставаться pending: тест успешен только
+            // когда каждый шаг дошёл до done.
+            if (in_array($step['state'], ['failed', 'pending'], true)) {
                 $allOk = false;
-                $error = $error ?? $step['detail'];
+                $error = $error ?? ($step['state'] === 'pending' ? 'шаг остался pending: ' . $step['label'] : $step['detail']);
             }
         }
 
@@ -170,12 +207,16 @@ final class TestRunner
             'mode' => $mode,
             'steps' => $steps,
             'error' => $error,
+            'error_message' => $error,
         ];
     }
 
     /** @param callable(string, array<string, mixed>): void $onStep */
     private function step(array &$steps, int $index, string $state, string $detail = '', ?callable $onStep = null, ?string $scenarioId = null): void
     {
+        if ($this->isCancelled !== null && ($this->isCancelled)()) {
+            throw new \RuntimeException('TEST_CANCELLED');
+        }
         $steps[$index]['state'] = $state;
         if ($detail !== '') {
             $steps[$index]['detail'] = $detail;

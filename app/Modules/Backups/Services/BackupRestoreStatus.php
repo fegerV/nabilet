@@ -132,7 +132,7 @@ final class BackupRestoreStatus
             'started_at' => (string) ($current['started_at'] ?? now()->toIso8601String()),
             'finished_at' => now()->toIso8601String(),
             'result' => $ok ? $result : null,
-            'error' => $ok ? null : (string) ($result['error'] ?? 'Неизвестная ошибка'),
+            'error' => $ok ? null : (string) ($result['error_message'] ?? 'Неизвестная ошибка'),
             'progress' => is_array($progress) ? $progress : [],
         ]);
     }

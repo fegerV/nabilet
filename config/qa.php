@@ -14,4 +14,9 @@ return [
      */
     'sandbox_enabled' => env('NABILET_QA_SANDBOX', false),
 
+    /*
+     * Ограничение частоты запусков тестов: максимум за последний час.
+     */
+    'max_runs_per_hour' => (int) env('NABILET_QA_MAX_RUNS_PER_HOUR', 20),
+
 ];
