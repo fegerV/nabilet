@@ -81,6 +81,15 @@ abstract class DiagnosticsTool extends Tool
             'installationReport' => $diagnostics->installationReport(),
             'readonlySelfcheck' => $diagnostics->readonlySelfcheck(),
             'routeStatus' => $diagnostics->routeStatus(),
+            'releaseIdentity' => $diagnostics->releaseIdentity(),
+            'migrationStatus' => $diagnostics->migrationStatus(),
+            'storageStatus' => $diagnostics->storageStatus(),
+            'schedulerStatus' => $diagnostics->schedulerStatus(),
+            'oauthDiagnostics' => $diagnostics->oauthDiagnostics(),
+            'mcpDiagnostics' => $diagnostics->mcpDiagnostics(),
+            'errorStatistics' => $diagnostics->errorStatistics($limit),
+            'testCapabilities' => $diagnostics->testCapabilities(),
+            'systemDiagnosticReport' => $diagnostics->systemDiagnosticReport(),
             default => ['error_message' => 'Неизвестный диагностический раздел.'],
         };
 

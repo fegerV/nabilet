@@ -138,6 +138,9 @@ $moduleRoutes = [
     // OAuth 2.1 для MCP: настройки, клиенты, авторизации, согласия, аудит и
     // диагностика — под обычной админской Bearer-сессией (/api/v1).
     __DIR__ . '/../app/Modules/OAuth/routes/api.php',
+    // QA / Testing Center: сценарии, запуски, отмена и очистка — только для
+    // системного администратора (/api/v1/admin/qa).
+    __DIR__ . '/../app/Modules/QA/routes/api.php',
 ];
 
 foreach ($moduleRoutes as $routeFile) {

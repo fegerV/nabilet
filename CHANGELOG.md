@@ -95,6 +95,22 @@
   на реальном MySQL (заказ/билет/медиа/триггеры,`db` против `files`, неверный
   ключ и повреждённый архив; пропускается без CLI MySQL), расширенный
   `BackupVerifierTest`.
+- **QA / Testing Center** (`app/Modules/QA`): реестр сценариев (diagnostics —
+  read-only для production; sandbox — с изменением данных только в отдельной БД
+  `qa_sandbox` при `NABILET_QA_SANDBOX=true`), файловое хранилище запусков с
+  heartbeat и отменой, исполнение в очереди реальными сервисами приложения,
+  админские API (`/api/v1/admin/qa/*`, системный администратор) и MCP-
+  инструменты `list_test_scenarios`…`compare_test_runs` с полномочиями
+  `agent:tests:read`/`agent:tests:run`.
+- **Расширенная диагностика MCP**: `get_release_identity` (версия + commit SHA +
+  дата сборки), `get_migration_status`, `get_storage_status`,
+  `get_scheduler_status`, `get_oauth_diagnostics` (без секретов),
+  `get_mcp_diagnostics`, `get_error_statistics`, `search_errors`,
+  `get_test_capabilities`, `get_system_diagnostic_report` — единый
+  структурированный отчёт.
+- **Документация**: `docs/DEPLOY-TIMEWEB.md`, `docs/CHATGPT-CONNECTION.md`,
+  `docs/MCP-TESTING.md`, `docs/BACKUP-RESTORE.md`, `docs/RELEASE-ACCEPTANCE.md`,
+  обновлён `README-INSTALL.txt` (актуальная версия, без жёстких путей DarAgent).
 
 ## [1.17.6] - 2026-12-08
 

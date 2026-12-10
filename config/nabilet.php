@@ -150,6 +150,7 @@ return [
         'ab_testing' => \Nabilet\Modules\AbTesting\Providers\AbTestingServiceProvider::class,
         'ai' => \Nabilet\Modules\Ai\Providers\AiServiceProvider::class,
         'backups' => \Nabilet\Modules\Backups\Providers\BackupsServiceProvider::class,
+        'qa' => \Nabilet\Modules\QA\Providers\QAServiceProvider::class,
         'checkin' => \Nabilet\Modules\Checkin\Providers\CheckinServiceProvider::class,
         'content' => \Nabilet\Modules\Content\Providers\ContentServiceProvider::class,
         'embed' => \Nabilet\Modules\Embed\Providers\EmbedServiceProvider::class,

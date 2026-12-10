@@ -16,7 +16,17 @@ use Nabilet\Modules\Agent\Mcp\Tools\PrepareContentTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApiCapabilitiesTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApplicationVersionTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetBackupStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetErrorStatisticsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetLastRestoreTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetMcpDiagnosticsTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetMigrationStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetOAuthDiagnosticsTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetReleaseIdentityTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetSchedulerStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetStorageStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetSystemDiagnosticReportTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetTestCapabilitiesTool;
+use Nabilet\Modules\Agent\Mcp\Tools\SearchErrorsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetRestorePlanTool;
 use Nabilet\Modules\Agent\Mcp\Tools\ListBackupsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetHallSchemaTool;
@@ -57,6 +67,19 @@ use Nabilet\Modules\Agent\Mcp\Tools\ValidateEventTool;
 use Nabilet\Modules\Agent\Mcp\Tools\ValidateHallSchemaTool;
 use Nabilet\Modules\Agent\Mcp\Tools\ValidatePaymentConfigurationTool;
 use Nabilet\Modules\Agent\Mcp\Tools\ValidateTicketTemplateTool;
+use Nabilet\Modules\QA\Mcp\Tools\CancelTestRunTool;
+use Nabilet\Modules\QA\Mcp\Tools\CleanupTestRunTool;
+use Nabilet\Modules\QA\Mcp\Tools\CompareTestRunsTool;
+use Nabilet\Modules\QA\Mcp\Tools\GetTestArtifactsTool;
+use Nabilet\Modules\QA\Mcp\Tools\GetTestEnvironmentStatusTool;
+use Nabilet\Modules\QA\Mcp\Tools\GetTestRunLogsTool;
+use Nabilet\Modules\QA\Mcp\Tools\GetTestRunResultTool;
+use Nabilet\Modules\QA\Mcp\Tools\GetTestRunStatusTool;
+use Nabilet\Modules\QA\Mcp\Tools\ListTestRunsTool;
+use Nabilet\Modules\QA\Mcp\Tools\ListTestScenariosTool;
+use Nabilet\Modules\QA\Mcp\Tools\QATool;
+use Nabilet\Modules\QA\Mcp\Tools\RunTestScenarioTool;
+use Nabilet\Modules\QA\Mcp\Tools\RunTestSuiteTool;
 
 /**
  * MCP-сервер NABILET для внешнего ИИ-агента.
@@ -159,6 +182,9 @@ class NabiletAgentServer extends Server
         if (is_subclass_of($class, PrepareContentTool::class)) {
             return $capabilities::CONTENT_WRITE;
         }
+        if (is_subclass_of($class, QATool::class)) {
+            return $class::neededCapability();
+        }
 
         return match ($class) {
             SalesSummaryTool::class, SearchEventsTool::class, GetEventTool::class,
@@ -206,6 +232,17 @@ class NabiletAgentServer extends Server
         GetInstallationReportTool::class,
         RunReadonlySelfcheckTool::class,
         GetRouteStatusTool::class,
+        // Расширенная диагностика (read-only, без секретов).
+        GetReleaseIdentityTool::class,
+        GetMigrationStatusTool::class,
+        GetStorageStatusTool::class,
+        GetSchedulerStatusTool::class,
+        GetOAuthDiagnosticsTool::class,
+        GetMcpDiagnosticsTool::class,
+        GetErrorStatisticsTool::class,
+        SearchErrorsTool::class,
+        GetTestCapabilitiesTool::class,
+        GetSystemDiagnosticReportTool::class,
         // Контент и валидаторы (read-only, organization scope).
         SearchPagesTool::class,
         GetPageTool::class,
@@ -226,5 +263,18 @@ class NabiletAgentServer extends Server
         PrepareUpdateThemeTool::class,
         PrepareUpdateSeoTool::class,
         PrepareUpdateEventTool::class,
+        // QA / Testing Center (agent:tests:read / agent:tests:run).
+        ListTestScenariosTool::class,
+        GetTestEnvironmentStatusTool::class,
+        RunTestScenarioTool::class,
+        RunTestSuiteTool::class,
+        GetTestRunStatusTool::class,
+        GetTestRunResultTool::class,
+        GetTestRunLogsTool::class,
+        GetTestArtifactsTool::class,
+        ListTestRunsTool::class,
+        CancelTestRunTool::class,
+        CleanupTestRunTool::class,
+        CompareTestRunsTool::class,
     ];
 }

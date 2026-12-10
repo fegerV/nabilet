@@ -6,8 +6,10 @@ namespace Nabilet\Modules\Agent\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use Nabilet\Modules\QA\Support\TestScenarioRegistry;
 use Nabilet\Modules\System\Services\HealthProbe;
 use Nabilet\Modules\System\Services\HostChecks;
+use Nabilet\Modules\System\Services\InstalledRelease;
 use Nabilet\Modules\System\Services\LogReader;
 use Nabilet\Modules\Updater\Services\UpdateStorage;
 
@@ -360,6 +362,327 @@ final class AgentDiagnostics
         $message = preg_replace('~[\w.+-]+@[\w.-]+~u', '<email>', $message) ?? $message;
 
         return mb_substr($message, 0, 300);
+    }
+
+    /**
+     * Идентичность установленной сборки: версия, commit SHA, дата сборки.
+     *
+     * @return array<string, mixed>
+     */
+    public function releaseIdentity(): array
+    {
+        $release = app(InstalledRelease::class)->identity();
+
+        return [
+            'version' => $release['version'],
+            'commit_sha' => $release['commit'],
+            'build_date' => $release['build_date'],
+            'channel' => $release['channel'],
+            'release_json_present' => is_file(base_path(InstalledRelease::FILE)),
+            'identified' => $release['commit'] !== '',
+            'note' => $release['commit'] === ''
+                ? 'Коммит не определён (легас-архив без release.json) — версия сама по себе не доказывает сборку.'
+                : 'Версия подтверждена файлом release.json.',
+        ];
+    }
+
+    /**
+     * Состояние миграций: применённые против файлов на диске.
+     *
+     * @return array<string, mixed>
+     */
+    public function migrationStatus(): array
+    {
+        try {
+            $applied = (int) DB::table('migrations')->count();
+            $files = count(glob(base_path('database/migrations/*.php')) ?: []);
+            $pending = max(0, $files - $applied);
+            $ok = $pending === 0;
+        } catch (\Throwable $e) {
+            return [
+                'reachable' => false,
+                'ok' => false,
+                'error_message' => 'База данных недоступна: ' . get_class($e),
+            ];
+        }
+
+        return [
+            'reachable' => true,
+            'ok' => $ok,
+            'applied' => $applied,
+            'files' => $files,
+            'pending' => $pending,
+            'note' => $ok ? 'Миграции применены полностью.' : 'Есть неприменённые миграции: выполните php artisan migrate --force.',
+        ];
+    }
+
+    /**
+     * Состояние хранилища: права записи и свободное место.
+     *
+     * @return array<string, mixed>
+     */
+    public function storageStatus(): array
+    {
+        $paths = [
+            'storage' => storage_path(),
+            'storage_app_public' => storage_path('app/public'),
+            'storage_logs' => storage_path('logs'),
+            'bootstrap_cache' => base_path('bootstrap/cache'),
+        ];
+        $writable = [];
+        foreach ($paths as $key => $path) {
+            $writable[$key] = is_dir($path) && is_writable($path);
+        }
+
+        $free = @disk_free_space(storage_path());
+
+        return [
+            'writable' => $writable,
+            'all_writable' => ! in_array(false, $writable, true),
+            'free_bytes' => $free === false ? null : (int) $free,
+            'note' => $free === false ? 'Свободное место недоступно для проверки.' : null,
+        ];
+    }
+
+    /**
+     * Состояние планировщика: heartbeat и время последнего тика.
+     *
+     * @return array<string, mixed>
+     */
+    public function schedulerStatus(): array
+    {
+        $fresh = $this->updateStorage->heartbeatFresh(180);
+        $marker = $this->updateStorage->heartbeatFile();
+        $lastTick = is_file($marker) ? date('c', (int) @filemtime($marker)) : null;
+
+        return [
+            'heartbeat_fresh' => $fresh,
+            'last_tick_at' => $lastTick,
+            'suggested_cron' => sprintf(
+                '* * * * * cd %s && %s artisan schedule:run >> /dev/null 2>&1',
+                escapeshellarg(base_path()),
+                escapeshellarg(PHP_BINARY),
+            ),
+            'ok' => $fresh,
+            'note' => $fresh
+                ? 'Планировщик работает.'
+                : 'Планировщик не запускался за последние 3 минуты — проверьте cron.',
+        ];
+    }
+
+    /**
+     * Состояние OAuth без раскрытия секретов, токенов и кодов.
+     *
+     * @return array<string, mixed>
+     */
+    public function oauthDiagnostics(): array
+    {
+        $settings = [];
+        try {
+            $settings = \Nabilet\Modules\OAuth\Support\OAuthSettings::all();
+        } catch (\Throwable) {
+            $settings = ['cimd_enabled' => null, 'dcr_enabled' => null];
+        }
+
+        $count = static function (string $table): ?int {
+            try {
+                return (int) DB::table($table)->count();
+            } catch (\Throwable) {
+                return null;
+            }
+        };
+
+        $auditErrors = null;
+        try {
+            $auditErrors = DB::table('oauth_audits')
+                ->where('created_at', '>=', now()->subDay())
+                ->count();
+        } catch (\Throwable) {
+            $auditErrors = null;
+        }
+
+        return [
+            'cimd_enabled' => $settings['cimd_enabled'] ?? null,
+            'dcr_enabled' => $settings['dcr_enabled'] ?? null,
+            'pkce_s256_required' => true,
+            'clients' => $count('oauth_clients'),
+            'access_tokens' => $count('oauth_access_tokens'),
+            'consents' => $count('oauth_consents'),
+            'pending_authorization_codes' => $count('oauth_authorization_codes'),
+            'audit_entries_last_24h' => $auditErrors,
+            'note' => 'Секреты, токены и коды авторизации не раскрываются.',
+        ];
+    }
+
+    /**
+     * Журнал MCP-запросов: объёмы, результаты, последние сбои.
+     *
+     * @return array<string, mixed>
+     */
+    public function mcpDiagnostics(): array
+    {
+        try {
+            $total = (int) DB::table('mcp_request_logs')->count();
+            $byResult = DB::table('mcp_request_logs')
+                ->select('result', DB::raw('count(*) as total'))
+                ->groupBy('result')
+                ->pluck('total', 'result')
+                ->all();
+            $lastFailures = DB::table('mcp_request_logs')
+                ->where('result', '!=', 'ok')
+                ->orderByDesc('created_at')
+                ->limit(5)
+                ->get(['route', 'method', 'status', 'duration_ms', 'created_at'])
+                ->toArray();
+        } catch (\Throwable) {
+            return ['available' => false, 'note' => 'Журнал MCP-запросов недоступен (таблица mcp_request_logs отсутствует).'];
+        }
+
+        return [
+            'available' => true,
+            'total_requests' => $total,
+            'by_result' => $byResult,
+            'last_failures' => array_map(static fn ($row): array => (array) $row, $lastFailures),
+            'note' => 'IP и user-agent хранятся и отдаются только в виде хэшей.',
+        ];
+    }
+
+    /**
+     * Группировка повторяющихся ошибок по безопасному сообщению.
+     *
+     * @return array<string, mixed>
+     */
+    public function errorStatistics(int $limit = 20): array
+    {
+        $limit = max(1, min(50, $limit));
+        $result = $this->logs->read(null, ['ERROR', 'CRITICAL', 'ALERT', 'EMERGENCY'], null, 300);
+        $entries = $result['entries'] ?? [];
+
+        $groups = [];
+        foreach ($entries as $entry) {
+            $message = (string) ($entry['message'] ?? '');
+            $key = (string) $entry['level'] . '|' . $message;
+            $groups[$key] = [
+                'level' => (string) ($entry['level'] ?? ''),
+                'message' => mb_substr($message, 0, 400),
+                'count' => ($groups[$key]['count'] ?? 0) + 1,
+                'last_seen' => (string) ($entry['date'] ?? ''),
+            ];
+        }
+        usort($groups, static fn (array $a, array $b): int => $b['count'] <=> $a['count']);
+
+        return [
+            'groups' => array_slice(array_values($groups), 0, $limit),
+            'scanned_entries' => count($entries),
+            'total_groups' => count($groups),
+        ];
+    }
+
+    /**
+     * Поиск ошибок по подстроке, уровню и периоду (обы обезличенное сообщение).
+     *
+     * @return array<string, mixed>
+     */
+    public function searchErrors(?string $query = null, ?string $level = null, int $limit = 20): array
+    {
+        $limit = max(1, min(50, $limit));
+        $levels = $level !== null && in_array(strtoupper($level), LogReader::LEVELS, true)
+            ? [strtoupper($level)]
+            : [];
+        $result = $this->logs->read(null, $levels, $query, $limit);
+        if ($result === null) {
+            return ['available' => false];
+        }
+
+        return [
+            'available' => true,
+            'query' => $query,
+            'level' => $level,
+            'entries' => array_map(function (array $entry): array {
+                return [
+                    'date' => (string) ($entry['date'] ?? ''),
+                    'level' => (string) ($entry['level'] ?? ''),
+                    'message' => (string) ($entry['message'] ?? ''),
+                ];
+            }, $result['entries']),
+            'matched' => $result['matched'],
+            'note' => 'Стектейсы и контекст исключены.',
+        ];
+    }
+
+    /**
+     * Возможности тестирования: сценарии и состояние sandbox-окружения.
+     *
+     * @return array<string, mixed>
+     */
+    public function testCapabilities(): array
+    {
+        $sandbox = app(\Nabilet\Modules\QA\Services\TestRunner::class)->sandboxEnvironment();
+
+        return [
+            'scenarios' => TestScenarioRegistry::all(),
+            'diagnostics_mode' => TestScenarioRegistry::ids(TestScenarioRegistry::MODE_DIAGNOSTICS),
+            'sandbox_mode' => TestScenarioRegistry::ids(TestScenarioRegistry::MODE_SANDBOX),
+            'sandbox' => $sandbox,
+            'note' => 'Сценарии с изменением данных доступны только в sandbox-окружении.',
+        ];
+    }
+
+    /**
+     * Единый структурированный диагностический отчёт.
+     *
+     * @return array<string, mixed>
+     */
+    public function systemDiagnosticReport(): array
+    {
+        $status = $this->systemStatus();
+        $db = $this->databaseStatus();
+        $cron = $this->cronStatus();
+        $queue = $this->queueStatus();
+        $backup = $this->backupStatus();
+        $errors = $this->recentErrors(5);
+
+        $problems = [];
+        if (($status['status'] ?? '') !== HealthProbe::OK) {
+            $problems[] = 'SYSTEM_STATUS_DEGRADED';
+        }
+        if (! ($db['reachable'] ?? false)) {
+            $problems[] = 'DATABASE_UNREACHABLE';
+        }
+        if (($db['pending_migrations'] ?? 0) > 0) {
+            $problems[] = 'PENDING_MIGRATIONS';
+        }
+        if (! ($cron['heartbeat_fresh'] ?? false)) {
+            $problems[] = 'SCHEDULER_STALE';
+        }
+        if ((($backup['status'] ?? '') === 'error')) {
+            $problems[] = 'BACKUP_MISSING';
+        }
+        if ($errors['matched'] > 0) {
+            $problems[] = 'RECENT_ERRORS';
+        }
+
+        return [
+            'checked_at' => now()->toIso8601String(),
+            'ok' => $problems === [],
+            'problems' => $problems,
+            'version' => $this->applicationVersion(),
+            'release' => $this->releaseIdentity(),
+            'system' => $status,
+            'database' => $db,
+            'migrations' => $this->migrationStatus(),
+            'storage' => $this->storageStatus(),
+            'cron' => $cron,
+            'scheduler' => $this->schedulerStatus(),
+            'queue' => $queue,
+            'backups' => $backup,
+            'updates' => $this->updateStatus(),
+            'oauth' => $this->oauthDiagnostics(),
+            'mcp' => $this->mcpDiagnostics(),
+            'tests' => $this->testCapabilities(),
+            'recent_errors' => $errors,
+            'note' => 'Отчёт обезличен: секреты, токены и персональные данные исключены.',
+        ];
     }
 
     /**

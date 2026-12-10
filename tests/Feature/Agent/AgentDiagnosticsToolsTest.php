@@ -12,7 +12,17 @@ use Nabilet\Modules\Agent\Mcp\NabiletAgentServer;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApiCapabilitiesTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApplicationVersionTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetBackupStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetErrorStatisticsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetLastRestoreTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetMcpDiagnosticsTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetMigrationStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetOAuthDiagnosticsTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetReleaseIdentityTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetSchedulerStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetStorageStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetSystemDiagnosticReportTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetTestCapabilitiesTool;
+use Nabilet\Modules\Agent\Mcp\Tools\SearchErrorsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetRestorePlanTool;
 use Nabilet\Modules\Agent\Mcp\Tools\ListBackupsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetCronStatusTool;
@@ -64,6 +74,16 @@ class AgentDiagnosticsToolsTest extends TestCase
         GetInstallationReportTool::class,
         RunReadonlySelfcheckTool::class,
         GetRouteStatusTool::class,
+        GetReleaseIdentityTool::class,
+        GetMigrationStatusTool::class,
+        GetStorageStatusTool::class,
+        GetSchedulerStatusTool::class,
+        GetOAuthDiagnosticsTool::class,
+        GetMcpDiagnosticsTool::class,
+        GetErrorStatisticsTool::class,
+        SearchErrorsTool::class,
+        GetTestCapabilitiesTool::class,
+        GetSystemDiagnosticReportTool::class,
     ];
 
     public function test_all_diagnostic_tools_are_registered_and_annotated_read_only(): void
