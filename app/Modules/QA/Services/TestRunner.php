@@ -38,20 +38,23 @@ final class TestRunner
     ) {
     }
 
-    /** @return array{enabled: bool, connection: string|null, separate_database: bool, note: string} */
+    /** @return array{enabled: bool, connection: string|null, separate_database: bool, fully_isolated: bool, note: string} */
     public function sandboxEnvironment(): array
     {
         $enabled = (bool) config('qa.sandbox_enabled', false);
-        $connection = (string) config('database.connections.qa_sandbox.database', '');
-        $separate = $connection !== '' && $connection !== (string) config('database.connections.mysql.database', '');
+        $sb = (string) config('database.connections.qa_sandbox.database', '');
+        $prod = (string) config('database.connections.mysql.database', '');
+        $separate = $sb !== '' && $prod !== '' && $sb !== $prod;
+        $fullyIsolated = $enabled && $separate && ! in_array($sb, ['nabilet', 'nabilet_test_suite', 'mysql', 'information_schema'], true);
 
         return [
             'enabled' => $enabled,
-            'connection' => $enabled && $separate ? 'qa_sandbox' : null,
+            'connection' => $fullyIsolated ? 'qa_sandbox' : null,
             'separate_database' => $separate,
-            'note' => $enabled && $separate
+            'fully_isolated' => $fullyIsolated,
+            'note' => $fullyIsolated
                 ? 'Sandbox включён: тесты с изменением данных работают в отдельной БД qa_sandbox.'
-                : 'Sandbox выключен: сценарии с изменением данных недоступны (код SANDBOX_NOT_CONFIGURED).',
+                : 'Sandbox НЕ подтверждён: сценарии с изменением данных недоступны (код SANDBOX_NOT_CONFIGURED). Системная диагностика работает всегда.',
         ];
     }
 
@@ -156,16 +159,24 @@ final class TestRunner
 
     /**
      * Отрицательный признак «настоящей» изоляции sandbox: отдельное соединение
-     * `qa_sandbox` с БД, отличной от production, и явное включение флага.
+     * `qa_sandbox` с БД, отличной от production, явное включение флага и
+     * недопустимость типовых/служебных имён. Без подтверждения изменяющие
+     * данные сценарии запрещены.
      */
     private function assertSandboxIsolation(): void
     {
+        if (! (bool) config('qa.sandbox_enabled', false)) {
+            throw new \RuntimeException('SANDBOX_ISOLATION_FAILED: NABILET_QA_SANDBOX не включён.');
+        }
         $connection = (string) config('database.connections.qa_sandbox.database', '');
         $production = (string) config('database.connections.mysql.database', '');
-        if ($connection === '' || $connection === $production) {
+        if ($connection === '' || $production === '' || $connection === $production) {
             throw new \RuntimeException(
                 'SANDBOX_ISOLATION_FAILED: соединение qa_sandbox отсутствует или совпадает с production БД.'
             );
+        }
+        if (in_array($connection, ['nabilet', 'nabilet_test_suite', 'mysql', 'information_schema'], true)) {
+            throw new \RuntimeException('SANDBOX_ISOLATION_FAILED: недопустимое имя sandbox БД: ' . $connection);
         }
     }
 

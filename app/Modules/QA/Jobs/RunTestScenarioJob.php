@@ -130,14 +130,9 @@ final class RunTestScenarioJob implements ShouldQueue
         $isCancelled = fn (): bool => (TestRunStore::read($this->runId)['state'] ?? '') === TestRunStore::STATE_CANCELLED;
         $result = $runner->run($this->scenario, $onStep, $isCancelled);
 
+        // Фактическое состояние перечитывается ПОСЛЕ исполнения: если запуск был
+        // отменён во время работы, статус cancelled не должен перезаписываться.
         $final = TestRunStore::read($this->runId) ?? $run;
-        foreach ($result['steps'] as $i => $step) {
-            if (isset($final['steps'][$i])) {
-                $final['steps'][$i] = $step;
-            } else {
-                $final['steps'][] = $step;
-            }
-        }
         if (($final['state'] ?? '') === TestRunStore::STATE_CANCELLED) {
             $final['finished_at'] = now()->toIso8601String();
             $final['error'] = 'cancelled';
@@ -145,10 +140,28 @@ final class RunTestScenarioJob implements ShouldQueue
 
             return;
         }
+        foreach ($result['steps'] as $i => $step) {
+            if (isset($final['steps'][$i])) {
+                $final['steps'][$i] = $step;
+            } else {
+                $final['steps'][] = $step;
+            }
+        }
         // Всё, что попадает на диск, в журнал и в API/MCP, проходит
         // рекурсивное обезличивание: исходные тексты исключений наружу не
         // возвращаются даже при сбое самого механизма обезличивания.
         $safeResult = TestRunStore::sanitize($result);
+
+        // Финальная защита от гонки: если отмена пришла прямо перед записью,
+        // оставляем cancelled, а не done/failed.
+        $latest = TestRunStore::read($this->runId);
+        if (($latest['state'] ?? '') === TestRunStore::STATE_CANCELLED) {
+            $latest['finished_at'] = now()->toIso8601String();
+            $latest['error'] = 'cancelled';
+            TestRunStore::write($latest);
+
+            return;
+        }
 
         $final['state'] = $safeResult['ok'] ? TestRunStore::STATE_DONE : TestRunStore::STATE_FAILED;
         $final['finished_at'] = now()->toIso8601String();

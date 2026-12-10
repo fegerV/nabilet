@@ -139,10 +139,9 @@ final class RunTestSuiteJob implements ShouldQueue
             $result = $runner->run($scenario, $onStep, $isCancelled);
 
             $childRuns[] = $child['id'];
+            // Фактическое состояние перечитывается ПОСЛЕ исполнения: отмена
+            // во время работы не должна перезаписываться статусами done/failed.
             $final = TestRunStore::read($child['id']) ?? $child;
-            foreach ($result['steps'] as $j => $step) {
-                $final['steps'][$j] = $step;
-            }
             if (($final['state'] ?? '') === TestRunStore::STATE_CANCELLED) {
                 $final['finished_at'] = now()->toIso8601String();
                 $final['error'] = 'cancelled';
@@ -156,6 +155,18 @@ final class RunTestSuiteJob implements ShouldQueue
             }
             // Рекурсивное обезличивание перед записью дочернего результата.
             $safeResult = TestRunStore::sanitize($result);
+            $latest = TestRunStore::read($child['id']);
+            if (($latest['state'] ?? '') === TestRunStore::STATE_CANCELLED) {
+                $latest['finished_at'] = now()->toIso8601String();
+                $latest['error'] = 'cancelled';
+                TestRunStore::write($latest);
+
+                $suite = TestRunStore::read($this->suiteId) ?? $suite;
+                $suite['steps'][$i]['state'] = TestRunStore::STATE_CANCELLED;
+                $suite['steps'][$i]['detail'] = 'cancelled';
+                TestRunStore::write($suite);
+                break;
+            }
             $final['state'] = $safeResult['ok'] ? TestRunStore::STATE_DONE : TestRunStore::STATE_FAILED;
             $final['finished_at'] = now()->toIso8601String();
             $final['steps'] = $safeResult['steps'];
