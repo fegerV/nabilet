@@ -47,10 +47,12 @@
 
 | Артефакт | Commit | SHA-256 | Проверка |
 |---|---|---|---|
-| `releases/nabilet-hosting-v1.17.6-20261210-170554.zip` | `3cc9043` | `97c9be236c8c6bc6f5e788a8b50b0f674dc673162429b89c942dd5e56d3f2812` | `verify-release-artifact` ARTIFACT OK (8800 записей) |
-| `releases/nabilet-update-safe-v1.17.6-20261210-170625.zip` | `3cc9043` | `eafb499ad8dbe03631bb306530e2400f75df9ffe1e6f0669d5e63d4c2d85c660` | `verify-release-artifact` ARTIFACT OK (8798 записей) |
+| `releases/nabilet-hosting-v1.17.6-20261210-172251.zip` | `6d1f48b1` | `fc3a7bee7d706da3d238eddd7afc9dfdd18c0e0e39298a5574785b33679a7b11` | `verify-release-artifact` ARTIFACT OK (8800 записей); release.json внутри = `1.17.6 / 6d1f48b1` |
+| `releases/nabilet-update-safe-v1.17.6-20261210-172321.zip` | `6d1f48b1` | `560423918cca7fc0ee8f0ba0bc55225026313f984dfcc0cc64d88bc24ef15d57` | `verify-release-artifact` ARTIFACT OK (8798 записей); release.json внутри = `1.17.6 / 6d1f48b1` |
 
+Проверено по содержимому архивов: `release.json` с фактическим commit, нет
+`.env`, есть `vendor/autoload.php` и собранный `dist/assets/` (86 JS-чанков).
 Манифесты `releases/manifest.json` и `releases/manifest-update-safe.json`
-содержат фактический commit `3cc9043`, SHA-256 и размер.
+содержат тот же commit, SHA-256 и размер.
 `signed:false` — приватного ключа подписи нет; автоматические обновления из
 ленты без подписи остаются заблокированными (проверка подписи не отключалась).
