@@ -33,9 +33,11 @@ const MAX_UNPACKED = 512 * 1024 * 1024;
  * секреты установки, пользовательские данные и кэш. Обновление не имеет права
  * перезаписывать `.env`, `storage/` и `bootstrap/cache` — иначе один пакет
  * способен уничтожить ключи, загрузки и настройки конкретного сервера.
+ *
+ * `.env.example` — шаблон без секретов, он обязан ехать в архиве.
  */
-const FORBIDDEN_PREFIXES = ['.env', 'storage/', 'bootstrap/cache/'];
-const FORBIDDEN_EXACT = ['public_html/.htaccess', 'public_html/.user.ini'];
+const FORBIDDEN_PREFIXES = ['storage/', 'bootstrap/cache/'];
+const FORBIDDEN_EXACT = ['.env', 'public_html/.htaccess', 'public_html/.user.ini'];
 
 $package = null;
 $expectedVersion = null;
@@ -115,7 +117,12 @@ try {
         }
         if (in_array($name, FORBIDDEN_EXACT, true)) {
             $zip->close();
-            fail('в пакете обновления есть файл хостинга: ' . $name);
+            fail('в пакете обновления есть защищённый путь: ' . $name);
+        }
+        // Производные .env (.env.local, .env.production, .env.bak) — тоже секреты.
+        if (str_starts_with($name, '.env.') && $name !== '.env.example') {
+            $zip->close();
+            fail('в пакете обновления есть защищённый путь: ' . $name);
         }
 
         $key = strtolower($name);

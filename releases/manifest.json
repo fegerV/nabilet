@@ -1,13 +1,13 @@
 {
     "schema": 1,
-    "version": "1.17.6",
-    "released_at": "2026-12-10T16:23:20Z",
-    "build_date": "2026-12-10T16:23:20Z",
-    "commit_sha": "e1ec04340310eead71f3535ddda5102a79961267",
+    "version": "1.17.7",
+    "released_at": "2026-12-11T13:19:23Z",
+    "build_date": "2026-12-11T13:19:23Z",
+    "commit_sha": "b3bc4ef903922b57179ad2b6a6e06535a7404048",
     "channel": "stable",
-    "artifact": "nabilet-hosting-v1.17.6-20261211-100748.zip",
-    "sha256": "022954db62d958146b06215a854c00eeb81e860d94cfe5ca557bd6fa3611901b",
-    "size_bytes": 15328167,
+    "artifact": "nabilet-hosting-v1.17.7-20261211-132028.zip",
+    "sha256": "90294e9b8ffb5425bec4ffb9e04098e99d7229879d09137c629747f739ebba93",
+    "size_bytes": 15345063,
     "php": {
         "min": "8.3.0",
         "max_exclusive": "9.0.0",
@@ -21,6 +21,6 @@
         ]
     },
     "from_versions": [],
-    "migrations": 75,
+    "migrations": 76,
     "signature": ""
 }
