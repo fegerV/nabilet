@@ -302,6 +302,57 @@
                         <h3 class="text-lg font-bold text-slate-900 dark:text-white">Подключение к базе данных</h3>
                         <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Данные из панели управления хостингом.</p>
 
+                        <!-- Режим мастера. «Восстановление» не требует пустой
+                             установки: схема и данные приходят из архива. -->
+                        <div class="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3" role="radiogroup" aria-label="Режим установки">
+                            <label class="mode-card cursor-pointer rounded-xl border-2 border-indigo-500 bg-indigo-50/60 p-3 dark:border-indigo-400 dark:bg-indigo-500/10">
+                                <input type="radio" name="install_mode" value="fresh" checked onchange="setInstallMode('fresh')" class="sr-only">
+                                <span class="block text-sm font-semibold text-slate-800 dark:text-slate-100">Новая установка</span>
+                                <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">Чистая база, администратор и каталоги создаются мастером.</span>
+                            </label>
+                            <label class="mode-card cursor-pointer rounded-xl border-2 border-slate-200 p-3 dark:border-slate-700">
+                                <input type="radio" name="install_mode" value="restore" onchange="setInstallMode('restore')" class="sr-only">
+                                <span class="block text-sm font-semibold text-slate-800 dark:text-slate-100">Восстановление</span>
+                                <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">Из архива копии: база и файлы приходят из него.</span>
+                            </label>
+                            <label class="mode-card cursor-pointer rounded-xl border-2 border-slate-200 p-3 dark:border-slate-700">
+                                <input type="radio" name="install_mode" value="migrate" onchange="setInstallMode('migrate')" class="sr-only">
+                                <span class="block text-sm font-semibold text-slate-800 dark:text-slate-100">Перенос</span>
+                                <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">Существующая база на новом домене или хостинге.</span>
+                            </label>
+                        </div>
+                        <p id="mode-hint" class="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                            Мастер создаст базу с нуля. Если у вас уже есть копия или рабочая база — выберите «Восстановление» или «Перенос».
+                        </p>
+
+                        <div id="restore-block" class="mt-4 hidden rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 dark:border-indigo-500/30 dark:bg-indigo-500/10">
+                            <label class="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-200">Архив резервной копии <span class="text-rose-500">*</span></label>
+                            <input name="backup_archive" type="file" accept=".zip,.enc,.sql" class="field file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:px-3 file:py-1.5 file:text-white">
+                            <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Полный архив (.zip), зашифрованная копия (.enc) или дамп базы (.sql).</p>
+
+                            <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div>
+                                    <label class="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-200">Ключ шифрования копий</label>
+                                    <input name="backup_key" type="password" autocomplete="new-password" class="field" placeholder="Если архив зашифрован">
+                                    <p class="mt-1 text-xs text-slate-400">NABILET_BACKUP_ENCRYPTION_KEY прежней установки.</p>
+                                </div>
+                                <div>
+                                    <label class="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-200">Прежний APP_KEY</label>
+                                    <input name="app_key" type="password" autocomplete="new-password" class="field" placeholder="base64:… (необязательно)">
+                                    <p class="mt-1 text-xs text-slate-400">Нужен, чтобы токены интеграций и cookies остались читаемыми.</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="migrate-block" class="mt-4 hidden rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                            <p class="font-semibold">Перенос без переписывания данных</p>
+                            <p class="mt-1">Строки в базе не заменяются. Укажите прежний APP_KEY, чтобы токены интеграций остались рабочими. После переноса проверьте URL вебхуков, OAuth redirect_uri, почту и cron на новом домене.</p>
+                            <div class="mt-3">
+                                <label class="mb-1.5 block font-medium">Прежний APP_KEY</label>
+                                <input name="app_key" type="password" autocomplete="new-password" class="field" placeholder="base64:…">
+                            </div>
+                        </div>
+
                         <form id="db-form" class="mt-5 space-y-4" novalidate>
                             <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
                                 <div class="sm:col-span-2">
@@ -500,8 +551,8 @@
                 <!-- ===================== STEP 3: АДМИН ===================== -->
                 <section id="step3" class="step-pane hidden">
                     <div class="rounded-2xl bg-white p-6 shadow-soft dark:border dark:border-slate-800 dark:bg-slate-900 sm:p-7">
-                        <h3 class="text-lg font-bold text-slate-900 dark:text-white">Создание администратора</h3>
-                        <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Этой учётной записи будут доступны все разделы.</p>
+                        <h3 id="admin-step-heading" class="text-lg font-bold text-slate-900 dark:text-white">Создание администратора</h3>
+                        <p id="admin-step-sub" class="mt-1 text-sm text-slate-500 dark:text-slate-400">Этой учётной записи будут доступны все разделы.</p>
 
                         <form id="admin-form" class="mt-5 space-y-4" novalidate>
                             <div>
@@ -510,6 +561,7 @@
                                 <p class="err-mail mt-1 hidden text-xs text-rose-600 dark:text-rose-400"></p>
                             </div>
 
+                            <div id="admin-password-fields" class="space-y-4">
                             <div>
                                 <label class="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-200">Пароль <span class="text-rose-500">*</span></label>
                                 <div class="relative">
@@ -529,6 +581,7 @@
                                 <label class="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-200">Подтверждение пароля <span class="text-rose-500">*</span></label>
                                 <input name="admin_password_confirmation" required minlength="8" type="password" class="field" placeholder="Повторите пароль">
                                 <p class="err-confirm mt-1 hidden text-xs text-rose-600 dark:text-rose-400"></p>
+                            </div>
                             </div>
 
                             <div id="admin-error" class="hidden rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"></div>
@@ -585,7 +638,7 @@
                             <div class="success-pop mx-auto grid h-20 w-20 place-items-center rounded-full bg-emerald-100 dark:bg-emerald-500/15">
                                 <svg class="h-11 w-11 text-emerald-600 dark:text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
                             </div>
-                            <h3 class="mt-5 text-2xl font-extrabold text-slate-900 dark:text-white">Установка завершена!</h3>
+                            <h3 class="success-title mt-5 text-2xl font-extrabold text-slate-900 dark:text-white">Установка завершена!</h3>
                             <p class="mt-1.5 text-sm text-slate-500 dark:text-slate-400">Проверьте диагностику и настройте cron перед реальной эксплуатацией.</p>
                             <div id="install-diagnostics" class="mt-5 hidden space-y-2 text-left"></div>
                             <div class="mt-5 rounded-xl border border-slate-200 bg-white p-4 text-left text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/40 dark:text-slate-300">
@@ -622,7 +675,52 @@
         const $  = (s, r = document) => r.querySelector(s);
         const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
-        const state = { step: 1, passed: false, dbTested: false };
+        const state = { step: 1, passed: false, dbTested: false, mode: 'fresh' };
+
+        /* ---------- Режим мастера ---------- */
+        const MODE_HINTS = {
+            fresh: 'Мастер создаст базу с нуля. Если у вас уже есть копия или рабочая база — выберите «Восстановление» или «Перенос».',
+            restore: 'Данные приходят из архива: администратор и справочники уже внутри, пустая установка не требуется.',
+            migrate: 'База уже существует: мастер применит только новые миграции и не создаст второго администратора.'
+        };
+
+        function setInstallMode(mode) {
+            state.mode = mode;
+            $$('.mode-card').forEach(card => {
+                const input = card.querySelector('input');
+                const active = input && input.value === mode;
+                card.classList.toggle('border-indigo-500', active);
+                card.classList.toggle('bg-indigo-50/60', active);
+                card.classList.toggle('dark:border-indigo-400', active);
+                card.classList.toggle('dark:bg-indigo-500/10', active);
+                card.classList.toggle('border-slate-200', !active);
+                card.classList.toggle('dark:border-slate-700', !active);
+                if (input) input.checked = active;
+            });
+            $('#restore-block').classList.toggle('hidden', mode !== 'restore');
+            $('#migrate-block').classList.toggle('hidden', mode !== 'migrate');
+            const hint = $('#mode-hint');
+            if (hint) hint.textContent = MODE_HINTS[mode] || MODE_HINTS.fresh;
+
+            // Пароль администратора нужен только для новой установки.
+            const pwFields = $('#admin-password-fields');
+            if (pwFields) pwFields.classList.toggle('hidden', mode !== 'fresh');
+            const heading = $('#admin-step-heading');
+            const sub = $('#admin-step-sub');
+            if (heading) heading.textContent = mode === 'fresh' ? 'Создание администратора' : 'Платформенный администратор';
+            if (sub) sub.textContent = mode === 'fresh'
+                ? 'Этой учётной записи будут доступны все разделы.'
+                : 'Укажите email владельца для NABILET_PLATFORM_ADMINS; учётные записи уже есть в базе.';
+        }
+
+        function selectedAppKey() {
+            const box = state.mode === 'restore' ? $('#restore-block') : $('#migrate-block');
+            return (box?.querySelector('input[name="app_key"]')?.value || '').trim();
+        }
+
+        function selectedBackupKey() {
+            return (($('#restore-block')?.querySelector('input[name="backup_key"]')?.value) || '').trim();
+        }
 
         // Ключ дублируется на шаге 1 и шаге 2: на втором шаге панель с полем
         // шага 1 уже скрыта, и без дубля ошибка «введите ключ» была невидима —
@@ -941,13 +1039,27 @@
                 $('.err-mail').textContent = 'Введите корректный email.';
                 $('.err-mail').classList.remove('hidden'); ok = false;
             }
-            if (pw.value.length < 8) {
-                pw.classList.add('is-invalid'); ok = false;
+
+            if (state.mode === 'restore') {
+                const file = $('#restore-block').querySelector('input[name="backup_archive"]');
+                if (!file || !file.files || !file.files.length) {
+                    const err = $('#db-error');
+                    err.textContent = 'Выберите архив резервной копии для восстановления.';
+                    err.classList.remove('hidden');
+                    goToStep(2);
+                    ok = false;
+                }
             }
-            if (pw.value !== cf.value) {
-                cf.classList.add('is-invalid');
-                $('.err-confirm').textContent = 'Пароли не совпадают.';
-                $('.err-confirm').classList.remove('hidden'); ok = false;
+
+            if (state.mode === 'fresh') {
+                if (pw.value.length < 8) {
+                    pw.classList.add('is-invalid'); ok = false;
+                }
+                if (pw.value !== cf.value) {
+                    cf.classList.add('is-invalid');
+                    $('.err-confirm').textContent = 'Пароли не совпадают.';
+                    $('.err-confirm').classList.remove('hidden'); ok = false;
+                }
             }
             if (!ok) return;
 
@@ -960,7 +1072,10 @@
             const db = $('#db-form');
             const adm = $('#admin-form');
             const payload = {
+                mode: state.mode,
                 install_key: installKeyValue(),
+                app_key: selectedAppKey(),
+                backup_key: selectedBackupKey(),
                 app_name: db.elements['app_name'].value,
                 app_url: db.elements['app_url'].value,
                 timezone: db.elements['timezone'].value,
@@ -985,18 +1100,35 @@
                 yookassa_shop_id: db.elements['yookassa_shop_id'].value || '',
                 yookassa_api_key: db.elements['yookassa_api_key'].value || '',
                 admin_email: adm.elements['admin_email'].value,
-                admin_password: adm.elements['admin_password'].value,
+                admin_password: state.mode === 'fresh' ? adm.elements['admin_password'].value : '',
             };
 
             const btn = $('#install-btn');
             btn.disabled = true;
 
             try {
-                const res = await fetch('/install', {
-                    method: 'POST',
-                    headers: apiHeaders({ 'Content-Type': 'application/json' }),
-                    body: JSON.stringify(payload)
-                });
+                let response;
+                if (state.mode === 'restore') {
+                    // Файл нельзя отправить JSON-ом: multipart, boundary ставит браузер.
+                    const fd = new FormData();
+                    Object.entries(payload).forEach(([key, value]) => {
+                        fd.append(key, value === null || value === undefined ? '' : String(value));
+                    });
+                    const file = $('#restore-block').querySelector('input[name="backup_archive"]').files[0];
+                    fd.append('backup_archive', file);
+                    response = await fetch('/install', {
+                        method: 'POST',
+                        headers: apiHeaders(),
+                        body: fd
+                    });
+                } else {
+                    response = await fetch('/install', {
+                        method: 'POST',
+                        headers: apiHeaders({ 'Content-Type': 'application/json' }),
+                        body: JSON.stringify(payload)
+                    });
+                }
+                const res = response;
                 const result = await res.json();
                 if (!res.ok) throw new Error(result.error?.message || 'Ошибка установки');
 
@@ -1010,9 +1142,24 @@
                     let html = '';
                     (diag.critical || []).forEach(m => { html += '<div class="rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-700">Критично: ' + esc(m) + '</div>'; });
                     (diag.warnings || []).forEach(m => { html += '<div class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-700">Внимание: ' + esc(m) + '</div>'; });
+
+                    if (result.migration) {
+                        const mig = result.migration;
+                        html += '<div class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-800 text-left">'
+                            + '<p class="font-semibold">' + esc(mig.possible_data_loss || '') + '</p>'
+                            + (mig.archive_created_at ? '<p class="mt-1">Дата архива: ' + esc(mig.archive_created_at) + '</p>' : '')
+                            + '<p class="mt-2 font-semibold">Перенастройте снаружи:</p><ul class="mt-1 list-disc pl-5">'
+                            + (mig.integrations_to_reregister || []).map(x => '<li>' + esc(x) + '</li>').join('')
+                            + '</ul><p class="mt-2">' + esc(mig.domain_note || '') + '</p></div>';
+                    }
+
                     if (!html) html = '<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-700">Все проверки пройдены.</div>';
                     box.innerHTML = html;
                     box.classList.remove('hidden');
+                }
+                if (result.mode && result.mode !== 'fresh') {
+                    const heading = $('.success-title');
+                    if (heading) heading.textContent = result.mode === 'restore' ? 'Восстановление завершено!' : 'Перенос завершён!';
                 }
                 setTimeout(() => {
                     markDone('row-finalize');

@@ -12,6 +12,19 @@ use Nabilet\Modules\Agent\Mcp\NabiletAgentServer;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApiCapabilitiesTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApplicationVersionTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetBackupStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetErrorStatisticsTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetLastRestoreTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetMcpDiagnosticsTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetMigrationStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetOAuthDiagnosticsTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetReleaseIdentityTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetSchedulerStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetStorageStatusTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetSystemDiagnosticReportTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetTestCapabilitiesTool;
+use Nabilet\Modules\Agent\Mcp\Tools\SearchErrorsTool;
+use Nabilet\Modules\Agent\Mcp\Tools\GetRestorePlanTool;
+use Nabilet\Modules\Agent\Mcp\Tools\ListBackupsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetCronStatusTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetDatabaseStatusTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetFailedJobsTool;
@@ -53,11 +66,24 @@ class AgentDiagnosticsToolsTest extends TestCase
         GetModuleStatusTool::class,
         GetIntegrationStatusTool::class,
         GetBackupStatusTool::class,
+        ListBackupsTool::class,
+        GetLastRestoreTool::class,
+        GetRestorePlanTool::class,
         GetUpdateStatusTool::class,
         GetApiCapabilitiesTool::class,
         GetInstallationReportTool::class,
         RunReadonlySelfcheckTool::class,
         GetRouteStatusTool::class,
+        GetReleaseIdentityTool::class,
+        GetMigrationStatusTool::class,
+        GetStorageStatusTool::class,
+        GetSchedulerStatusTool::class,
+        GetOAuthDiagnosticsTool::class,
+        GetMcpDiagnosticsTool::class,
+        GetErrorStatisticsTool::class,
+        SearchErrorsTool::class,
+        GetTestCapabilitiesTool::class,
+        GetSystemDiagnosticReportTool::class,
     ];
 
     public function test_all_diagnostic_tools_are_registered_and_annotated_read_only(): void
@@ -184,7 +210,7 @@ class AgentDiagnosticsToolsTest extends TestCase
 
         $groups = $response->json('data.groups');
         $this->assertContains('sales_summary', array_column($groups['core'], 'name'));
-        $this->assertCount(16, $groups['diagnostics']);
+        $this->assertCount(18, $groups['diagnostics']);
         $this->assertTrue($groups['diagnostics'][0]['read_only']);
     }
 
@@ -198,6 +224,44 @@ class AgentDiagnosticsToolsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.checks.active_tokens', 1)
             ->assertJsonPath('data.checks.ok', true);
+    }
+
+    public function test_backup_list_and_restore_plan_are_read_only_and_anonymous(): void
+    {
+        $user = $this->seedStaff();
+        config(['nabilet.platform_admins' => [$user->email], 'nabilet.single_tenant_admin' => false]);
+
+        $dir = storage_path('app/backups');
+        if (! is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+        $name = 'db_' . date('Y-m-d_H-i-s') . '_mcp_test.sql';
+        file_put_contents($dir . '/' . $name, 'CREATE TABLE t (id INT);');
+
+        try {
+            NabiletAgentServer::actingAs($user)
+                ->tool(ListBackupsTool::class, ['limit' => 5])
+                ->assertOk()
+                ->assertStructuredContentPath('data.available', true)
+                ->assertStructuredContentPath('data.count', fn ($v) => is_int($v) && $v >= 1)
+                ->assertStructuredContentMissingPaths([
+                    'data.items.0.content',
+                    'data.items.0.hash',
+                ]);
+
+            NabiletAgentServer::actingAs($user)
+                ->tool(GetLastRestoreTool::class)
+                ->assertOk()
+                ->assertStructuredContentPath('data.available', true);
+
+            // План для несуществующей копии: отказ без исполнения и без утечек.
+            NabiletAgentServer::actingAs($user)
+                ->tool(GetRestorePlanTool::class, ['file' => $name . '.missing.zip', 'target' => 'full'])
+                ->assertOk()
+                ->assertStructuredContentPath('ok', false);
+        } finally {
+            @unlink($dir . '/' . $name);
+        }
     }
 
     private function seedStaff(): User

@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 return [
-    'version' => '1.17.5',
+    'version' => '1.17.6',
 
     // Региональные defaults мастера установки (не привязывают систему к городу).
     'locale' => env('NABILET_LOCALE', 'ru'),
@@ -45,6 +45,13 @@ return [
          * Яндекс.Диске после успешной выгрузки.
          */
         'keep' => (int) env('NABILET_BACKUP_KEEP', 7),
+
+        /*
+         * Срок жизни одноразового ключа аварийного восстановления
+         * (`/emergency-restore.php`), в секундах. По умолчанию час: ключ нужен
+         * только на время восстановления, затем автоматически истекает.
+         */
+        'emergency_ttl' => (int) env('NABILET_BACKUP_EMERGENCY_TTL', 3600),
     ],
 
     /*
@@ -143,6 +150,7 @@ return [
         'ab_testing' => \Nabilet\Modules\AbTesting\Providers\AbTestingServiceProvider::class,
         'ai' => \Nabilet\Modules\Ai\Providers\AiServiceProvider::class,
         'backups' => \Nabilet\Modules\Backups\Providers\BackupsServiceProvider::class,
+        'qa' => \Nabilet\Modules\QA\Providers\QAServiceProvider::class,
         'checkin' => \Nabilet\Modules\Checkin\Providers\CheckinServiceProvider::class,
         'content' => \Nabilet\Modules\Content\Providers\ContentServiceProvider::class,
         'embed' => \Nabilet\Modules\Embed\Providers\EmbedServiceProvider::class,

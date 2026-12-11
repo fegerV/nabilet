@@ -32,6 +32,31 @@ return [
             ]) : [],
         ],
 
+        /*
+         * Отдельная тестовая БД для sandbox-сценариев QA (техническая
+         * изоляция от production). Используется только при
+         * NABILET_QA_SANDBOX=true.
+         */
+        'qa_sandbox' => [
+            'driver' => 'mysql',
+            'url' => env('QA_SANDBOX_DB_URL'),
+            'host' => env('QA_SANDBOX_DB_HOST', env('DB_HOST', '127.0.0.1')),
+            'port' => env('QA_SANDBOX_DB_PORT', env('DB_PORT', '3306')),
+            'database' => env('QA_SANDBOX_DB_DATABASE', 'nabilet_qa_sandbox'),
+            'username' => env('QA_SANDBOX_DB_USERNAME', env('DB_USERNAME', 'nabilet')),
+            'password' => env('QA_SANDBOX_DB_PASSWORD', env('DB_PASSWORD', '')),
+            'unix_socket' => env('QA_SANDBOX_DB_SOCKET', ''),
+            'charset' => 'utf8mb4',
+            'collation' => 'utf8mb4_unicode_ci',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => 'InnoDB',
+            'options' => extension_loaded('pdo_mysql') ? array_filter([
+                PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+            ]) : [],
+        ],
+
     ],
 
     /*

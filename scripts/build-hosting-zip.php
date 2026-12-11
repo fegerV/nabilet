@@ -273,6 +273,21 @@ function nabilet_build_sign(string $canonical): string
     return base64_encode($signature);
 }
 
+function nabilet_build_commit(string $repo): string
+{
+    $commit = (string) (getenv('GITHUB_SHA') ?: '');
+    if ($commit === '') {
+        // `2>/dev/null` is not portable to cmd.exe; exec() with an exit code is.
+        $gitOutput = [];
+        $gitCode = 1;
+        exec('git -C ' . escapeshellarg($repo) . ' rev-parse HEAD 2>&1', $gitOutput, $gitCode);
+        $commit = $gitCode === 0 ? trim(implode("\n", $gitOutput)) : '';
+    }
+
+    // The source tree may be an export without .git; identity stays explicit.
+    return preg_match('/^[a-f0-9]{40,64}$/', $commit) === 1 ? $commit : 'unknown';
+}
+
 function nabilet_build_assert_fresh_dist(string $repo): void
 {
     $index = $repo . '/dist/index.html';
@@ -318,6 +333,8 @@ try {
 
     $repo = dirname(__DIR__);
     $version = nabilet_release_assert($repo, $options['version'], false);
+    $commit = nabilet_build_commit($repo);
+    $releasedAt = gmdate('Y-m-d\TH:i:s\Z');
     nabilet_build_assert_fresh_dist($repo);
 
     $outputDir = is_string($options['output-dir']) && $options['output-dir'] !== ''
@@ -389,7 +406,7 @@ try {
     if (! is_dir($stage . '/public_html') && ! mkdir($stage . '/public_html', 0775, true)) {
         throw new RuntimeException('Не удалось создать public_html/.');
     }
-    foreach (['index.php', '.htaccess', '.user.ini'] as $file) {
+    foreach (['index.php', '.htaccess', '.user.ini', 'maintenance.php', 'emergency-restore.php'] as $file) {
         copy($repo . '/public_html/' . $file, $stage . '/public_html/' . $file);
     }
     foreach (['robots.txt', 'favicon.svg', 'installer-tailwind.js'] as $file) {
@@ -416,6 +433,21 @@ try {
         nabilet_build_composer($stage);
     }
 
+    // Build identity travels inside the archive. The updater swaps this file and
+    // the web runtime reports it from /api/v1/health, so a completed update can
+    // be verified against the signed manifest instead of trusting config alone.
+    if (file_put_contents(
+        $stage . '/release.json',
+        json_encode([
+            'version' => $version,
+            'commit_sha' => $commit,
+            'build_date' => $releasedAt,
+            'channel' => 'stable',
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n",
+    ) === false) {
+        throw new RuntimeException('Не удалось записать release.json.');
+    }
+
     $files = nabilet_build_files($stage);
     $required = [
         'public_html/index.php',
@@ -426,6 +458,7 @@ try {
         'composer.lock',
         'artisan',
         'scripts/updater-recover.php',
+        'release.json',
     ];
     foreach ($required as $entry) {
         if (! in_array($entry, $files, true)) {
@@ -481,25 +514,12 @@ try {
 
     $artifact = basename($zipPath);
     $sizeBytes = (int) filesize($zipPath);
-    $releasedAt = gmdate('Y-m-d\TH:i:s\Z');
     $extensions = ['curl', 'json', 'mbstring', 'openssl', 'pdo', 'zip'];
     $fromVersionsEnv = getenv('NABILET_UPDATE_FROM_VERSIONS');
     $fromVersions = is_string($fromVersionsEnv) && $fromVersionsEnv !== ''
         ? array_values(array_filter(array_map('trim', explode(',', $fromVersionsEnv)), static fn ($v) => $v !== ''))
         : [];
     $migrations = count(glob($stage . '/database/migrations/*.php') ?: []);
-    $commit = (string) (getenv('GITHUB_SHA') ?: '');
-    if ($commit === '') {
-        // `2>/dev/null` is not portable to cmd.exe; exec() with an exit code is.
-        $gitOutput = [];
-        $gitCode = 1;
-        exec('git rev-parse HEAD 2>&1', $gitOutput, $gitCode);
-        $commit = $gitCode === 0 ? trim(implode("\n", $gitOutput)) : '';
-    }
-    if ($commit === '') {
-        // The source archive may be built from an exported tree without .git.
-        $commit = 'unknown';
-    }
 
     // Канонические байты обязаны побайтово совпадать с ReleaseManifest::canonical().
     $canonical = implode("\n", [

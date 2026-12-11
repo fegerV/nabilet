@@ -71,8 +71,9 @@ interface Instructions {
   bearer: string
 }
 
+const props = withDefaults(defineProps<{ initialTab?: string; compact?: boolean }>(), { initialTab: 'overview', compact: false })
 const ui = useUiStore()
-const tab = ref<string>('overview')
+const tab = ref<string>(props.initialTab)
 const tabs = [
   { value: 'overview', label: 'Обзор' },
   { value: 'clients', label: 'Клиенты' },
@@ -237,7 +238,7 @@ onMounted(load)
     </div>
 
     <p v-if="error" role="alert" class="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">{{ error }}</p>
-    <NSegmented :model-value="tab" :segments="tabs" aria-label="Разделы OAuth" @update:model-value="switchTab" />
+    <NSegmented v-if="!compact" :model-value="tab" :segments="tabs" aria-label="Разделы OAuth" @update:model-value="switchTab" />
 
     <div v-if="loading" class="text-sm text-subtle">Загрузка…</div>
 

@@ -77,8 +77,8 @@ try {
         throw new RuntimeException('Архив не открывается.');
     }
     $required = [
-        'public_html/index.php', 'public/index.php', 'vendor/autoload.php', 'dist/index.html',
-        'artisan', 'composer.lock', '.env.example', 'scripts/updater-recover.php',
+        'public_html/index.php', 'public_html/maintenance.php', 'public_html/emergency-restore.php', 'public/index.php', 'vendor/autoload.php', 'dist/index.html',
+        'artisan', 'composer.lock', '.env.example', 'scripts/updater-recover.php', 'release.json',
     ];
     // Dev-пакеты определяем по самому архиву: termwind — это prod-зависимость
     // laravel/framework, поэтому жёсткий список имён дал бы ложное срабатывание.
@@ -133,6 +133,17 @@ try {
     $config = (string) $zip->getFromName('config/nabilet.php');
     if (preg_match("/'version'\s*=>\s*'([^']+)'/", $config, $mm) !== 1 || $mm[1] !== $m['version']) {
         $errors[] = 'версия внутри архива не совпадает с манифестом';
+    }
+    $identity = json_decode((string) $zip->getFromName('release.json'), true);
+    if (! is_array($identity)) {
+        $errors[] = 'release.json внутри архива не читается';
+    } else {
+        if (($identity['version'] ?? '') !== $m['version']) {
+            $errors[] = 'release.json: версия не совпадает с манифестом';
+        }
+        if (($identity['commit_sha'] ?? '') !== ($m['commit_sha'] ?? '')) {
+            $errors[] = 'release.json: commit не совпадает с манифестом';
+        }
     }
     $zip->close();
 

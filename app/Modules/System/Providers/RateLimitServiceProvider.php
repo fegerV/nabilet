@@ -59,6 +59,34 @@ class RateLimitServiceProvider extends ServiceProvider
         $this->registerPromoValidate();
         $this->registerCheckinScan();
         $this->registerTicketResend();
+        $this->registerDiagnosticMcp();
+        $this->registerAgentRest();
+    }
+
+    /**
+     * `REST-API ИИ-агента (GPT Actions) — лимит на токен по способностям.
+     * Значение берётся из config/agent.php.
+     */
+    private function registerAgentRest(): void
+    {
+        RateLimiter::for('agent-rest', function (Request $request): Limit {
+            $identity = $request->user()?->getAuthIdentifier() ?? $request->ip();
+            return Limit::perMinute((int) config('agent.rest_api_rate_limit', 60))
+                ->by('agent-rest:' . $identity);
+        });
+    }
+
+    /**
+     * `POST /mcp-test` — диагностический MCP без токенов. Лимит по IP:
+     * публичный endpoint не должен стать бесплатным скрепером или каналом
+     * перебора. Значение берётся из config/agent.php.
+     */
+    private function registerDiagnosticMcp(): void
+    {
+        RateLimiter::for('diagnostic-mcp', function (Request $request): Limit {
+            return Limit::perMinute((int) config('agent.diagnostic_mcp_rate_limit', 30))
+                ->by('mcp-test:' . $request->ip());
+        });
     }
 
     /**

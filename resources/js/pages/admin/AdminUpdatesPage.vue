@@ -4,8 +4,7 @@
  *
  * Тяжёлая работа делается сервером по шагам (тик cron), поэтому HTTP-запрос
  * здесь только создаёт запись, а экран опрашивает /status каждые 2 секунды.
- * Опасные действия требуют явной фразы подтверждения — как возврат в
- * AdminAgentPage требует REFUND, здесь это UPDATE и ROLLBACK.
+ * Действие подтверждается одним окном; сервер проверяет права и блокировку.
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import NButton from '@/components/ui/NButton.vue'
@@ -25,6 +24,7 @@ interface AvailableUpdate {
   changelog: string
   from_versions: string[]
   size_bytes: number
+  commit_sha?: string
 }
 
 interface CheckResponse {
@@ -32,12 +32,20 @@ interface CheckResponse {
   available: AvailableUpdate | null
   reason?: string
   feed_configured: boolean
+  check_status?: string
+  checked_at?: string
+  executor_ready?: boolean
+  executor_message?: string
+  current_commit?: string
 }
 
 interface UploadResponse {
   file: string
   checksum: string
   size: number
+  version?: string | null
+  commit_sha?: string | null
+  signed?: boolean
 }
 
 interface StartResponse {
@@ -160,10 +168,10 @@ const error = ref<string | null>(null)
 
 const updateModalOpen = ref(false)
 const rollbackModalOpen = ref(false)
-const confirmPhrase = ref('')
 const pendingSource = ref<'feed' | 'upload'>('feed')
 
 const uploadFile = ref<File | null>(null)
+const manifestFile = ref<File | null>(null)
 const checksum = ref('')
 const uploadVersion = ref('')
 const uploaded = ref<UploadResponse | null>(null)
@@ -173,11 +181,12 @@ const uploaded = ref<UploadResponse | null>(null)
 const active = computed(() => status.value !== null && !TERMINAL.has(status.value.status))
 const canCancel = computed(() => status.value !== null && CANCELLABLE.has(status.value.status))
 const canRollback = computed(() => status.value?.can_rollback === true && !active.value && !rollingBack.value)
-const canStartFeed = computed(() => check.value?.available != null && !active.value && !starting.value)
+const canStartFeed = computed(() => check.value?.available != null && check.value.executor_ready !== false && !checking.value && !error.value && !active.value && !starting.value)
 const canStartUpload = computed(() => uploaded.value !== null && !active.value && !starting.value)
 
 const checksumError = computed(() => {
   const value = checksum.value.trim()
+  if (manifestFile.value) return ''
   return value !== '' && !/^[0-9a-fA-F]{64}$/.test(value) ? 'Нужно ровно 64 шестнадцатеричных символа (SHA-256).' : ''
 })
 
@@ -211,10 +220,12 @@ function message(e: unknown, fallback: string): string {
 
 /* ── Загрузка данных ─────────────────────────────────────────────────────── */
 
-async function loadCheck(): Promise<void> {
+async function loadCheck(fresh = false): Promise<void> {
   checking.value = true
+  check.value = null
+  error.value = null
   try {
-    const res = await get<Wrapped<CheckResponse>>('/admin/system/update/check')
+    const res = await get<Wrapped<CheckResponse>>(`/admin/system/update/check${fresh ? '?fresh=1' : ''}`)
     check.value = unwrap(res.data)
   } catch (e) {
     error.value = message(e, 'Не удалось проверить обновления')
@@ -292,17 +303,15 @@ async function pollOnce(): Promise<void> {
 
 function openUpdate(source: 'feed' | 'upload'): void {
   pendingSource.value = source
-  confirmPhrase.value = ''
   updateModalOpen.value = true
 }
 
 function openRollback(): void {
-  confirmPhrase.value = ''
   rollbackModalOpen.value = true
 }
 
 async function confirmUpdate(): Promise<void> {
-  if (confirmPhrase.value !== 'UPDATE') return
+  if (starting.value || active.value) return
 
   const version = pendingSource.value === 'feed'
     ? (check.value?.available?.version ?? '')
@@ -354,7 +363,7 @@ async function confirmUpdate(): Promise<void> {
 }
 
 async function confirmRollback(): Promise<void> {
-  if (confirmPhrase.value !== 'ROLLBACK') return
+  if (rollingBack.value || active.value) return
   rollingBack.value = true
   try {
     const res = await send<Wrapped<{ update_id: number; status: string }>>('/admin/system/update/rollback', 'POST', {
@@ -379,7 +388,12 @@ async function confirmRollback(): Promise<void> {
     void refreshStatus()
     void loadHistory()
   } catch (e) {
-    ui.notify('rose', 'Не удалось откатить', message(e, 'Ошибка запроса'))
+    const err = e instanceof ApiError ? e : null
+    if (err?.code === 'UPDATE_ROLLBACK_REQUIRES_DB_RESTORE') {
+      ui.notify('rose', 'Нужно восстановить БД', 'Откат кода требует восстановления БД из страховочной копии. Перейдите в «Бэкапы → Восстановление».')
+    } else {
+      ui.notify('rose', 'Не удалось откатить', message(e, 'Ошибка запроса'))
+    }
   } finally {
     rollingBack.value = false
   }
@@ -411,25 +425,48 @@ function onFileChange(event: Event): void {
   uploadFile.value = file
 }
 
+function onManifestChange(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0] ?? null
+  uploaded.value = null
+  if (file && !file.name.toLowerCase().endsWith('.json')) {
+    manifestFile.value = null
+    ui.notify('sun', 'Нужен manifest.json', 'Выберите подписанный манифест релиза.')
+    return
+  }
+  manifestFile.value = file
+}
+
 async function uploadArchive(): Promise<void> {
   if (!uploadFile.value) {
     ui.notify('sun', 'Выберите архив', 'Сначала выберите zip-архив обновления.')
     return
   }
-  if (!/^[0-9a-fA-F]{64}$/.test(checksum.value.trim())) {
+  if (!manifestFile.value && !/^[0-9a-fA-F]{64}$/.test(checksum.value.trim())) {
     ui.notify('sun', 'Проверьте контрольную сумму', 'SHA-256 архива — ровно 64 шестнадцатеричных символа.')
     return
   }
 
   const form = new FormData()
   form.append('file', uploadFile.value)
-  form.append('checksum', checksum.value.trim().toLowerCase())
+  if (manifestFile.value) {
+    form.append('manifest', manifestFile.value)
+  } else {
+    form.append('checksum', checksum.value.trim().toLowerCase())
+  }
 
   uploading.value = true
   try {
     const res = await upload<Wrapped<UploadResponse>>('/admin/system/update/upload', form)
-    uploaded.value = unwrap(res.data)
-    ui.notify('mint', 'Архив загружен', 'Теперь можно запустить обновление из архива.')
+    const data = unwrap(res.data)
+    uploaded.value = data
+    if (data.version) uploadVersion.value = data.version
+    if (data.checksum) checksum.value = data.checksum
+    ui.notify(
+      'mint',
+      data.signed ? 'Подписанный пакет проверен' : 'Архив загружен',
+      data.signed ? 'Подпись, SHA-256 и совместимость подтверждены.' : 'Теперь можно запустить обновление из архива.',
+    )
   } catch (e) {
     ui.notify('rose', 'Не удалось загрузить архив', message(e, 'Ошибка запроса'))
   } finally {
@@ -453,8 +490,8 @@ onUnmounted(stopPolling)
       icon="↻"
     >
       <template #actions>
-        <NButton variant="secondary" size="sm" :loading="checking" @click="loadCheck">Проверить</NButton>
-        <NButton variant="primary" size="sm" :disabled="!canStartFeed" @click="openUpdate('feed')">Обновить</NButton>
+        <NButton variant="secondary" size="sm" :loading="checking" @click="loadCheck(true)">Проверить обновления</NButton>
+        <NButton variant="primary" size="sm" :disabled="!canStartFeed" @click="openUpdate('feed')">Обновить сейчас</NButton>
       </template>
     </NPageHeader>
 
@@ -468,7 +505,7 @@ onUnmounted(stopPolling)
           <p class="mt-1 text-sm text-muted">Текущая версия берётся с сервера, а не из собранного фронтенда.</p>
         </div>
         <NBadge v-if="check" :tone="check.available ? 'mint' : 'neutral'">
-          {{ check.available ? 'Доступно обновление' : 'Актуальная версия' }}
+          {{ check.available ? 'Доступно обновление' : check.check_status === 'current' ? 'Актуальная версия' : 'Обновление недоступно' }}
         </NBadge>
       </div>
 
@@ -478,10 +515,16 @@ onUnmounted(stopPolling)
           <div class="rounded-xl border border-line bg-surface-2 px-4 py-3">
             <dt class="text-xs text-subtle">Установлена</dt>
             <dd class="mt-1 font-mono text-base font-semibold text-content">{{ check.current_version || '—' }}</dd>
+            <dd class="mt-1 font-mono text-xs text-subtle" :title="check.current_commit || 'сборка без release.json'">
+              {{ check.current_commit ? check.current_commit.slice(0, 12) : 'commit не указан' }}
+            </dd>
           </div>
           <div class="rounded-xl border border-line bg-surface-2 px-4 py-3">
             <dt class="text-xs text-subtle">Доступна</dt>
             <dd class="mt-1 font-mono text-base font-semibold text-content">{{ check.available?.version ?? '—' }}</dd>
+            <dd class="mt-1 font-mono text-xs text-subtle" :title="check.available?.commit_sha || ''">
+              {{ check.available?.commit_sha ? check.available.commit_sha.slice(0, 12) : '—' }}
+            </dd>
           </div>
           <div class="rounded-xl border border-line bg-surface-2 px-4 py-3">
             <dt class="text-xs text-subtle">Канал</dt>
@@ -492,6 +535,9 @@ onUnmounted(stopPolling)
             <dd class="mt-1 text-sm text-content">{{ check.available ? formatDateTimeLong(check.available.released_at) : '—' }}</dd>
           </div>
         </dl>
+        <p class="mt-3 text-xs text-subtle">Последняя проверка: {{ check.checked_at ? formatDateTimeLong(check.checked_at) : '—' }}</p>
+        <p v-if="check.executor_message" class="mt-2 text-sm" :class="check.executor_ready ? 'text-muted' : 'text-rose-400'">{{ check.executor_message }}</p>
+        <p class="mt-1 text-xs text-subtle">Последнее успешное обновление: {{ history.find(item => item.status === 'done')?.finished_at ? formatDateTimeLong(history.find(item => item.status === 'done')!.finished_at!) : '—' }}</p>
 
         <div v-if="check.available" class="mt-4 grid gap-4 sm:grid-cols-2">
           <div class="rounded-xl border border-line px-4 py-3">
@@ -573,12 +619,13 @@ onUnmounted(stopPolling)
     </section>
 
     <!-- Ручная загрузка архива -->
-    <section class="surface-card p-5">
+    <details class="surface-card p-5">
+      <summary class="cursor-pointer font-semibold text-content">Дополнительные настройки</summary>
       <h2 class="text-base font-semibold text-content">Загрузка архива вручную</h2>
       <p class="mt-1 max-w-3xl text-sm text-muted">
         Запасной вариант, когда лента обновлений не настроена или сервер не выходит в интернет.
-        Возьмите самодостаточный zip для хостинга и файл <code class="rounded bg-surface-2 px-1">.sha256</code> рядом с ним —
-        контрольная сумма проверяется до распаковки. Без совпадения архив не будет принят.
+        Предпочтителен подписанный пакет: zip и <code class="rounded bg-surface-2 px-1">manifest.json</code> рядом с ним.
+        Подпись, SHA-256, версия и commit проверяются до распаковки.
       </p>
 
       <div class="mt-4 grid gap-4 sm:grid-cols-2">
@@ -593,21 +640,34 @@ onUnmounted(stopPolling)
           />
           <p class="mt-1.5 text-xs text-subtle">{{ uploadFile ? uploadFile.name : 'Файл ещё не выбран' }}</p>
         </div>
+        <div>
+          <label for="update-manifest" class="mb-1.5 block text-sm font-medium text-content">Подписанный манифест (.json)</label>
+          <input
+            id="update-manifest"
+            type="file"
+            accept=".json,application/json"
+            class="block w-full rounded-lg border border-line bg-surface text-sm text-content file:mr-3 file:h-10 file:border-0 file:bg-surface-3 file:px-3 file:text-sm file:text-content"
+            @change="onManifestChange"
+          />
+          <p class="mt-1.5 text-xs text-subtle">{{ manifestFile ? manifestFile.name : 'Необязательно; без него нужен ручной SHA-256' }}</p>
+        </div>
+      </div>
+
+      <div class="mt-4 grid gap-4 sm:grid-cols-2">
         <NInput
+          v-if="!manifestFile"
           v-model="checksum"
           label="Контрольная сумма SHA-256"
           placeholder="64 шестнадцатеричных символа"
           :error="checksumError"
           hint="Содержимое файла .sha256 — 64 символа 0–9 и a–f."
         />
-      </div>
-
-      <div class="mt-4 grid gap-4 sm:grid-cols-2">
         <NInput
           v-model="uploadVersion"
-          label="Версия в архиве"
+          :label="manifestFile ? 'Версия из манифеста' : 'Версия в архиве'"
+          :disabled="Boolean(manifestFile)"
           placeholder="1.17.0"
-          :hint="check?.available ? `По умолчанию: ${check.available.version} из ленты` : 'Версия из манифеста архива'"
+          :hint="manifestFile ? 'Заполнится после проверки подписи' : (check?.available ? `По умолчанию: ${check.available.version} из ленты` : 'Версия из манифеста архива')"
         />
         <div class="flex items-end">
           <NButton variant="secondary" size="sm" :loading="uploading" @click="uploadArchive">Загрузить архив</NButton>
@@ -616,10 +676,11 @@ onUnmounted(stopPolling)
 
       <div v-if="uploaded" class="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-mint-500/30 bg-mint-500/10 px-4 py-3 text-sm">
         <span class="min-w-0 break-all font-mono text-xs text-content">{{ uploaded.file }}</span>
-        <NBadge tone="mint">Загружен · {{ humanSize(uploaded.size) }}</NBadge>
+        <NBadge tone="mint">{{ uploaded.signed ? 'Подпись проверена' : 'Загружен' }} · {{ humanSize(uploaded.size) }}</NBadge>
+        <span v-if="uploaded.commit_sha" class="font-mono text-xs text-subtle" :title="uploaded.commit_sha">{{ uploaded.commit_sha.slice(0, 12) }}</span>
         <NButton variant="primary" size="sm" :disabled="!canStartUpload" @click="openUpdate('upload')">Обновить из архива</NButton>
       </div>
-    </section>
+    </details>
 
     <!-- История -->
     <section class="surface-card">
@@ -663,12 +724,11 @@ onUnmounted(stopPolling)
           Перед подменой файлов создаётся полный бэкап: на Яндекс.Диск, если он подключён, иначе локально на сервере. После установки запускаются миграции и проверка сайта.
         </p>
         <p class="rounded-xl border border-sun-500/30 bg-sun-500/10 px-4 py-3 text-sm text-sun-400">
-          Не закрывайте страницу во время обновления — сайт может кратковременно уйти в режим обслуживания.
+          Можно закрыть страницу: обновление выполняет сервер. При возвращении текущий статус загрузится автоматически.
         </p>
-        <NInput v-model="confirmPhrase" label="Для подтверждения введите UPDATE" placeholder="UPDATE" />
         <div class="flex justify-end gap-2">
           <NButton variant="ghost" size="sm" @click="updateModalOpen = false">Отмена</NButton>
-          <NButton variant="danger" size="sm" :disabled="confirmPhrase !== 'UPDATE' || starting" :loading="starting" @click="confirmUpdate">
+          <NButton variant="danger" size="sm" :disabled="starting" :loading="starting" @click="confirmUpdate">
             Обновить
           </NButton>
         </div>
@@ -681,10 +741,9 @@ onUnmounted(stopPolling)
           Будет восстановлен код предыдущей версии. База данных не откатывается автоматически:
           проверьте применённые миграции перед возвратом продаж.
         </p>
-        <NInput v-model="confirmPhrase" label="Для подтверждения введите ROLLBACK" placeholder="ROLLBACK" />
         <div class="flex justify-end gap-2">
           <NButton variant="ghost" size="sm" @click="rollbackModalOpen = false">Отмена</NButton>
-          <NButton variant="danger" size="sm" :disabled="confirmPhrase !== 'ROLLBACK' || rollingBack" :loading="rollingBack" @click="confirmRollback">
+          <NButton variant="danger" size="sm" :disabled="rollingBack" :loading="rollingBack" @click="confirmRollback">
             Откатить
           </NButton>
         </div>

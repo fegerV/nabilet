@@ -68,10 +68,14 @@ interface AgentConnection {
   docs: string
 }
 
-const tab = ref<string>('tokens')
+const tab = ref<string>('connection')
 const tabs = [
-  { value: 'tokens', label: 'Токены и действия' },
-  { value: 'oauth', label: 'OAuth 2.1' },
+  { value: 'connection', label: 'Подключение' },
+  { value: 'grants', label: 'Подключённые клиенты' },
+  { value: 'tokens', label: 'Права доступа' },
+  { value: 'actions', label: 'Ожидают подтверждения' },
+  { value: 'audit', label: 'Журнал' },
+  { value: 'oauth', label: 'Расширенные настройки' },
 ]
 
 const connection = ref<AgentConnection | null>(null)
@@ -85,6 +89,16 @@ const issueName = ref('Дежурный агент')
 const issueEmail = ref('')
 const selectedCapabilities = ref<string[]>(['agent:read'])
 const oneTimeToken = ref<string | null>(null)
+
+async function copyEndpoint(): Promise<void> {
+  if (!connection.value) return
+  try {
+    await navigator.clipboard.writeText(connection.value.endpoint)
+    ui.notify('mint', 'Адрес скопирован', 'Добавьте его в настройках MCP-клиента.')
+  } catch {
+    ui.notify('sun', 'Не удалось скопировать', 'Выделите и скопируйте адрес сервера вручную.')
+  }
+}
 
 const approving = ref<AgentAction | null>(null)
 const confirmPhrase = ref('')
@@ -227,8 +241,8 @@ onMounted(load)
 
     <NSegmented v-model="tab" :segments="tabs" class="mb-5" />
 
-    <template v-if="tab === 'tokens'">
-    <section v-if="connection" class="rounded-xl border border-line bg-surface p-4">
+    <template v-if="['connection', 'tokens', 'actions'].includes(tab)">
+    <section v-if="connection && tab === 'connection'" class="rounded-xl border border-line bg-surface p-4">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 class="text-base font-semibold text-content">Подключение MCP</h2>
@@ -237,6 +251,17 @@ onMounted(load)
         <NBadge :tone="connection.checks.ok ? 'mint' : 'sun'">
           {{ connection.checks.ok ? 'Готово к подключению' : 'Требуется настройка' }}
         </NBadge>
+      </div>
+      <div class="mt-4 rounded-xl border border-line p-4 text-sm text-content">
+        <h3 class="font-semibold">ChatGPT: подключение через OAuth</h3>
+        <ol class="mt-2 list-inside list-decimal space-y-2">
+          <li>Скопируйте адрес MCP-сервера.</li>
+          <li>Добавьте MCP-приложение в ChatGPT и укажите этот адрес.</li>
+          <li>Войдите в Nabilet, подтвердите права и вернитесь в ChatGPT.</li>
+          <li>Попросите выполнить доступный инструмент только для чтения.</li>
+        </ol>
+        <NButton class="mt-3" variant="primary" size="sm" @click="copyEndpoint">Скопировать адрес MCP</NButton>
+        <p class="mt-3 text-xs text-subtle">Персональные токены предназначены для клиентов с поддержкой Bearer. Проверка маршрутов ниже не подтверждает подключение внешнего клиента.</p>
       </div>
       <p class="mt-3 text-sm" :class="connection.checks.ok ? 'text-mint-300' : 'text-sun-300'">
         {{ connection.checks.message }}
@@ -273,7 +298,7 @@ onMounted(load)
       </p>
     </section>
 
-    <section>
+    <section v-if="tab === 'actions'">
       <h2 class="mb-3 text-base font-semibold text-content">Ожидают подтверждения</h2>
       <div v-if="loading" class="text-sm text-subtle">Загрузка…</div>
       <div v-else-if="pending().length === 0" class="rounded-xl border border-line p-6 text-center text-sm text-subtle">
@@ -303,7 +328,7 @@ onMounted(load)
       </ul>
     </section>
 
-    <section>
+    <section v-if="tab === 'tokens'">
       <h2 class="mb-3 text-base font-semibold text-content">Токены</h2>
       <div v-if="tokens.length === 0" class="rounded-xl border border-line p-6 text-center text-sm text-subtle">
         Токенов пока нет. Выпустите первый, чтобы подключить агент к <code>/mcp</code>.
@@ -377,6 +402,6 @@ onMounted(load)
     </NModal>
     </template>
 
-    <AdminOAuthPanel v-else />
+    <AdminOAuthPanel v-else :key="tab" :initial-tab="tab === 'oauth' ? 'overview' : tab" :compact="tab !== 'oauth'" />
   </div>
 </template>

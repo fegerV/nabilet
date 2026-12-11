@@ -31,7 +31,10 @@ final class ResolveOAuthAccessToken
     {
         $header = (string) $request->header('Authorization', '');
         if (preg_match('/^Bearer\s+(.+)$/i', $header, $match) !== 1) {
-            return $next($request);
+            // Для CIMD-обнаружения MCP-клиент должен получить challenge с указанием
+            // resource_metadata ещё ДО авторизации: без заголовка Authorization
+            // отвечаем 401 с WWW-Authenticate (а не 403 от Sanctum).
+            return $this->challenge('invalid_token', 'Bearer token required to access this MCP server.');
         }
         $token = trim($match[1]);
         if (! OAuthTokenService::isAccessToken($token)) {

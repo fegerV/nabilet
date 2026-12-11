@@ -28,10 +28,10 @@ final class UpdateApplier
     ];
 
     private const ROOT_FILES = [
-        'artisan', 'composer.json', 'composer.lock', '.env.example', 'CHANGELOG.md',
+        'artisan', 'composer.json', 'composer.lock', '.env.example', 'CHANGELOG.md', 'release.json',
     ];
 
-    private const PUBLIC_FILES = ['index.php', 'robots.txt', 'favicon.svg', 'installer-tailwind.js'];
+    private const PUBLIC_FILES = ['index.php', 'robots.txt', 'favicon.svg', 'installer-tailwind.js', 'maintenance.php'];
 
     public function __construct(
         private readonly UpdateStorage $storage,
@@ -224,6 +224,7 @@ final class UpdateApplier
     public function maintenanceOn(): void
     {
         $this->maintenance()->activate([
+            'secret' => bin2hex(random_bytes(32)),
             'time' => time(),
             'message' => 'Обновление системы. Пожалуйста, подождите.',
             'retry' => 30,

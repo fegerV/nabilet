@@ -8,8 +8,13 @@ namespace Nabilet\Modules\Backups\Services;
  * Предполётная проверка резервной копии перед обновлением/восстановлением.
  *
  * Файл ненулевого размера НЕ является доказательством пригодности копии:
- * проверяется ZIP, отсутствие ZIP Slip и .env, наличие SQL-дампа и предел
- * распакованного объёма. Для .enc проверяются ключ и HMAC.
+ * проверяется ZIP, отсутствие ZIP Slip и .env, лимиты и СОСТАВ архива.
+ * Для `.enc` проверяются ключ и HMAC до всякой распаковки.
+ *
+ * Проверка учитывает тип копии: `files_*.zip` не обязан содержать SQL, а
+ * `full_*.zip` обязан содержать именно `database.sql`. Вызов без типа сохраняет
+ * прежнее поведение (любой непустой SQL внутри архива) — на нём опираются
+ * апдейтер и CLI-проверка произвольного архива.
  */
 final class BackupVerifier
 {
@@ -23,9 +28,13 @@ final class BackupVerifier
     {
     }
 
-    /** @return array{ok:bool, checks:list<array{name:string,ok:bool,detail:string}>} */
-    public function verify(string $path): array
+    /**
+     * @param  string|null  $type  database | files | full; null → определить по имени
+     * @return array{ok:bool, checks:list<array{name:string,ok:bool,detail:string}>}
+     */
+    public function verify(string $path, ?string $type = null): array
     {
+        $type = $type ?? self::inferType($path);
         $checks = [];
         $checks[] = $this->check('file_exists', is_file($path), $path);
         if (! is_file($path)) {
@@ -45,14 +54,44 @@ final class BackupVerifier
                 return ['ok' => false, 'checks' => $checks];
             }
             $encryptor = new BackupEncryptor($key);
-            $checks[] = $this->check('hmac', $encryptor->verifyIntegrity($path), 'HMAC зашифрованного архива');
-            if (! $encryptor->verifyIntegrity($path)) {
+            $integrity = $encryptor->verifyIntegrity($path);
+            $checks[] = $this->check('hmac', $integrity, 'Целостность зашифрованного архива');
+            if (! $integrity) {
                 return ['ok' => false, 'checks' => $checks];
             }
-            $plain = $encryptor->decrypt($path);
             $temp = tempnam(sys_get_temp_dir(), 'nabilet-backup-');
-            file_put_contents($temp, $plain);
+            if ($temp === false) {
+                $checks[] = $this->check('decrypt', false, 'не удалось создать временный файл');
+
+                return ['ok' => false, 'checks' => $checks];
+            }
+            try {
+                $encryptor->decryptToFile($path, $temp);
+                $checks[] = $this->check('decrypt', true, 'архив расшифрован');
+            } catch (\Throwable $e) {
+                $checks[] = $this->check('decrypt', false, 'ошибка расшифровки');
+                @unlink($temp);
+                $temp = null;
+
+                return ['ok' => false, 'checks' => $checks];
+            }
             $zipPath = $temp;
+        }
+
+        $head = (string) file_get_contents($zipPath, false, null, 0, 4);
+        if ($head !== "PK\x03\x04" && $head !== "PK\x05\x06" && $head !== "PK\x07\x08") {
+            // Сырой SQL-дамп: пригодность определяется структурой, а не ZIP.
+            $valid = $type === null || $type === 'database'
+                ? YandexDiskBackupService::dumpLooksValid($zipPath)
+                : false;
+            $checks[] = $this->check('sql_structure', $valid, $valid ? 'CREATE TABLE найден' : 'ожидался ZIP-архив или SQL-дамп');
+            $checks[] = $this->check('format', $valid, $valid ? 'SQL-дамп' : 'неизвестный формат');
+
+            if ($temp !== null && is_file($temp)) {
+                @unlink($temp);
+            }
+
+            return ['ok' => $valid, 'checks' => $checks];
         }
 
         try {
@@ -65,33 +104,64 @@ final class BackupVerifier
 
             $hasDump = false;
             $emptyDump = false;
+            $hasExpectedDump = false;
+            $expectedDumpEmpty = false;
+            $hasFiles = false;
+            $hasManifest = false;
             $badPath = false;
             $hasEnv = false;
             $unpacked = 0;
             for ($i = 0; $i < $zip->numFiles; $i++) {
                 $name = (string) $zip->getNameIndex($i);
-                if (str_contains($name, '..') || str_starts_with($name, '/')) {
+                if (str_contains($name, '..') || str_starts_with($name, '/') || preg_match('/^[A-Za-z]:/', $name) === 1) {
                     $badPath = true;
                 }
                 if (basename($name) === '.env' || str_ends_with($name, '/.env')) {
                     $hasEnv = true;
                 }
-                if (str_ends_with(strtolower($name), '.sql')) {
-                    $hasDump = true;
-                    // Пустой дамп — не бэкап. Такой архив проходил проверку
-                    // в учении 2026-12-04, когда mysqldump не смог подключиться.
-                    $stat = $zip->statIndex($i);
-                    if ((int) ($stat['size'] ?? 0) <= 0) {
-                        $emptyDump = true;
-                    }
+                if (str_starts_with($name, 'storage_public/') && ! str_ends_with($name, '/')) {
+                    $hasFiles = true;
+                }
+                if (basename($name) === BackupManifest::FILE) {
+                    $hasManifest = true;
                 }
                 $stat = $zip->statIndex($i);
-                $unpacked += (int) ($stat['size'] ?? 0);
+                $entrySize = (int) ($stat['size'] ?? 0);
+                $unpacked += $entrySize;
+                if (str_ends_with(strtolower($name), '.sql')) {
+                    $hasDump = true;
+                    // Пустой дамп — не бэкап. Такой архив проходил проверку в
+                    // учении 2026-12-04, когда mysqldump не смог подключиться.
+                    if ($entrySize <= 0) {
+                        $emptyDump = true;
+                    }
+                    if ($name === 'database.sql') {
+                        $hasExpectedDump = true;
+                        $expectedDumpEmpty = $entrySize <= 0;
+                    }
+                }
             }
             $zip->close();
 
-            $checks[] = $this->check('sql_dump', $hasDump && ! $emptyDump, $hasDump ? ($emptyDump ? 'дамп пуст' : 'дамп найден') : 'дамп отсутствует');
-            $checks[] = $this->check('no_zip_slip', ! $badPath, $badPath ? 'обнаружены .. или абсолютные пути' : 'пути безопасны');
+            if ($type === 'files') {
+                // Архив только файлов по определению не содержит SQL — его
+                // отсутствие не является дефектом копии.
+                $checks[] = $this->check('sql_dump', true, 'SQL не требуется для архива файлов');
+                $checks[] = $this->check('files_content', $hasFiles || $hasManifest,
+                    $hasFiles ? 'storage_public найден' : ($hasManifest ? 'пустой архив файлов с манифестом' : 'нет storage_public'));
+            } else {
+                $hasRequired = $type === 'full' || $type === 'database'
+                    ? $hasExpectedDump && ! $expectedDumpEmpty
+                    : $hasDump && ! $emptyDump;
+                $detail = $type === 'files' ? '' : ($hasExpectedDump || $hasDump
+                    ? (($emptyDump || $expectedDumpEmpty) ? 'дамп пуст' : 'дамп найден')
+                    : 'дамп отсутствует');
+                $checks[] = $this->check('sql_dump', $hasRequired, $detail);
+                if ($type === 'full') {
+                    $checks[] = $this->check('files_content', $hasFiles, $hasFiles ? 'storage_public найден' : 'нет storage_public');
+                }
+            }
+            $checks[] = $this->check('no_zip_slip', ! $badPath, $badPath ? 'обнаружены .., абсолютные пути или диски' : 'пути безопасны');
             $checks[] = $this->check('no_env', ! $hasEnv, $hasEnv ? '.env внутри архива' : 'секретов нет');
             $checks[] = $this->check('unpacked_size', $unpacked <= self::MAX_UNPACKED_BYTES, (string) $unpacked . ' bytes');
         } finally {
@@ -108,6 +178,26 @@ final class BackupVerifier
         }
 
         return ['ok' => $ok, 'checks' => $checks];
+    }
+
+    /** Тип копии по имени файла (для вызовов без явного типа). */
+    public static function inferType(string $path): ?string
+    {
+        $base = basename($path);
+        if (str_ends_with(strtolower($base), '.enc')) {
+            $base = substr($base, 0, -4);
+        }
+        if (str_starts_with($base, 'db_') || str_ends_with(strtolower($base), '.sql')) {
+            return 'database';
+        }
+        if (str_starts_with($base, 'files_')) {
+            return 'files';
+        }
+        if (str_starts_with($base, 'full_')) {
+            return 'full';
+        }
+
+        return null;
     }
 
     /** @return array{name:string,ok:bool,detail:string} */

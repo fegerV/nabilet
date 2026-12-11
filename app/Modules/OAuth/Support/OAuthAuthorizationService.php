@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use Nabilet\Modules\OAuth\Domain\Pkce;
 use Nabilet\Modules\OAuth\Domain\ResourceIdentifier;
 use Nabilet\Modules\OAuth\Models\OAuthAuthorizationCode;
+use Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest;
 use Nabilet\Modules\OAuth\Models\OAuthClient;
 use Nabilet\Modules\OAuth\Models\OAuthConsent;
 
@@ -29,6 +30,7 @@ final class OAuthAuthorizationService
         string $resource,
         string $codeChallenge,
         ?string $state,
+        ?string $requestNonce = null,
     ): string {
         $code = 'mcp_code_' . bin2hex(random_bytes(32));
         OAuthAuthorizationCode::query()->create([
@@ -42,6 +44,7 @@ final class OAuthAuthorizationService
             'redirect_uri' => $redirectUri,
             'resource' => $resource,
             'state' => $state,
+            'request_nonce_hash' => $requestNonce === null ? null : self::hash($requestNonce),
             'expires_at' => now()->addSeconds((int) config('oauth.authorization_code_ttl_seconds', 60)),
             'created_at' => now(),
         ]);
@@ -97,6 +100,164 @@ final class OAuthAuthorizationService
 
             return $row;
         });
+    }
+
+    /**
+     * Создать серверную транзакцию согласия. Идентификатор — nonce (шифруется
+     * в БД). Параметры больше не зависят от PHP-сессии.
+     *
+     * @param  array<string, mixed>  $params
+     */
+    public static function createRequest(string $nonce, array $params, ?string $sessionId): OAuthAuthorizationRequest
+    {
+        return OAuthAuthorizationRequest::query()->create([
+            'nonce_hash' => self::hash($nonce),
+            'client_id_hash' => (string) $params['client_id_hash'],
+            'status' => OAuthAuthorizationRequest::STATUS_PENDING,
+            'redirect_uri' => (string) $params['redirect_uri'],
+            'code_challenge' => (string) $params['code_challenge'],
+            'code_challenge_method' => Pkce::METHOD,
+            'resource' => (string) $params['resource'],
+            'scopes' => (array) $params['scopes'],
+            'state' => $params['state'] ?? null,
+            'session_id' => $sessionId,
+            'expires_at' => now()->addSeconds((int) config('oauth.authorization_request_ttl_seconds', 600)),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    /** @return OAuthAuthorizationRequest|null */
+    public static function findRequest(string $nonce): ?OAuthAuthorizationRequest
+    {
+        if (! preg_match('/^[a-f0-9]{32}$/', $nonce)) {
+            return null;
+        }
+        $request = OAuthAuthorizationRequest::query()
+            ->where('nonce_hash', self::hash($nonce))
+            ->first();
+
+        if ($request === null) {
+            return null;
+        }
+        if ($request->expires_at->lt(now())) {
+            $request->forceFill(['status' => OAuthAuthorizationRequest::STATUS_EXPIRED, 'updated_at' => now()])->save();
+
+            return $request;
+        }
+
+        return $request;
+    }
+
+    /**
+     * Зафиксировать аутентификацию и перевести pending → authenticated.
+     * Допускается повторный вызов (тот же пользователь) — идемпотентно.
+     */
+    public static function authenticateRequest(OAuthAuthorizationRequest $request, int $userId, ?string $sessionId): void
+    {
+        $request->forceFill([
+            'user_id' => $userId,
+            'session_id' => $sessionId,
+            'status' => OAuthAuthorizationRequest::STATUS_AUTHENTICATED,
+            'authenticated_at' => now(),
+            'updated_at' => now(),
+        ])->save();
+    }
+
+    /**
+     * Атомарно одобрить транзакцию и выпустить ровно один authorization code.
+     *
+     * Возвращает ['code' => string, 'request' => OAuthAuthorizationRequest] при
+     * успехе; ['already' => OAuthAuthorizationRequest] если код уже был выпущен
+     * (повторный submit); null если статус не допускает выпуск.
+     *
+     * @return array{code?: string, already?: OAuthAuthorizationRequest, request?: OAuthAuthorizationRequest}|null
+     */
+    public static function approveAndIssueCode(
+        OAuthAuthorizationRequest $request,
+        OAuthClient $client,
+        int $userId,
+        array $scopes,
+    ): ?array {
+        return DB::transaction(function () use ($request, $client, $userId, $scopes): ?array {
+            /** @var OAuthAuthorizationRequest|null $locked */
+            $locked = OAuthAuthorizationRequest::query()
+                ->where('id', $request->id)
+                ->lockForUpdate()
+                ->first();
+            if ($locked === null) {
+                return null;
+            }
+            if ($locked->status === OAuthAuthorizationRequest::STATUS_CODE_ISSUED
+                || $locked->status === OAuthAuthorizationRequest::STATUS_EXCHANGED) {
+                return ['already' => $locked];
+            }
+            // Допустимые исходные статусы: authenticated (после логина) и pending
+            // (согласие уже есть — код выпускается сразу, без экрана согласия).
+            if (! in_array($locked->status, [
+                OAuthAuthorizationRequest::STATUS_PENDING,
+                OAuthAuthorizationRequest::STATUS_AUTHENTICATED,
+            ], true)) {
+                return null;
+            }
+            // Транзакция может быть ещё pending при уже существующем согласии:
+            // user_id тогда присваивается сейчас. Если пользователь уже
+            // зафиксирован — он должен совпадать (защита от подмены аккаунта).
+            if ($locked->user_id !== null && (int) $locked->user_id !== $userId) {
+                return null;
+            }
+
+            $code = self::issueCode(
+                $client,
+                $userId,
+                $scopes,
+                (string) $locked->redirect_uri,
+                (string) $locked->resource,
+                (string) $locked->code_challenge,
+                $locked->state,
+                (string) $locked->nonce_hash,
+            );
+
+            $locked->forceFill([
+                'user_id' => $userId,
+                'status' => OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
+                'approved_at' => now(),
+                'code_issued_at' => now(),
+                'updated_at' => now(),
+            ])->save();
+
+            return ['code' => $code, 'request' => $locked];
+        });
+    }
+
+    public static function denyRequest(OAuthAuthorizationRequest $request): void
+    {
+        $request->forceFill([
+            'status' => OAuthAuthorizationRequest::STATUS_DENIED,
+            'updated_at' => now(),
+        ])->save();
+    }
+
+    public static function markExchanged(OAuthAuthorizationRequest $request): void
+    {
+        $request->forceFill([
+            'status' => OAuthAuthorizationRequest::STATUS_EXCHANGED,
+            'exchanged_at' => now(),
+            'updated_at' => now(),
+        ])->save();
+    }
+
+    /** Просроченные pending-транзакции → expired (вызывается при каждом authorize). */
+    public static function expireStale(): void
+    {
+        OAuthAuthorizationRequest::query()
+            ->whereIn('status', [
+                OAuthAuthorizationRequest::STATUS_PENDING,
+                OAuthAuthorizationRequest::STATUS_AUTHENTICATED,
+                OAuthAuthorizationRequest::STATUS_APPROVED,
+            ])
+            ->where('expires_at', '<', now())
+            ->update(['status' => OAuthAuthorizationRequest::STATUS_EXPIRED, 'updated_at' => now()]);
     }
 
     public static function validConsent(int $userId, string $clientIdHash): ?OAuthConsent

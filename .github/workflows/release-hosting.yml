@@ -18,7 +18,7 @@ on:
         description: 'Прервать сборку, если ключ подписи не настроен'
         required: false
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -84,12 +84,13 @@ jobs:
         shell: bash
         env:
           PRIVATE_KEY_PEM: ${{ secrets.NABILET_UPDATE_PRIVATE_KEY_PEM }}
-          REQUIRE_SIGNATURE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.require_signature == true }}
+          REQUIRE_SIGNATURE: 'true'
         run: |
           set -e
           if [ -n "$PRIVATE_KEY_PEM" ]; then
             printf '%s' "$PRIVATE_KEY_PEM" > "$RUNNER_TEMP/update-private-key.pem"
             chmod 600 "$RUNNER_TEMP/update-private-key.pem"
+            openssl pkey -in "$RUNNER_TEMP/update-private-key.pem" -pubout -out config/update-public.pem
             echo "NABILET_UPDATE_PRIVATE_KEY=$RUNNER_TEMP/update-private-key.pem" >> "$GITHUB_ENV"
             echo "Manifest will be signed."
           elif [ "$REQUIRE_SIGNATURE" = "true" ]; then
@@ -351,9 +352,8 @@ jobs:
             echo "PUBLIC_KEY=$RUNNER_TEMP/update-public.pem" >> "$GITHUB_ENV"
             echo "CHECK_SIGNATURE=--check-signature" >> "$GITHUB_ENV"
           else
-            echo "PUBLIC_KEY=" >> "$GITHUB_ENV"
-            echo "CHECK_SIGNATURE=" >> "$GITHUB_ENV"
-            echo "::warning::Ключ подписи не настроен: подпись не проверяется."
+            echo "::error::Публикация без доверенного ключа подписи запрещена."
+            exit 1
           fi
 
       - name: Final verification of the ZIP to be published

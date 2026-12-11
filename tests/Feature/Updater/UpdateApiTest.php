@@ -222,6 +222,81 @@ final class UpdateApiTest extends TestCase
         $this->assertSame($contents, file_get_contents($saved), 'Содержимое архива не должно изменяться');
     }
 
+    public function test_signed_manifest_upload_is_verified_and_stored_with_the_archive(): void
+    {
+        $storage = app(UpdateStorage::class);
+        $storage->ensureDirectories(0);
+
+        $conf = sys_get_temp_dir() . '/nabilet-upload-' . bin2hex(random_bytes(6)) . '.cnf';
+        file_put_contents($conf, "[req]\ndistinguished_name = dn\n[dn]\n[openssl_init]\n");
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA, 'config' => $conf]);
+        $this->assertNotFalse($key);
+        $private = '';
+        $this->assertTrue(openssl_pkey_export($key, $private, null, ['config' => $conf]));
+        $details = openssl_pkey_get_details($key);
+        $this->assertIsArray($details);
+        config(['updates.public_key' => (string) $details['key'], 'updates.channel' => 'stable']);
+
+        $contents = 'signed-package-' . Str::random(12);
+        $checksum = hash('sha256', $contents);
+        $unsigned = new \Nabilet\Modules\Updater\Domain\ReleaseManifest(
+            '1.18.0', '2026-12-08T00:00:00Z', 'stable', 'release.zip', $checksum,
+            strlen($contents), '8.3', '8.5', ['openssl'], [], 0, '',
+            str_repeat('a', 40),
+        );
+        $signature = '';
+        $this->assertTrue(openssl_sign($unsigned->canonical(), $signature, $key, OPENSSL_ALGO_SHA256));
+        $signed = json_encode($unsigned->toArray() + ['signature' => base64_encode($signature)]);
+
+        $response = $this->actingAs($this->admin(), 'api')->post('/api/v1/admin/system/update/upload', [
+            'file' => UploadedFile::fake()->createWithContent('release.zip', $contents),
+            'manifest' => UploadedFile::fake()->createWithContent('manifest.json', (string) $signed),
+        ]);
+
+        $response->assertOk()
+            ->assertJsonPath('data.signed', true)
+            ->assertJsonPath('data.version', '1.18.0')
+            ->assertJsonPath('data.commit_sha', str_repeat('a', 40))
+            ->assertJsonPath('data.checksum', $checksum);
+
+        $this->createdFiles[] = $storage->uploads() . '/' . $checksum . '.zip';
+        $this->createdFiles[] = $storage->uploads() . '/' . $checksum . '.manifest.json';
+        $this->assertFileExists($storage->uploads() . '/' . $checksum . '.zip');
+        $this->assertFileExists($storage->uploads() . '/' . $checksum . '.manifest.json');
+        @unlink($conf);
+    }
+
+    public function test_upload_rejects_an_unsigned_manifest_instead_of_trusting_it(): void
+    {
+        $storage = app(UpdateStorage::class);
+        $storage->ensureDirectories(0);
+        $contents = 'signed-package-' . Str::random(12);
+        $checksum = hash('sha256', $contents);
+        $manifest = [
+            'schema' => 1,
+            'version' => '1.18.0',
+            'released_at' => '2026-12-08T00:00:00Z',
+            'channel' => 'stable',
+            'artifact' => 'nabilet-hosting-v1.18.0.zip',
+            'sha256' => $checksum,
+            'size_bytes' => strlen($contents),
+            'php' => ['min' => '8.3', 'max_exclusive' => '8.5', 'extensions' => ['openssl']],
+            'from_versions' => [],
+            'migrations' => 0,
+            'commit_sha' => str_repeat('a', 40),
+            'signature' => '',
+        ];
+
+        $response = $this->actingAs($this->admin(), 'api')->post('/api/v1/admin/system/update/upload', [
+            'file' => UploadedFile::fake()->createWithContent('release.zip', $contents),
+            'manifest' => UploadedFile::fake()->createWithContent('manifest.json', (string) json_encode($manifest)),
+        ]);
+
+        $response->assertStatus(422)->assertJsonPath('error.code', 'UPDATE_SIGNATURE_MISSING');
+        $this->assertFileDoesNotExist($storage->uploads() . '/' . $checksum . '.zip');
+        $this->assertFileDoesNotExist($storage->uploads() . '/' . $checksum . '.manifest.json');
+    }
+
     public function test_status_is_idle_when_no_updates_have_run(): void
     {
         $this->actingAs($this->admin(), 'api')

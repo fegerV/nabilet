@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Nabilet\Modules\Core\Users\Models\User;
+use Nabilet\Modules\OAuth\Support\CimdNetworkPolicy;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Tests\TestCase;
 
@@ -16,6 +17,21 @@ use Tests\TestCase;
 final class OAuthAdminTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // CIMD резолвит хост реальным DNS до сетевого запроса; тесты должны
+        // работать без сети. Подменяется только резолвер адресов.
+        $this->app->instance(CimdNetworkPolicy::class, new class extends CimdNetworkPolicy {
+            public function addresses(string $host): array
+            {
+                $host = strtolower(trim($host, '[]'));
+
+                return str_ends_with($host, '.invalid') ? [] : ['93.184.216.34'];
+            }
+        });
+    }
 
     public function test_platform_admin_can_manage_clients_and_diagnostics(): void
     {
@@ -138,6 +154,31 @@ final class OAuthAdminTest extends TestCase
         ]);
 
         $this->assertNull(OAuthClientResolver::resolve($url));
+    }
+
+    public function test_cimd_dns_failure_is_closed_even_with_legacy_unsafe_options(): void
+    {
+        config(['oauth.cimd_dns_check' => false, 'oauth.cimd_allow_unresolvable_hosts' => true]);
+        \Illuminate\Support\Facades\Http::fake();
+        $this->assertNull(OAuthClientResolver::resolve('https://unresolvable.invalid/client.json'));
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+    }
+
+    public function test_cimd_expired_metadata_is_refreshed_without_changing_identity(): void
+    {
+        $url = 'https://chatgpt.com/oauth/client.json';
+        \Illuminate\Support\Facades\Http::fakeSequence()
+            ->push(['client_id' => $url, 'redirect_uris' => ['https://chatgpt.com/old']])
+            ->push(['client_id' => $url, 'redirect_uris' => ['https://chatgpt.com/new']]);
+        $first = OAuthClientResolver::resolve($url);
+        $this->assertNotNull($first);
+        $this->travel(2)->hours();
+        $second = OAuthClientResolver::resolve($url);
+        $this->assertSame($first->id, $second?->id);
+        $this->assertSame($first->public_id, $second?->public_id);
+        $this->assertSame(['https://chatgpt.com/new'], $second?->redirect_uris);
+        \Illuminate\Support\Facades\Http::assertSentCount(2);
+        $this->travelBack();
     }
 
     private function user(string $email, bool $platform, array $admins): User
