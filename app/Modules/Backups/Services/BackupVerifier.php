@@ -111,6 +111,7 @@ final class BackupVerifier
             $badPath = false;
             $hasEnv = false;
             $unpacked = 0;
+            $integrity = [];
             for ($i = 0; $i < $zip->numFiles; $i++) {
                 $name = (string) $zip->getNameIndex($i);
                 if (str_contains($name, '..') || str_starts_with($name, '/') || preg_match('/^[A-Za-z]:/', $name) === 1) {
@@ -128,6 +129,15 @@ final class BackupVerifier
                 $stat = $zip->statIndex($i);
                 $entrySize = (int) ($stat['size'] ?? 0);
                 $unpacked += $entrySize;
+                if (! str_ends_with($name, '/')) {
+                    // Целостность проверяется потоком ниже: читать весь архив в
+                    // память нельзя, он может быть больше memory_limit.
+                    $integrity[] = [
+                        'name' => $name,
+                        'size' => $entrySize,
+                        'crc' => (int) ($stat['crc'] ?? 0),
+                    ];
+                }
                 if (str_ends_with(strtolower($name), '.sql')) {
                     $hasDump = true;
                     // Пустой дамп — не бэкап. Такой архив проходил проверку в
@@ -141,6 +151,17 @@ final class BackupVerifier
                     }
                 }
             }
+
+            // CRC и фактический размер каждой записи: «файл открылся» не значит
+            // «дамп читается». Обрезанный или повреждённый архив раньше проходил
+            // проверку, потому что смотрели только центральный каталог.
+            $integrityResult = $this->verifyEntryIntegrity($zip, $integrity);
+            $checks[] = $this->check(
+                'crc',
+                $integrityResult['ok'],
+                $integrityResult['detail'],
+            );
+
             $zip->close();
 
             if ($type === 'files') {
@@ -178,6 +199,69 @@ final class BackupVerifier
         }
 
         return ['ok' => $ok, 'checks' => $checks];
+    }
+
+    /**
+     * Потоковая проверка CRC и фактического размера записей.
+     *
+     * Читаем по 1 МБ и считаем CRC32 на лету: даже архив в сотни мегабайт не
+     * поднимает потребление памяти выше одного чанка. Без этой проверки
+     * обрезанный или повреждённый дамп считался пригодным — центральный каталог
+     * хранит правильный размер и CRC даже тогда, когда данные уже испорчены.
+     *
+     * @param  list<array{name:string,size:int,crc:int}>  $entries
+     * @return array{ok:bool, detail:string}
+     */
+    private function verifyEntryIntegrity(\ZipArchive $zip, array $entries): array
+    {
+        if ($entries === []) {
+            return ['ok' => false, 'detail' => 'в архиве нет файлов'];
+        }
+
+        $checked = 0;
+        foreach ($entries as $entry) {
+            $stream = @$zip->getStream($entry['name']);
+            if ($stream === false) {
+                return ['ok' => false, 'detail' => 'не читается запись: ' . $entry['name']];
+            }
+
+            $context = hash_init('crc32b');
+            $bytes = 0;
+            try {
+                while (! feof($stream)) {
+                    // Повреждённый поток libzip поднимает E_WARNING; для нас это
+                    // ожидаемый результат проверки, а не сбой приложения.
+                    $chunk = @fread($stream, 1024 * 1024);
+                    if ($chunk === false) {
+                        return ['ok' => false, 'detail' => 'ошибка чтения записи: ' . $entry['name']];
+                    }
+                    if ($chunk === '') {
+                        continue;
+                    }
+                    $bytes += strlen($chunk);
+                    hash_update($context, $chunk);
+                }
+            } finally {
+                fclose($stream);
+            }
+
+            if ($bytes !== $entry['size']) {
+                return ['ok' => false, 'detail' => sprintf(
+                    'размер записи %s: %d вместо %d',
+                    $entry['name'],
+                    $bytes,
+                    $entry['size'],
+                )];
+            }
+
+            $expected = sprintf('%08x', $entry['crc'] & 0xFFFFFFFF);
+            if (! hash_equals($expected, hash_final($context))) {
+                return ['ok' => false, 'detail' => 'CRC не совпадает: ' . $entry['name']];
+            }
+            $checked++;
+        }
+
+        return ['ok' => true, 'detail' => $checked . ' файл(ов) проверено'];
     }
 
     /** Тип копии по имени файла (для вызовов без явного типа). */

@@ -20,6 +20,8 @@ declare(strict_types=1);
  */
 
 require __DIR__ . '/../tools/lib/release-version.php';
+require_once __DIR__ . '/../app/Core/Support/Sha256Hex.php';
+require_once __DIR__ . '/../app/Modules/Updater/Domain/ReleaseManifest.php';
 
 set_error_handler(static function (int $severity, string $message, string $file, int $line): bool {
     throw new ErrorException($message, 0, $severity, $file, $line);
@@ -245,6 +247,30 @@ function nabilet_build_composer(string $stage): void
     @unlink($errLog);
 }
 
+/**
+ * Человекочитаемые изменения для экрана обновления: верхний раздел
+ * CHANGELOG.md или явное значение NABILET_UPDATE_CHANGES.
+ */
+function nabilet_build_changes(string $repo): string
+{
+    $explicit = getenv('NABILET_UPDATE_CHANGES');
+    if (is_string($explicit) && trim($explicit) !== '') {
+        return trim($explicit);
+    }
+
+    $path = $repo . '/CHANGELOG.md';
+    if (! is_file($path)) {
+        return '';
+    }
+    $raw = str_replace(["\r\n", "\r"], "\n", (string) file_get_contents($path));
+    $sections = preg_split('/^##\s+/m', $raw) ?: [];
+    if (count($sections) < 2) {
+        return trim(mb_substr($raw, 0, 4000));
+    }
+
+    return trim(mb_substr($sections[1], 0, 4000));
+}
+
 function nabilet_build_sign(string $canonical): string
 {
     $pem = '';
@@ -335,6 +361,7 @@ try {
     $version = nabilet_release_assert($repo, $options['version'], false);
     $commit = nabilet_build_commit($repo);
     $releasedAt = gmdate('Y-m-d\TH:i:s\Z');
+    $isUpdate = (bool) $options['update-safe'];
     nabilet_build_assert_fresh_dist($repo);
 
     $outputDir = is_string($options['output-dir']) && $options['output-dir'] !== ''
@@ -470,7 +497,85 @@ try {
         nabilet_build_assert_safe($file, $devPackages);
     }
 
-    $zipPath = $outputDir . '/nabilet-hosting-v' . $version . '-' . gmdate('Ymd-His') . '.zip';
+    // Пакет обновления не перезаписывает данные установки и не привозит кэш.
+    // Эти пути остаются в staging установочного архива, но в обновление не
+    // входят и НЕ попадают в подписанную карту файлов — иначе распаковка
+    // отвергла бы их как файлы вне манифеста.
+    if ($isUpdate) {
+        $files = array_values(array_filter($files, static fn (string $file): bool =>
+            ! str_starts_with($file, 'storage/')
+            && ! str_starts_with($file, 'bootstrap/cache/')
+            // public_html/images не входит в контур обновления: распаковщик
+            // исторически не трогает пользовательские изображения, а applier
+            // не меняет каталог images. Оставлять их в карте файлов нельзя —
+            // распаковка отвергла бы пакет как файлы вне допустимых путей.
+            && ! str_starts_with($file, 'public_html/images/')
+            // .htaccess/.user.ini принадлежат хостингу: их правки не должны
+            // приезжать из обновления и ломать настройки конкретного сервера.
+            && ! in_array($file, ['public_html/.htaccess', 'public_html/.user.ini'], true)));
+    }
+
+    $extensions = ['curl', 'json', 'mbstring', 'openssl', 'pdo', 'zip'];
+    $fromVersionsEnv = getenv('NABILET_UPDATE_FROM_VERSIONS');
+    $fromVersions = is_string($fromVersionsEnv) && $fromVersionsEnv !== ''
+        ? array_values(array_filter(array_map('trim', explode(',', $fromVersionsEnv)), static fn ($v) => $v !== ''))
+        : [];
+    $migrations = count(glob($stage . '/database/migrations/*.php') ?: []);
+    $changes = nabilet_build_changes($repo);
+
+    // Самодостаточный пакет: карта SHA-256 всех файлов лежит ВНУТРИ архива и
+    // подписывается каноническими байтами. Администратору не нужно вводить ни
+    // версию, ни SHA-256 — всё берётся из подписанного manifest.json.
+    // Установочный архив манифест не содержит: его распознаёт инспектор и
+    // ведёт в установщик, а не в контур обновления.
+    $innerSignature = '';
+    if ($isUpdate) {
+        $fileHashes = [];
+        foreach ($files as $file) {
+            $hash = hash_file('sha256', $stage . '/' . $file);
+            if ($hash === false) {
+                throw new RuntimeException('Не удалось вычислить SHA-256 файла: ' . $file);
+            }
+            $fileHashes[$file] = $hash;
+        }
+        $inner = new \Nabilet\Modules\Updater\Domain\ReleaseManifest(
+            $version,
+            $releasedAt,
+            'stable',
+            'nabilet-update-' . $version . '.zip',
+            '',
+            0,
+            '8.3.0',
+            '9.0.0',
+            $extensions,
+            $fromVersions,
+            $migrations,
+            '',
+            $commit,
+            2,
+            $fileHashes,
+            $changes,
+        );
+        $innerSignature = nabilet_build_sign($inner->canonical());
+        $innerManifest = $inner->toArray();
+        $innerManifest['signature'] = $innerSignature;
+        if (file_put_contents(
+            $stage . '/manifest.json',
+            json_encode($innerManifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n",
+        ) === false) {
+            throw new RuntimeException('Не удалось записать manifest.json внутрь пакета.');
+        }
+        $files[] = 'manifest.json';
+        sort($files, SORT_STRING);
+    }
+
+    // Официальный формат пакета обновления — `nabilet-update-X.Y.Z.zip`:
+    // версия уже внутри манифеста, поэтому дата в имени не нужна и только
+    // мешает администратору узнать пакет. Установочный архив по-прежнему
+    // датирован: там рядом могут лежать разные сборки одной версии.
+    $zipPath = $isUpdate
+        ? $outputDir . '/nabilet-update-' . $version . '.zip'
+        : $outputDir . '/nabilet-hosting-v' . $version . '-' . gmdate('Ymd-His') . '.zip';
     $zip = new ZipArchive();
     if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
         throw new RuntimeException("Не удалось создать ZIP: {$zipPath}");
@@ -502,6 +607,9 @@ try {
             throw new RuntimeException("После записи в архиве нет файла: {$entry}");
         }
     }
+    if ($isUpdate && ! in_array('manifest.json', $entries, true)) {
+        throw new RuntimeException('В архив обновления не попал manifest.json.');
+    }
     if (in_array('index.php', $entries, true)) {
         throw new RuntimeException('Incorrect document-root layout: index.php не должен лежать в корне архива.');
     }
@@ -514,12 +622,6 @@ try {
 
     $artifact = basename($zipPath);
     $sizeBytes = (int) filesize($zipPath);
-    $extensions = ['curl', 'json', 'mbstring', 'openssl', 'pdo', 'zip'];
-    $fromVersionsEnv = getenv('NABILET_UPDATE_FROM_VERSIONS');
-    $fromVersions = is_string($fromVersionsEnv) && $fromVersionsEnv !== ''
-        ? array_values(array_filter(array_map('trim', explode(',', $fromVersionsEnv)), static fn ($v) => $v !== ''))
-        : [];
-    $migrations = count(glob($stage . '/database/migrations/*.php') ?: []);
 
     // Канонические байты обязаны побайтово совпадать с ReleaseManifest::canonical().
     $canonical = implode("\n", [
@@ -573,7 +675,8 @@ try {
         'artifact' => $zipPath,
         'sha256' => $hash,
         'manifest' => $manifestPath,
-        'signed' => $signature !== '',
+        'signed' => $signature !== '' && $innerSignature !== '',
+        'inner_signed' => $innerSignature !== '',
         'entries' => count($entries),
     ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
     exit(0);

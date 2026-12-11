@@ -47,7 +47,7 @@ final class HostChecks
      * отказа). Между ними система считается здоровой: паника на 81 % стоит
      * дороже, чем польза.
      *
-     * @return array{status: string, free_gb: float, total_gb: float, used_percent: float}|array{status: string, message: string}
+     * @return array{status: string, free_bytes: int, total_bytes: int, free_gb: float, total_gb: float, used_percent: float}|array{status: string, message: string}
      */
     public function diskSpace(): array
     {
@@ -73,6 +73,10 @@ final class HostChecks
 
         return [
             'status' => $status,
+            // Байты нужны предполётной проверке обновления: округлённых ГБ
+            // недостаточно, чтобы отличить «хватает 200 МБ» от «не хватает 200 МБ».
+            'free_bytes' => (int) $freeSpace,
+            'total_bytes' => (int) $totalSpace,
             'free_gb' => round($freeSpace / 1024 / 1024 / 1024, 2),
             'total_gb' => round($totalSpace / 1024 / 1024 / 1024, 2),
             'used_percent' => round($usedPercent, 2),

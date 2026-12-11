@@ -28,8 +28,11 @@ final class UpdatePreflight
     ) {
     }
 
-    /** @return array{ok: bool, problems: list<string>, warnings: list<string>, backup: array<string, mixed>} */
-    public function check(ReleaseManifest $manifest): array
+    /**
+     * @param  array<string, mixed>|null  $package  метаданные загруженного пакета
+     * @return array{ok: bool, problems: list<string>, warnings: list<string>, backup: array<string, mixed>, disk: array<string, mixed>}
+     */
+    public function check(ReleaseManifest $manifest, ?array $package = null): array
     {
         $problems = [];
         $warnings = [];
@@ -50,12 +53,20 @@ final class UpdatePreflight
         }
 
         $disk = $this->host->diskSpace();
+        $need = $this->requiredBytes($manifest, $package);
         if ((string) $disk['status'] === 'error') {
             $problems[] = 'Не удалось определить свободное место на диске.';
-        } elseif (isset($disk['free_gb']) && $disk['free_gb'] * 1024 * 1024 * 1024 < 3 * $manifest->sizeBytes) {
+        } elseif (! isset($disk['free_bytes'])) {
+            $problems[] = 'Не удалось определить свободное место на диске.';
+        } elseif ((int) $disk['free_bytes'] < $need['total']) {
             $problems[] = sprintf(
-                'Нужно не менее %.1f МБ свободного места (zip + staging + бэкап).',
-                round(3 * $manifest->sizeBytes / 1024 / 1024, 1),
+                'Нужно не менее %.1f МБ свободного места: архив %.1f МБ, распаковка %.1f МБ, страховочная копия %.1f МБ, запас %.1f МБ. Свободно %.1f МБ.',
+                $need['total'] / 1024 / 1024,
+                $need['archive'] / 1024 / 1024,
+                $need['staging'] / 1024 / 1024,
+                $need['backup'] / 1024 / 1024,
+                $need['headroom'] / 1024 / 1024,
+                (int) $disk['free_bytes'] / 1024 / 1024,
             );
         } elseif ((string) $disk['status'] === 'warning') {
             $warnings[] = 'Диск заполнен более чем на 80 % — после обновления места станет меньше.';
@@ -78,8 +89,10 @@ final class UpdatePreflight
 
         $backup = $this->backupState();
         if ((bool) config('updates.require_backup', true) && ! $backup['fresh']) {
-            if (! $backup['disk_connected'] && ! (bool) config('updates.allow_local_backup', true)) {
-                $problems[] = 'Нет свежей полной копии, а локальные бэкапы запрещены настройками.';
+            if ($backup['remote_fresh']) {
+                $warnings[] = 'На Яндекс.Диске есть свежая копия, но её содержимое нельзя проверить локально. Перед обновлением будет создана проверяемая локальная копия.';
+            } elseif (! $backup['disk_connected'] && ! (bool) config('updates.allow_local_backup', true)) {
+                $problems[] = 'Нет проверяемой свежей полной копии, а локальные бэкапы запрещены настройками.';
             } elseif (! $backup['disk_connected']) {
                 $warnings[] = 'Будет создан локальный полный бэкап (без выгрузки на Яндекс.Диск).';
             } else {
@@ -88,32 +101,110 @@ final class UpdatePreflight
         }
 
         return [
-            'ok' => $problems === [],
+            'ok' => count($problems) === 0,
             'problems' => $problems,
             'warnings' => $warnings,
             'backup' => $backup,
+            'disk' => [
+                'free_bytes' => (int) ($disk['free_bytes'] ?? 0),
+                'required_bytes' => $need['total'],
+                'archive_bytes' => $need['archive'],
+                'staging_bytes' => $need['staging'],
+                'backup_bytes' => $need['backup'],
+                'headroom_bytes' => $need['headroom'],
+            ],
         ];
     }
 
-    /** @return array{fresh: bool, needs_run: bool, disk_connected: bool, detail: string} */
+    /**
+     * Реальная потребность в свободном месте на одном томе.
+     *
+     * Обновление хранит одновременно: загруженный ZIP, его копию для операции,
+     * распакованный staging, страховочную копию и запас. Оценка «3 × размер
+     * архива» занижала потребность у архивов с большим vendor и не учитывала
+     * фактический размер распаковки из манифеста/метаданных загрузки.
+     *
+     * @param  array<string, mixed>|null  $package
+     * @return array{archive: int, staging: int, backup: int, headroom: int, total: int}
+     */
+    private function requiredBytes(ReleaseManifest $manifest, ?array $package): array
+    {
+        $archive = max(0, $manifest->sizeBytes);
+        if ($archive <= 0 && $package !== null) {
+            $archive = max(0, (int) ($package['size'] ?? 0));
+        }
+
+        $staging = $package !== null ? max(0, (int) ($package['unpacked'] ?? 0)) : 0;
+        if ($staging <= 0) {
+            // Лента не сообщает распакованный объём: берём консервативную
+            // оценку из фактического архива, но не меньше 32 МБ.
+            $staging = max(32 * 1024 * 1024, $archive * 3);
+        }
+
+        $backup = $this->latestBackupBytes();
+        if ($backup <= 0) {
+            $backup = max(64 * 1024 * 1024, $archive * 3);
+        }
+
+        $headroom = max(0, (int) config('updates.disk_headroom_bytes', 64 * 1024 * 1024));
+        $total = $archive * 2 + $staging + $backup + $headroom;
+
+        return [
+            'archive' => $archive,
+            'staging' => $staging,
+            'backup' => $backup,
+            'headroom' => $headroom,
+            'total' => $total,
+        ];
+    }
+
+    /** Размер последней полной копии — реальная верхняя оценка страховочной копии. */
+    private function latestBackupBytes(): int
+    {
+        $dir = storage_path('app/backups');
+        $best = 0;
+        foreach (['full_*.zip', 'full_*.zip.enc'] as $pattern) {
+            foreach (glob($dir . '/' . $pattern) ?: [] as $file) {
+                $size = (int) @filesize($file);
+                if ($size > $best) {
+                    $best = $size;
+                }
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * Свежая полная копия, пригодность которой подтверждена проверкой.
+     *
+     * Успешная запись «на Диск» сама по себе доказательством не является:
+     * в ней нет ни файла, ни контрольной суммы. Поэтому `fresh` означает
+     * только локально проверенный архив; удалённая запись отражается отдельно
+     * и приводит к созданию проверяемой копии перед обновлением.
+     *
+     * @return array{fresh: bool, verified: bool, remote_fresh: bool, needs_run: bool, disk_connected: bool, detail: string}
+     */
     public function backupState(): array
     {
         $last = $this->host->lastBackup();
         $localFresh = $this->hasFreshLocalFullBackup();
 
         // Штатный `backup:run` после выгрузки удаляет локальный файл, поэтому
-        // одного HostChecks мало: успешная полная копия на Диске тоже считается
-        // свежей. Ключ времени в forAdmin() — `at`, а не `last_run_at`.
+        // успешная полная копия на Диске тоже учитывается — но только как
+        // сигнал remote_fresh, а не как доказательство пригодности.
         $remote = $this->backups->forAdmin()['last_run'] ?? [];
         $remoteAt = isset($remote['at']) ? strtotime((string) $remote['at']) : false;
         $remoteFresh = ($remote['status'] ?? '') === 'success'
             && ($remote['mode'] ?? '') === 'full'
             && $remoteAt !== false
             && $remoteAt >= time() - (int) config('updates.backup_max_age_hours', 6) * 3600;
-        $fresh = $localFresh || $remoteFresh;
+        $fresh = $localFresh;
 
         return [
             'fresh' => $fresh,
+            'verified' => $localFresh,
+            'remote_fresh' => $remoteFresh,
             'needs_run' => ! $fresh && (bool) config('updates.require_backup', true),
             'disk_connected' => $this->backups->isConnected(),
             'detail' => isset($last['message']) ? (string) $last['message'] : (string) ($last['last_backup'] ?? ''),

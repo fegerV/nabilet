@@ -54,6 +54,94 @@ final class UpdateStorage
         return $this->base($updateId) . '/state.json';
     }
 
+    /** Метаданные загруженного пакета: хэш и размер, снятые сервером. */
+    public function uploadMeta(string $checksum): string
+    {
+        return $this->uploads() . '/' . strtolower($checksum) . '.upload.json';
+    }
+
+    /** Неизменяемый снимок проверенного манифеста вместе с операцией. */
+    public function manifestSnapshot(int $updateId): string
+    {
+        return $this->base($updateId) . '/manifest.json';
+    }
+
+    /** Секрет maintenance-доступа для браузера администратора. */
+    public function maintenanceSecretFile(int $updateId): string
+    {
+        return $this->base($updateId) . '/maintenance.secret';
+    }
+
+    public function writeMaintenanceSecret(int $updateId, string $secret): void
+    {
+        $this->ensureDirectories($updateId);
+        $path = $this->maintenanceSecretFile($updateId);
+        $tmp = $path . '.tmp';
+        if (file_put_contents($tmp, $secret, LOCK_EX) === false || ! rename($tmp, $path)) {
+            @unlink($tmp);
+
+            throw new \RuntimeException('Не удалось сохранить секрет режима обслуживания.');
+        }
+        @chmod($path, 0600);
+    }
+
+    public function readMaintenanceSecret(int $updateId): ?string
+    {
+        $path = $this->maintenanceSecretFile($updateId);
+        if (! is_file($path)) {
+            return null;
+        }
+        $secret = trim((string) @file_get_contents($path));
+
+        return $secret !== '' ? $secret : null;
+    }
+
+    /** @param array<string, mixed> $meta */
+    public function writeUploadMeta(string $checksum, array $meta): void
+    {
+        $this->ensureDirectories(0);
+        $path = $this->uploadMeta($checksum);
+        $tmp = $path . '.tmp';
+        file_put_contents($tmp, json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), LOCK_EX);
+        rename($tmp, $path);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function readUploadMeta(string $checksum): ?array
+    {
+        $path = $this->uploadMeta($checksum);
+        if (! is_file($path)) {
+            return null;
+        }
+        $data = json_decode((string) @file_get_contents($path), true);
+
+        return is_array($data) ? $data : null;
+    }
+
+    public function writeManifestSnapshot(int $updateId, string $raw): void
+    {
+        $this->ensureDirectories($updateId);
+        $path = $this->manifestSnapshot($updateId);
+        $tmp = $path . '.tmp';
+        if (file_put_contents($tmp, $raw, LOCK_EX) === false || ! rename($tmp, $path)) {
+            @unlink($tmp);
+
+            throw new \RuntimeException('Не удалось сохранить снимок манифеста обновления.');
+        }
+    }
+
+    /** @return array<string, mixed>|null */
+    public function readManifestSnapshot(int $updateId): ?array
+    {
+        $path = $this->manifestSnapshot($updateId);
+        if (! is_file($path)) {
+            return null;
+        }
+        $data = json_decode((string) @file_get_contents($path), true);
+
+        return is_array($data) ? $data : null;
+    }
+
     /** Append-only журнал операций: переживает SIGKILL и недоступность БД. */
     public function journalFile(int $updateId): string
     {

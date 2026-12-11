@@ -35,12 +35,20 @@ final class ManifestVerifier
         }
     }
 
-    /** Подпись нужна только для ленты; ручная загрузка проверяется по sha256. */
+    /**
+     * Подпись обязательна для официального пакета. Неподписанный пакет
+     * принимается только при явном `updates.allow_unsigned=true` — это
+     * аварийный режим для установок без настроенного ключа, а не норма.
+     */
     public function verifySignature(ReleaseManifest $manifest): void
     {
         if ($manifest->signature === '') {
+            if ((bool) config('updates.allow_unsigned', false)) {
+                return;
+            }
+
             throw new AppError(
-                'Манифест релиза не подписан. Используйте ручную загрузку архива.',
+                'Манифест релиза не подписан. Официальный пакет должен быть подписан ключом релиза.',
                 'UPDATE_SIGNATURE_MISSING',
                 422,
             );

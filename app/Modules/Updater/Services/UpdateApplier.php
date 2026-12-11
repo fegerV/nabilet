@@ -31,7 +31,7 @@ final class UpdateApplier
         'artisan', 'composer.json', 'composer.lock', '.env.example', 'CHANGELOG.md', 'release.json',
     ];
 
-    private const PUBLIC_FILES = ['index.php', 'robots.txt', 'favicon.svg', 'installer-tailwind.js', 'maintenance.php'];
+    private const PUBLIC_FILES = ['index.php', 'robots.txt', 'favicon.svg', 'installer-tailwind.js', 'maintenance.php', 'emergency-restore.php'];
 
     public function __construct(
         private readonly UpdateStorage $storage,
@@ -53,7 +53,10 @@ final class UpdateApplier
             ]);
         }
 
-        $this->maintenanceOn();
+        // Секрет режима обслуживания — тот же, что выдан браузеру при старте
+        // обновления. Иначе администратор получал 503 на странице статуса и не
+        // видел прогресс до самого конца подмены.
+        $this->maintenanceOn($this->storage->readMaintenanceSecret($updateId));
 
         try {
             foreach (self::CODE_DIRS as $dir) {
@@ -92,6 +95,11 @@ final class UpdateApplier
      * При наличии журнала используется он. Для легасных обновлений без журнала
      * применяется консервативный фолбэк: восстанавливаем только то, что реально
      * лежит в backup, и НЕ удаляем файлы, чьих оригиналов нет.
+     *
+     * Если после отката остались неподтверждённые расхождения (нет копии
+     * оригинала, хэш восстановленного файла не совпадает с зафиксированным
+     * «до»), откат НЕ считается успешным: режим обслуживания остаётся
+     * включённым, бросается AppError с кодом UPDATE_RECOVERY_REQUIRED.
      */
     public function rollback(int $updateId, ?string $root = null): void
     {
@@ -105,12 +113,31 @@ final class UpdateApplier
             throw new AppError('Нет каталога отката для этого обновления.', 'UPDATE_NO_BACKUP', 422);
         }
 
+        $gaps = [];
         if ($entries !== []) {
             foreach ($entries as $entry) {
-                $this->restoreEntry($updateId, $entry, $base);
+                $gap = $this->restoreEntry($updateId, $entry, $base);
+                if ($gap !== null) {
+                    $gaps[] = $gap;
+                }
             }
         } else {
             $this->legacyRollback($base, $backup);
+        }
+
+        if ($gaps !== []) {
+            $this->journal->record($updateId, 'rollback', [
+                'status' => 'recovery_required',
+                'restored_entries' => count($entries),
+                'reasons' => array_values(array_unique($gaps)),
+            ]);
+
+            throw new AppError(
+                'Откат неполный: ' . implode('; ', array_values(array_unique($gaps)))
+                . '. Режим обслуживания не снят — требуется ручное восстановление.',
+                'UPDATE_RECOVERY_REQUIRED',
+                500,
+            );
         }
 
         $this->journal->record($updateId, 'rollback', [
@@ -122,17 +149,23 @@ final class UpdateApplier
     }
 
     /**
+     * Восстановить одну запись журнала.
+     *
      * @param  array<string, mixed>  $entry
+     * @return string|null  причина расхождения (gap) или null, если восстановлено
      */
-    private function restoreEntry(int $updateId, array $entry, string $base): void
+    private function restoreEntry(int $updateId, array $entry, string $base): ?string
     {
         $relative = (string) ($entry['path'] ?? '');
         if ($relative === '') {
-            return;
+            return null;
         }
         $target = $base . '/' . $relative;
         $backupPath = (string) ($entry['backup'] ?? '');
         $hadOriginal = ($entry['original_present'] ?? false) === true;
+        $expectedChecksum = isset($entry['checksum_before']) && is_string($entry['checksum_before'])
+            ? strtolower($entry['checksum_before'])
+            : null;
 
         if (! $hadOriginal) {
             // Файл/каталог появился в результате обновления — его можно удалить
@@ -143,7 +176,7 @@ final class UpdateApplier
                 @unlink($target);
             }
 
-            return;
+            return null;
         }
 
         if ($backupPath === '' || (! is_file($backupPath) && ! is_dir($backupPath))) {
@@ -155,7 +188,7 @@ final class UpdateApplier
                 'reason' => 'backup_missing',
             ]);
 
-            return;
+            return 'backup_missing: ' . $relative;
         }
 
         if (is_dir($backupPath)) {
@@ -168,13 +201,46 @@ final class UpdateApplier
                 throw new AppError('Не удалось восстановить каталог ' . $relative, 'UPDATE_ROLLBACK_FAILED', 500);
             }
 
-            return;
+            // Каталог тоже подтверждается: журнал хранит хэш содержимого «до».
+            // Без этой проверки откат считался успешным при частично
+            // восстановленном vendor/ или resources/.
+            if ($expectedChecksum !== null && is_dir($target)) {
+                $actual = strtolower($this->dirChecksum($target));
+                if (! hash_equals($expectedChecksum, $actual)) {
+                    $this->journal->record($updateId, 'rollback_gap', [
+                        'status' => 'warning',
+                        'path' => $relative,
+                        'reason' => 'checksum_mismatch',
+                    ]);
+
+                    return 'checksum_mismatch: ' . $relative;
+                }
+            }
+
+            return null;
         }
 
         $this->ensureDir(dirname($target));
         if (! copy($backupPath, $target)) {
             throw new AppError('Не удалось восстановить файл ' . $relative, 'UPDATE_ROLLBACK_FAILED', 500);
         }
+
+        // Проверка целостности восстановленного файла: хэш «до» зафиксирован
+        // в журнале при резервировании. Расхождение = неполный откат.
+        if ($expectedChecksum !== null && is_file($target)) {
+            $actual = strtolower(hash_file('sha256', $target));
+            if (! hash_equals($expectedChecksum, $actual)) {
+                $this->journal->record($updateId, 'rollback_gap', [
+                    'status' => 'warning',
+                    'path' => $relative,
+                    'reason' => 'checksum_mismatch',
+                ]);
+
+                return 'checksum_mismatch: ' . $relative;
+            }
+        }
+
+        return null;
     }
 
     /** Консервативный откат без журнала: только реально сохранённые оригиналы. */
@@ -221,10 +287,11 @@ final class UpdateApplier
         }
     }
 
-    public function maintenanceOn(): void
+    public function maintenanceOn(?string $secret = null): void
     {
+        $secret = $secret !== null && $secret !== '' ? $secret : bin2hex(random_bytes(32));
         $this->maintenance()->activate([
-            'secret' => bin2hex(random_bytes(32)),
+            'secret' => $secret,
             'time' => time(),
             'message' => 'Обновление системы. Пожалуйста, подождите.',
             'retry' => 30,

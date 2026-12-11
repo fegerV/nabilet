@@ -109,6 +109,32 @@ jobs:
             --version=${{ steps.version.outputs.value }} \
             --output-dir=release-artifacts
 
+      # Самодостаточный пакет ручного обновления собирается из ТОГО ЖЕ дерева,
+      # что и установочный архив: иначе версия, commit и vendor разъедутся.
+      # Манифест с картой SHA-256 лежит внутри ZIP и подписан тем же ключом.
+      - name: Build self-contained update package
+        shell: bash
+        run: |
+          set -e
+          mkdir -p release-artifacts-update
+          php scripts/build-hosting-zip.php \
+            --version=${{ steps.version.outputs.value }} \
+            --output-dir=release-artifacts-update \
+            --update-safe
+          ls -lh release-artifacts-update
+
+      # Проверяется именно тот ZIP, который получит администратор: подпись,
+      # карта файлов, целостность записей и отсутствие защищённых путей.
+      - name: Verify the update package before any publication
+        shell: bash
+        run: |
+          set -e
+          php tools/verify-update-package.php \
+            --package="release-artifacts-update/nabilet-update-${{ steps.version.outputs.value }}.zip" \
+            --expected-version=${{ steps.version.outputs.value }} \
+            --expected-commit="$GITHUB_SHA" \
+            --public-key=config/update-public.pem
+
       - name: Verify the built archive before any publication
         shell: bash
         run: |
@@ -123,6 +149,12 @@ jobs:
         with:
           name: hosting-release-${{ steps.version.outputs.value }}
           path: release-artifacts/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-package-${{ steps.version.outputs.value }}
+          path: release-artifacts-update/*
           if-no-files-found: error
 
   smoke:
@@ -339,6 +371,11 @@ jobs:
           name: hosting-release-${{ needs.package.outputs.version }}
           path: ${{ runner.temp }}/release-artifact
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: update-package-${{ needs.package.outputs.version }}
+          path: ${{ runner.temp }}/update-artifact
+
       - name: Derive public key from the release secret
         shell: bash
         env:
@@ -367,6 +404,11 @@ jobs:
             --expected-version="$VERSION" \
             --expected-commit="$GITHUB_SHA" \
             --public-key="$PUBLIC_KEY" $CHECK_SIGNATURE
+          php tools/verify-update-package.php \
+            --package="$RUNNER_TEMP/update-artifact/nabilet-update-$VERSION.zip" \
+            --expected-version="$VERSION" \
+            --expected-commit="$GITHUB_SHA" \
+            --public-key="$PUBLIC_KEY"
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -376,7 +418,7 @@ jobs:
           VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -e
-          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/release-artifact"/* \
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/release-artifact"/* "$RUNNER_TEMP/update-artifact"/* \
             --verify-tag \
             --title "NABILET $VERSION" \
-            --notes "Установочный архив для shared hosting. Распаковывать в каталог сайта на уровень выше public_html. SHA-256 — в .sha256, подпись и commit SHA — в manifest.json."
+            --notes "Два архива. Установка: nabilet-hosting-v$VERSION-*.zip — распаковать в каталог сайта на уровень выше public_html. Обновление: nabilet-update-$VERSION.zip — загрузить в «Админка → Обновления» и нажать «Установить»; версия, совместимость и SHA-256 берутся из подписанного manifest.json внутри архива."

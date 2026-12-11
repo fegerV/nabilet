@@ -24,6 +24,7 @@ final class UpdateStatus
     public const FAILED_AFTER_SWAP = 'failed_after_swap';
     public const ROLLING_BACK = 'rolling_back';
     public const ROLLED_BACK = 'rolled_back';
+    public const RECOVERY_REQUIRED = 'recovery_required';
     public const CANCELLED = 'cancelled';
 
     /** Статусы, в которых обновление занимает единственный слот. */
@@ -42,6 +43,7 @@ final class UpdateStatus
         self::FAILED,
         self::FAILED_AFTER_SWAP,
         self::ROLLED_BACK,
+        self::RECOVERY_REQUIRED,
         self::CANCELLED,
     ];
 
@@ -49,12 +51,12 @@ final class UpdateStatus
     private const TRANSITIONS = [
         self::PREPARING => [self::READY, self::FAILED, self::CANCELLED],
         self::READY => [self::APPLYING, self::FAILED, self::CANCELLED],
-        self::APPLYING => [self::MIGRATING, self::FAILED, self::FAILED_AFTER_SWAP],
+        self::APPLYING => [self::MIGRATING, self::FAILED, self::FAILED_AFTER_SWAP, self::RECOVERY_REQUIRED],
         self::MIGRATING => [self::VERIFYING, self::FAILED_AFTER_SWAP],
         self::VERIFYING => [self::DONE, self::FAILED_AFTER_SWAP, self::ROLLING_BACK],
-        self::FAILED_AFTER_SWAP => [self::ROLLING_BACK],
+        self::FAILED_AFTER_SWAP => [self::ROLLING_BACK, self::RECOVERY_REQUIRED],
         self::DONE => [self::ROLLING_BACK],
-        self::ROLLING_BACK => [self::ROLLED_BACK],
+        self::ROLLING_BACK => [self::ROLLED_BACK, self::RECOVERY_REQUIRED],
     ];
 
     public static function isActive(string $status): bool
@@ -87,6 +89,7 @@ final class UpdateStatus
             self::FAILED_AFTER_SWAP => 'Ошибка после начала замены файлов: проверьте состояние сайта',
             self::ROLLING_BACK => 'Откат к предыдущей версии',
             self::ROLLED_BACK => 'Откат завершён',
+            self::RECOVERY_REQUIRED => 'Откат неполный: требуется ручное восстановление',
             self::CANCELLED => 'Обновление отменено',
             default => 'Неизвестное состояние',
         };

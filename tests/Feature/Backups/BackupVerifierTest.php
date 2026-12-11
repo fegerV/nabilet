@@ -127,6 +127,48 @@ final class BackupVerifierTest extends TestCase
         }
     }
 
+    public function test_rejects_a_corrupted_archive_instead_of_trusting_the_directory(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'nabilet-backup-') ?: '';
+        $zip = new \ZipArchive();
+        $zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        // Несжимаемые данные: повреждение в потоке не маскируется deflate.
+        $zip->addFromString('db_nabilet.sql', str_repeat('INSERT INTO t VALUES (1);', 2000));
+        $zip->close();
+
+        $raw = (string) file_get_contents($path);
+        // Портим байт внутри данных записи, оставляя центральный каталог целым:
+        // именно так выглядит обрезанный/испорченный бэкап, который раньше
+        // проходил проверку «файл открывается, SQL внутри есть».
+        $offset = 60;
+        $raw[$offset] = chr(ord($raw[$offset]) ^ 0xFF);
+        file_put_contents($path, $raw);
+
+        try {
+            $result = (new BackupVerifier())->verify($path);
+            $this->assertFalse($result['ok'], 'повреждённый архив не должен считаться пригодной копией');
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    public function test_reports_entry_integrity_for_a_valid_archive(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'nabilet-backup-') ?: '';
+        $zip = new \ZipArchive();
+        $zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $zip->addFromString('db.sql', 'SELECT 1;');
+        $zip->addFromString('storage_public/a.bin', random_bytes(4096));
+        $zip->close();
+
+        try {
+            $result = (new BackupVerifier())->verify($path);
+            $this->assertTrue($this->check($result, 'crc'), json_encode($result, JSON_UNESCAPED_UNICODE));
+        } finally {
+            @unlink($path);
+        }
+    }
+
     /** @param array<string, mixed> $result */
     private function check(array $result, string $name): bool
     {
