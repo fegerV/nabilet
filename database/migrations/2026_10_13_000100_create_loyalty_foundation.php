@@ -137,11 +137,83 @@ return new class extends Migration
             // (`ck_notifications_status`). Blueprint CHECK на существующей
             // таблице не выражает, поэтому сырым DDL — как в остальных сплитах
             // словарей (013–017).
-            DB::statement(
-                'ALTER TABLE follow_notifications'
-                . " ADD CONSTRAINT ck_follow_notifications_status"
-                . " CHECK (status IN ('queued','sent','failed'))"
-            );
+            if (! $this->enforcesCheckConstraints()) {
+                $this->warn(
+                    "\n  ! SKIPPED ck_follow_notifications_status: сервер БД не\n"
+                    . "    исполняет CHECK (нужен MySQL 8.0.16+ / MariaDB 10.2.1+).\n"
+                    . "    Таблица follow_notifications создана, но словарь status\n"
+                    . "    держит только код. migrate:status покажет «Ran».\n\n"
+                );
+            } else {
+                DB::statement(
+                    'ALTER TABLE follow_notifications'
+                    . " ADD CONSTRAINT ck_follow_notifications_status"
+                    . " CHECK (status IN ('queued','sent','failed'))"
+                );
+            }
+        }
+    }
+
+    private function enforcesCheckConstraints(): bool
+    {
+        if (! in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            return false;
+        }
+
+        // Копия порога 8.0.16 / 10.2.1 здесь НАМЕРЕННАЯ: миграция — замороженный
+        // артефакт, её прогоняет и dependency-free гейт, поэтому классы приложения
+        // ей недоступны. Живой владелец правила — `Core\Support\DatabaseInvariants`.
+        //
+        // Проверки по имени драйвера НЕДОСТАТОЧНО: на MySQL 5.7 драйвер тоже
+        // «mysql», гард отвечал «да» серверу, который CHECK молча игнорирует, и
+        // миграция помечалась Ran, не создав ни одного инварианта. Этот же класс
+        // ошибки уже оставлял базу без 35 CHECK при зелёном migrate:status
+        // (шапка tools/verify-live.php).
+        $version = $this->serverVersion();
+
+        if ($version === '') {
+            return true;
+        }
+
+        $numeric = preg_replace('/[^0-9.].*$/', '', $version) ?? '';
+
+        if (stripos($version, 'mariadb') !== false) {
+            return version_compare($numeric, '10.2.1', '>=');
+        }
+
+        return version_compare($numeric, '8.0.16', '>=');
+    }
+
+    /** Версия сервера для порога CHECK; пустая строка — «неизвестна». */
+    private function serverVersion(): string
+    {
+        $row = DB::selectOne('select version() as srv_version');
+
+        return is_object($row) && property_exists($row, 'srv_version')
+            ? trim((string) $row->srv_version)
+            : '';
+    }
+
+    /**
+     * Предупреждение о пропущенном CHECK.
+     *
+     * STDERR существует только в CLI: под mod_cgi/FPM на шаред-хостинге
+     * константы STDERR нет, и fwrite(STDERR, ...) ронял установку фатальной
+     * ошибкой «Undefined constant STDERR» (TimeWeb, 2026-11-14). В веб-контексте
+     * предупреждение уходит в журнал с префиксом «Installer:».
+     */
+    private function warn(string $message): void
+    {
+        if (defined('STDERR')) {
+            fwrite(STDERR, $message);
+
+            return;
+        }
+
+        try {
+            \Illuminate\Support\Facades\Log::warning('Installer: ' . rtrim($message));
+        } catch (\Throwable) {
+            // нет журнала — не блокируем миграцию
         }
     }
 

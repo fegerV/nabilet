@@ -83,7 +83,42 @@ return new class extends Migration
      */
     private function enforcesCheckConstraints(): bool
     {
-        return in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true);
+        if (! in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            return false;
+        }
+
+        // Копия порога 8.0.16 / 10.2.1 здесь НАМЕРЕННАЯ: миграция — замороженный
+        // артефакт, её прогоняет и dependency-free гейт, поэтому классы приложения
+        // ей недоступны. Живой владелец правила — `Core\Support\DatabaseInvariants`.
+        //
+        // Проверки по имени драйвера НЕДОСТАТОЧНО: на MySQL 5.7 драйвер тоже
+        // «mysql», гард отвечал «да» серверу, который CHECK молча игнорирует, и
+        // миграция помечалась Ran, не создав ни одного инварианта. Этот же класс
+        // ошибки уже оставлял базу без 35 CHECK при зелёном migrate:status
+        // (шапка tools/verify-live.php).
+        $version = $this->serverVersion();
+
+        if ($version === '') {
+            return true;
+        }
+
+        $numeric = preg_replace('/[^0-9.].*$/', '', $version) ?? '';
+
+        if (stripos($version, 'mariadb') !== false) {
+            return version_compare($numeric, '10.2.1', '>=');
+        }
+
+        return version_compare($numeric, '8.0.16', '>=');
+    }
+
+    /** Версия сервера для порога CHECK; пустая строка — «неизвестна». */
+    private function serverVersion(): string
+    {
+        $row = DB::selectOne('select version() as srv_version');
+
+        return is_object($row) && property_exists($row, 'srv_version')
+            ? trim((string) $row->srv_version)
+            : '';
     }
 
     /**
