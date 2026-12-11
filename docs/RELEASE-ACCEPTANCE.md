@@ -54,7 +54,7 @@
 `.env`, есть `vendor/autoload.php` и собранный `dist/assets/`. В архиве
 обновления дополнительно нет `storage/`, `bootstrap/cache/`, `public_html/.htaccess`
 и файлов вне подписанной карты.
-Манифесты `releases/manifest.json` и `releases/manifest-update-safe.json`
+Манифесты `releases/manifest.json` и `releases/manifest-update.json`
 содержат тот же commit, SHA-256 и размер.
 `signed:false` — приватного ключа подписи нет; пакет принимается только при
 `NABILET_UPDATE_ALLOW_UNSIGNED=true`. Штатный путь — пересобрать с

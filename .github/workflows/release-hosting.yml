@@ -121,6 +121,9 @@ jobs:
             --version=${{ steps.version.outputs.value }} \
             --output-dir=release-artifacts-update \
             --update-safe
+          # Оба набора содержат manifest.json; в одном GitHub Release имена
+          # столкнутся. Манифест пакета обновления публикуется отдельным именем.
+          mv release-artifacts-update/manifest.json release-artifacts-update/manifest-update.json
           ls -lh release-artifacts-update
 
       # Проверяется именно тот ZIP, который получит администратор: подпись,
