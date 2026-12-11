@@ -1,6 +1,6 @@
 # Приёмочные испытания релизных архивов
 
-Дата: 2026-12-10 · Версия: 1.17.6 · Ветка: `fix/agent-integration-modes`
+Дата: 2026-12-11 · Версия: 1.17.7 · Ветка: `fix/manual-update-reliability`
 
 ## 1. Что собирается и публикуется
 
@@ -43,16 +43,19 @@
 - Версия без commit SHA не считается доказательством сборки
   (`get_release_identity`, `identified=false`).
 
-## 4. Финальные артефакты 1.17.6 (2026-12-10)
+## 4. Финальные артефакты 1.17.7 (2026-12-11)
 
 | Артефакт | Commit | SHA-256 | Проверка |
 |---|---|---|---|
-| `releases/nabilet-hosting-v1.17.6-20261210-172251.zip` | `6d1f48b1` | `fc3a7bee7d706da3d238eddd7afc9dfdd18c0e0e39298a5574785b33679a7b11` | `verify-release-artifact` ARTIFACT OK (8800 записей); release.json внутри = `1.17.6 / 6d1f48b1` |
-| `releases/nabilet-update-safe-v1.17.6-20261210-172321.zip` | `6d1f48b1` | `560423918cca7fc0ee8f0ba0bc55225026313f984dfcc0cc64d88bc24ef15d57` | `verify-release-artifact` ARTIFACT OK (8798 записей); release.json внутри = `1.17.6 / 6d1f48b1` |
+| `releases/nabilet-hosting-v1.17.7-20261211-132028.zip` | `b3bc4ef9` | `90294e9b8ffb5425bec4ffb9e04098e99d7229879d09137c629747f739ebba93` | `verify-release-artifact` ARTIFACT OK (8803 записи); release.json внутри = `1.17.7 / b3bc4ef9` |
+| `releases/nabilet-update-1.17.7.zip` | `b3bc4ef9` | `dd75f3abdf0a52a0e9e79690792275cc9dcc5d4de686f65153bc66773b4e12` | `verify-update-package` OK (8776 записей, 8775 файлов в карте, 76 миграций); внутри `manifest.json` schema 2 |
 
 Проверено по содержимому архивов: `release.json` с фактическим commit, нет
-`.env`, есть `vendor/autoload.php` и собранный `dist/assets/` (86 JS-чанков).
+`.env`, есть `vendor/autoload.php` и собранный `dist/assets/`. В архиве
+обновления дополнительно нет `storage/`, `bootstrap/cache/`, `public_html/.htaccess`
+и файлов вне подписанной карты.
 Манифесты `releases/manifest.json` и `releases/manifest-update-safe.json`
 содержат тот же commit, SHA-256 и размер.
-`signed:false` — приватного ключа подписи нет; автоматические обновления из
-ленты без подписи остаются заблокированными (проверка подписи не отключалась).
+`signed:false` — приватного ключа подписи нет; пакет принимается только при
+`NABILET_UPDATE_ALLOW_UNSIGNED=true`. Штатный путь — пересобрать с
+`NABILET_UPDATE_PRIVATE_KEY` и доставить `config/update-public.pem`.
