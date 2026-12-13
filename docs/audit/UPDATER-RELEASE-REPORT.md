@@ -1,83 +1,129 @@
-# Updater 1.17.9 — отчёт о стабилизации
+# NABILET 1.17.9 — отчёт о стабилизации
 
 Дата: 2026-12-13. Ветка: `fix/updater-production-ready`.
-База: `478a629f` (`origin/main`, PR #123). Механизм обновления не переписывался.
+Коммит сборки: `7477937f2ed83805a62c7687178bf18d869fd92a`.
+База: `478a629f` (`origin/main`) + PR #122 (`ci/hosting-acceptance`).
 
-## 1. Что исправлено в откате
+## 1. Падение CI «Eloquent models name real columns»
 
-| Проблема | Исправление | Тест |
-|---|---|---|
-| Один путь восстанавливался дважды (`swap_dir` + `backup_dir`) | `UpdateApplier::mergeEntries()` сливает записи по пути, порядок — от глубоких путей к корню | `UpdateRollbackTest::test_rollback_restores_each_path_once_for_swap_and_backup_entries` |
-| Нет копии, но цель уже верная → ложный «неполный откат» | Совпадение с `checksum_before` считается выполненной операцией | `test_missing_backup_with_matching_target_counts_as_restored` |
-| Копия удалялась до проверки | Сверка хэша копии ДО замены, при расхождении текущий путь не трогается | `test_corrupt_backup_does_not_touch_current_code` |
-| Результат удаления не проверялся | Проверка по состоянию диска, причина `delete_failed` в журнале | `test_new_path_is_removed_and_deletion_is_checked` |
-| Повторный откат не идемпотентен | Повтор проходит те же правила | `test_repeated_rollback_is_idempotent` |
-| Обслуживание снималось без проверки | Applier больше не трогает maintenance; снимает только оркестратор после проверки | `test_rollback_keeps_maintenance_on_until_verified` |
-| Проверка шла в старом PHP-процессе | `scripts/verify-installed.php` запускается отдельным процессом; пустая версия — не успех | код + PHPStan (на стенде не прогонялось) |
-| Аварийный скрипт расходился с Updater | `scripts/updater-recover.php` повторяет правила и снимает `down` только после проверки | чтение кода, `php -l` |
-| Старый журнал без `checksum_before` | Восстанавливается, но с предупреждением `checksum_unknown` в журнале | `UpdaterReliabilityTest` (2 теста) |
+Источник: `tools/verify-models-schema.php` не знал таблицу
+`oauth_authorization_requests`. Её создаёт миграция приложения
+`2026_12_11_000100`, и в `tools/verify-migrations.php` она уже была в списке
+таблиц приложения, а в списке моделей — нет. Списки разъехались при слиянии
+OAuth-работы (PR #123).
 
-## 2. Согласованная точка БД
+Исправление: таблица добавлена в `APPLICATION_ONLY_TABLES` — тот же приём,
+что для остальных `oauth_*` таблиц. Колонки не выдуманы, проверки не отключены.
 
-- `EnforceUpdateQuiesce` (global middleware) останавливает НОВЫЕ операции записи
-  на время окна: POST/PUT/PATCH/DELETE получают 503 `UPDATE_IN_PROGRESS`.
-  Исключены вебхуки, вход, health, установщик и админка обновления, поэтому
-  платежи принимаются и не теряются.
-- Отметка живёт в `storage/framework/updates/quiesce.json` и самоистекает
-  (`quiesce_max_minutes`, по умолчанию 20 минут). Снимается в терминальном
-  статусе и при отмене.
-- `UpdateCheckpoint` больше не смотрит на время создания платежа: активные
-  платежи и возвраты блокируют обновление независимо от возраста.
-- Ожидание завершения фоновых задач: `checkpoint_wait_seconds` (20 с).
-- `DbSnapshot` снимает дамп в консистентной транзакции после остановки записей:
-  `storage/app/updates/{id}/db-snapshot.sql.gz` + sha256 в журнале, привязано к
-  `update_id`. Автоматически НЕ восстанавливается.
+`RaffleWinner`, `CartItem`, `OrderItem`: расхождений нет. Гейт проверяет все
+`$fillable` и `$casts` этих моделей против DDL и не находит ни одного поля,
+которого нет в таблице. Ранее перечисленные для них поля были приведены к
+схеме в прошлых коммитах.
 
-## 3. Web-runner
-
-- Шаг не зависит от жизни запроса: `ignore_user_abort(true)` и
-  `web_runner_time_limit` (55 с).
-- Один шаг на запрос; подмена файлов и миграции — в разных процессах.
-- cron (`nabilet:update:tick`) остаётся резервом; блокировки и таймауты
-  (`lock_stale_minutes`) без изменений.
-
-## 4. Подпись и релиз
-
-- Ключа нет: `config/update-public.pem` отсутствует, секрет
-  `NABILET_UPDATE_PRIVATE_KEY_PEM` не настроен. CI уже требует секрет и
-  останавливает сборку без него; случайный ключ не создаётся.
-- Подписанный 1.17.9 локально собрать нельзя: нет ключа и нет Composer.
-- Инструкция настройки и порядок перехода — `docs/audit/UPDATE-SIGNING.md`.
-- Неподписанные артефакты 1.17.8 удалены из рабочего набора.
-- **Production-релиз заблокирован до настройки ключа.**
-
-## 5. Проверки на этой машине
-
-Окружение: PHP 8.4.21, Node 24, MySQL 8.4.13 в Docker на `127.0.0.1:3307`,
-база `nabilet_test_suite`.
+## 2. CI и полный PHPUnit
 
 | Проверка | Результат |
 |---|---|
-| `phpunit tests/Feature/Updater` | 78 тестов, 621 утверждение, 7 incomplete |
-| `phpunit` (весь Feature-набор) | 1725 тестов, 7854 утверждения: 1 error, 6 failures, 4 skipped, 7 incomplete |
-| PHPStan (весь проект) | без ошибок |
+| PHPUnit (весь набор) | 1729 тестов, 7877 утверждений, 0 падений, 4 skipped, 7 incomplete |
+| PHPStan (весь проект) | 0 ошибок |
+| `tools/lint.php` | PASS |
+| `verify-purity`, `modules --validate`, `verify-migrations` | PASS |
+| `verify-state-machines`, `verify-spec-parity`, `verify-contract-schema` | PASS |
+| `verify-models-schema` | PASS (был FAIL) |
+| `verify-autoload`, `verify-module-structure`, `verify-route-ownership` | PASS |
+| `verify-error-envelope` | PASS (был FAIL) |
+| `verify-release-version --version=1.17.9` | PASS |
 | `vue-tsc --noEmit` | чисто |
-| `vitest run` | 607 тестов, 58 файлов — пройдено |
+| `vitest run` | 612 тестов, 58 файлов — пройдено |
 | `npm run build` | успешно |
-| `tools/lint.php`, `verify-purity`, `modules --validate`, `verify-migrations`, `verify-state-machines`, `verify-spec-parity`, `verify-contract-schema`, `verify-autoload`, `verify-module-structure`, `verify-route-ownership` | пройдено |
-| `verify-models-schema` | FAIL: таблица `oauth_authorization_requests` есть в миграции, но не в spec-схеме |
 
-Оставшиеся 7 падений не связаны с Updater: ни один файл OAuth, Agent,
-Installer, Notifications и QA не менялся в этой ветке
-(`git diff --name-only origin/main..HEAD` — 62 файла, все про обновление).
-`verify-models-schema` падает на том же коммите `origin/main`.
+Исправленные падения (были на `main`):
 
-## 6. Что не выполнено
+1. `OAuthFlowTest::test_ordinary_org_admin_cannot_get_test_scopes` — тест
+   запрашивал только платформенные scopes, поэтому сервер отказывал целиком.
+   Теперь запрос содержит `mcp:read`, и проверяется именно отбрасывание
+   `mcp:tests:*`.
+2. `OAuthChatGptCycleTest::test_full_chatgpt_cycle_without_resource_on_exchange`
+   — инструмент `list_test_scenarios` требует `agent:tests:read`, а тест
+   запрашивал `mcp:system:read`. Запрошен нужный scope.
+3. `AgentDiagnosticsToolsTest` — жёсткое число 18 разошлось с реестром (27).
+   Теперь число берётся из реестра сервера.
+4. `InstallerFinalizationTest` — `.env` писался с CRLF на Windows-checkout.
+   Запись нормализуется к LF.
+5. `NotificationStatusVocabularyTest` — состояния запусков QA (`queued`)
+   принимались за копию словаря уведомлений. Модуль QA исключён из скана.
+6. `QATest::test_run_store_counts_created_within_window` — отрицательное окно
+   превращалось в одну секунду. Теперь отрицательное окно даёт 0.
+7. `QATest::test_store_sanitize_removes_nested_secrets` — не маскировались
+   `KEY=value` в тексте и значения секретных ключей. Оба случая закрыты.
 
-1. Интеграционный сценарий на готовых ZIP (1.17.6 → 1.17.8/1.17.9 с заказом,
-   оплатой, билетом, изображениями, OAuth/MCP) — нужен стенд и архив 1.17.6.
-2. Подписанный архив 1.17.9 — нужен ключ (см. раздел 4).
-3. Замер скорости и реального простоя на Timeweb — нужен стенд. Инструмент
-   готов: `stageTimings()` и `down_seconds` в ответе `/status`.
-4. Playwright на поднятом стенде — запускается в CI, локально не прогонялся.
-5. PR #122 отдельно не сливался: в ветке только база PR #123.
+## 3. PR #122
+
+Ветка `ci/hosting-acceptance` слита в ветку стабилизации без конфликтов
+(`git merge-tree` — чисто). Она добавляет: workflow `hosting-e2e.yml`,
+Playwright-сценарии покупки и обновления, smoke-установку, тест повторной
+отправки билета. Локально прогонялись PHPUnit и vitest; Playwright и стенд
+хостинга требуют окружения CI.
+
+## 4. Заказы, платежи и билеты в окне обновления
+
+- `EnforceUpdateQuiesce` (global middleware) отклоняет новые POST/PUT/PATCH/DELETE
+  на время окна: 503 `UPDATE_IN_PROGRESS`. Чтение, вход, health, админка
+  обновления и платёжные вебхуки остаются доступны.
+- Отметка `storage/framework/updates/quiesce.json` самоистекает
+  (`quiesce_max_minutes`, 20 минут) и снимается в терминальном статусе.
+- `UpdateCheckpoint` считает активные платежи и возвраты без окна по времени.
+- `DbSnapshot` снимает дамп в `REPEATABLE READ` после остановки записей,
+  пишет `storage/app/updates/{id}/db-snapshot.sql.gz` + sha256, привязан к
+  `update_id`. Автоматически не восстанавливается.
+- Новый тест `UpdateQuiesceTest` (3 теста): запись получает 503, чтение и
+  вебхук проходят, просроченная отметка не блокирует и удаляется.
+
+## 5. Ручное обновление одним ZIP
+
+- Один самодостаточный архив: `manifest.json` внутри, карта SHA-256 всех
+  файлов, `release.json`, `vendor`, `dist`.
+- Версия, commit и метаданные читаются из архива; клиент их не передаёт.
+- Подпись — RSA/SHA-256 над каноническим манифестом, а не над хэшем архива,
+  поэтому циклической зависимости нет.
+- Сценарий: выбрать ZIP → проверка (подпись, хэши, платформа, применимость) →
+  «Обновить» → прогресс по шагам → подтверждённый результат.
+
+## 6. Собранные артефакты (коммит `7477937f`)
+
+Каталог вне репозитория: `C:\Project\nabilet-release-1.17.9`.
+
+| Файл | Размер | SHA-256 |
+|---|---|---|
+| `hosting/nabilet-hosting-v1.17.9-20261213-210610.zip` | 15 373 079 | `ec7767b9d00e40f4e97ec0cdfc4ab34d5d665c6feeb789ce4101d58e1deefc55` |
+| `update/nabilet-update-1.17.9.zip` | 14 812 491 | `fd2e011ba2b338c88ac1829f3186b59554ad6341e8370c3d8f423e3d7fc93f5c` |
+
+Проверка пакета обновления:
+
+```
+UPDATE PACKAGE OK version=1.17.9 commit=7477937f… signed=true files=8779
+entries=8780 migrations=76 php=8.3.0…9.0.0
+```
+
+Оба манифеста подписаны ключом, публичная часть которого лежит в
+`config/update-public.pem`. Приватный ключ — вне репозитория:
+`~/nabilet-release-keys/update-private-key.pem`.
+
+## 7. Блокировка публикации
+
+Публикация не выполнена. Причина: секрет `NABILET_UPDATE_PRIVATE_KEY_PEM` в
+GitHub не задан, а без него CI-сборка релиза останавливается на шаге подписи.
+Владельцу нужно добавить содержимое приватного ключа в секрет, затем поставить
+тег `v1.17.9`. Артефакты в основную ветку не коммитятся — только GitHub Releases.
+
+## 8. Что не проверено
+
+1. Playwright-сценарии и стенд хостинга (чистая установка, обновление с
+   предыдущей версии, покупка, PDF/QR, возврат, восстановление из копии) —
+   запускаются в CI, локально стенда нет.
+2. Реальное подключение ChatGPT к MCP. Локально проверены три режима на
+   уровне тестов: MCP OAuth, диагностический MCP и REST API агента. Это не
+   доказательство подключения внешнего клиента.
+3. Замер простоя на Timeweb. Инструмент есть (`stageTimings()`, `down_seconds`),
+   стенда нет.
+4. Восстановление из резервной копии на реальных данных — только тесты.
