@@ -107,6 +107,38 @@ final class UpdatePreflightTest extends TestCase
         $this->assertFalse($preflight->hasFreshLocalFullBackup());
     }
 
+    public function test_required_bytes_rejects_an_unknown_archive_size(): void
+    {
+        $need = $this->preflight(new HostChecks())->requiredBytes($this->manifest(0), null);
+
+        // Нулевой архив больше не даёт «проверка пройдена»: место неизвестно.
+        $this->assertSame(0, $need['archive']);
+        $this->assertSame(0, $need['total']);
+    }
+
+    public function test_required_bytes_uses_the_measured_upload_size(): void
+    {
+        $need = $this->preflight(new HostChecks())->requiredBytes(
+            $this->manifest(0),
+            ['size' => 14_790_849, 'unpacked' => 45_790_370],
+        );
+
+        $this->assertSame(14_790_849, $need['archive']);
+        $this->assertSame(45_790_370, $need['staging']);
+        $this->assertGreaterThan($need['archive'], $need['total']);
+    }
+
+    public function test_required_bytes_prefers_the_measured_upload_over_the_manifest_size(): void
+    {
+        $need = $this->preflight(new HostChecks())->requiredBytes(
+            $this->manifest(1000),
+            ['size' => 5000, 'unpacked' => 0],
+        );
+
+        $this->assertSame(5000, $need['archive']);
+        $this->assertSame(32 * 1024 * 1024, $need['staging']);
+    }
+
     private function preflight(HostChecks $host): UpdatePreflight
     {
         return new UpdatePreflight(

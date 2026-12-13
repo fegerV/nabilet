@@ -54,6 +54,12 @@ final class UpdatePreflight
 
         $disk = $this->host->diskSpace();
         $need = $this->requiredBytes($manifest, $package);
+        if ($need['archive'] <= 0) {
+            // Нулевой размер архива раньше давал «проверку пройдена»: место
+            // считалось по мусорной оценке, а подмена начиналась без
+            // возможности доказать, что архив вообще помещается.
+            $problems[] = 'Не удалось определить размер архива обновления: проверка свободного места невозможна. Загрузите пакет заново.';
+        }
         if ((string) $disk['status'] === 'error') {
             $problems[] = 'Не удалось определить свободное место на диске.';
         } elseif (! isset($disk['free_bytes'])) {
@@ -127,11 +133,14 @@ final class UpdatePreflight
      * @param  array<string, mixed>|null  $package
      * @return array{archive: int, staging: int, backup: int, headroom: int, total: int}
      */
-    private function requiredBytes(ReleaseManifest $manifest, ?array $package): array
+    public function requiredBytes(ReleaseManifest $manifest, ?array $package): array
     {
-        $archive = max(0, $manifest->sizeBytes);
-        if ($archive <= 0 && $package !== null) {
-            $archive = max(0, (int) ($package['size'] ?? 0));
+        // Приоритет — фактически загруженный файл: его размер сервер измерил
+        // сам. Подписанный размер манифеста используется как резерв, потому что
+        // для ленты файла на диске ещё нет.
+        $archive = $package !== null ? max(0, (int) ($package['size'] ?? 0)) : 0;
+        if ($archive <= 0) {
+            $archive = max(0, $manifest->sizeBytes);
         }
 
         $staging = $package !== null ? max(0, (int) ($package['unpacked'] ?? 0)) : 0;
@@ -144,6 +153,11 @@ final class UpdatePreflight
         $backup = $this->latestBackupBytes();
         if ($backup <= 0) {
             $backup = max(64 * 1024 * 1024, $archive * 3);
+        }
+        if ($archive <= 0) {
+            // Неизвестный архив: оценку не выдаём, чтобы не пропустить подмену
+            // при нехватке места. `check()` превратит это в блокирующую ошибку.
+            return ['archive' => 0, 'staging' => 0, 'backup' => 0, 'headroom' => 0, 'total' => 0];
         }
 
         $headroom = max(0, (int) config('updates.disk_headroom_bytes', 64 * 1024 * 1024));

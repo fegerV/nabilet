@@ -89,6 +89,8 @@ interface UpdateStatus {
   can_rollback: boolean
   maintenance?: boolean
   steps?: Stage[]
+  installed_commit?: string | null
+  timings?: { down_seconds?: number | null; total_seconds?: number | null } | null
 }
 
 interface HistoryItem {
@@ -579,10 +581,20 @@ onUnmounted(stopPolling)
         <p class="text-base font-semibold text-content">
           Система успешно обновлена до версии {{ status.target_version }}
         </p>
-        <dl class="mt-3 grid gap-3 text-xs text-muted sm:grid-cols-3">
+        <dl class="mt-3 grid gap-3 text-xs text-muted sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <dt class="text-subtle">Длительность</dt>
             <dd class="mt-0.5 text-sm text-content">{{ durationLabel(status.duration_seconds) }}</dd>
+          </div>
+          <div>
+            <dt class="text-subtle">Сайт был недоступен</dt>
+            <dd class="mt-0.5 text-sm text-content">{{ durationLabel(status.timings?.down_seconds) }}</dd>
+          </div>
+          <div>
+            <dt class="text-subtle">Commit</dt>
+            <dd class="mt-0.5 font-mono text-xs text-content" :title="status.installed_commit || ''">
+              {{ status.installed_commit ? status.installed_commit.slice(0, 12) : 'не определён' }}
+            </dd>
           </div>
           <div>
             <dt class="text-subtle">Резервная копия</dt>

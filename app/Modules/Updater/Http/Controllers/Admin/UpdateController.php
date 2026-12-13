@@ -177,6 +177,10 @@ final class UpdateController extends Controller
         $data = $update->toAdminArray();
         $data['maintenance'] = app(MaintenanceMode::class)->active();
         $data['steps'] = $this->orchestrator->stepProgress($update);
+        $data['timings'] = $this->orchestrator->stageTimings($update);
+        // Фактический commit установленного кода: без него «обновлено» нельзя
+        // сверить с релизом, который собирали в CI.
+        $data['installed_commit'] = app(\Nabilet\Modules\System\Services\InstalledRelease::class)->identity()['commit'];
 
         return response()->json(['data' => $data]);
     }

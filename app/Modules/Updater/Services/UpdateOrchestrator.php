@@ -42,6 +42,7 @@ final class UpdateOrchestrator
         private readonly UpdateApplier $applier,
         private readonly HealthProbe $probe,
         private readonly LocalBackupStatus $localBackup,
+        private readonly UpdateCheckpoint $checkpoint,
     ) {
     }
 
@@ -722,6 +723,16 @@ final class UpdateOrchestrator
     /** @return array{handled: bool, status: string, message: string} */
     private function apply(SystemUpdate $update): array
     {
+        // Согласованная точка БД ДО подмены: незавершённая оплата, входящий
+        // вебхук или DDL в чужом процессе превратили бы обновление в смесь
+        // старой и новой схемы. Здесь ещё не поздно отказаться без простоя.
+        $checkpoint = $this->checkpoint->capture((int) $update->id);
+        if (! $checkpoint['ok']) {
+            $this->fail($update, implode(' ', $checkpoint['problems']), false);
+
+            return ['handled' => true, 'status' => UpdateStatus::FAILED, 'message' => 'Нет согласованной точки БД'];
+        }
+
         // Отдельный статус до подмены нужен, чтобы при сбое тик знал: файлы уже
         // тронуты, и надо оставить сайт в режиме обслуживания до ручного разбора.
         $this->transition($update, UpdateStatus::APPLYING, 'swapping');
@@ -1090,6 +1101,79 @@ final class UpdateOrchestrator
         $update->step = $step;
         $update->save();
         $this->writeState($update);
+
+        // Длительность этапов нужна для отчёта и для поиска узкого места на
+        // дешёвом хостинге. Время пишется в журнал, а не в память процесса:
+        // каждый этап живёт в отдельном запуске PHP.
+        if ($update->started_at !== null) {
+            $this->journal->record((int) $update->id, 'stage', [
+                'status' => 'done',
+                'name' => $step,
+                'to_status' => $to,
+                'at' => now()->toIso8601String(),
+                'elapsed_seconds' => max(0, now()->getTimestamp() - $update->started_at->getTimestamp()),
+            ]);
+        }
+    }
+
+    /**
+     * Длительность каждого этапа и общая длительность простоя.
+     *
+     * @return array{total_seconds: int|null, down_seconds: int|null, stages: list<array<string, mixed>>}
+     */
+    public function stageTimings(SystemUpdate $update): array
+    {
+        $stages = [];
+        $previous = null;
+        foreach ($this->journal->entries((int) $update->id) as $entry) {
+            if (($entry['op'] ?? '') !== 'stage') {
+                continue;
+            }
+            $at = isset($entry['at']) ? (string) $entry['at'] : null;
+            $timestamp = $at !== null ? strtotime($at) : false;
+            $elapsed = (int) ($entry['elapsed_seconds'] ?? 0);
+            $stages[] = [
+                'name' => (string) ($entry['name'] ?? ''),
+                'at' => $at,
+                'duration_seconds' => $previous !== null && $timestamp !== false ? max(0, $timestamp - $previous) : null,
+                'elapsed_seconds' => $elapsed,
+            ];
+            if ($timestamp !== false) {
+                $previous = $timestamp;
+            }
+        }
+
+        return [
+            'total_seconds' => $update->durationSeconds(),
+            'down_seconds' => $this->maintenanceSeconds($update),
+            'stages' => $stages,
+        ];
+    }
+
+    /** Сколько длился простой (от включения режима обслуживания до снятия). */
+    private function maintenanceSeconds(SystemUpdate $update): ?int
+    {
+        $started = null;
+        $finished = null;
+        foreach ($this->journal->entries((int) $update->id) as $entry) {
+            if ((string) ($entry['op'] ?? '') !== 'stage') {
+                continue;
+            }
+            $at = isset($entry['at']) ? strtotime((string) $entry['at']) : false;
+            if ($at === false) {
+                continue;
+            }
+            // Простой начинается с подмены файлов и кончается снятием режима
+            // обслуживания (переход в DONE). Подготовка идёт без простоя.
+            if ($started === null && (string) ($entry['name'] ?? '') === 'swapping') {
+                $started = $at;
+            }
+            if ($started !== null && (string) ($entry['to_status'] ?? '') === \Nabilet\Modules\Updater\Domain\UpdateStatus::DONE) {
+                $finished = $at;
+            }
+        }
+
+        return $started !== null && $finished !== null ? max(0, $finished - $started) : null;
     }
 
     private function writeState(SystemUpdate $update): void
