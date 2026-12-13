@@ -137,7 +137,8 @@ try {
             $zip->close();
             fail('не удалось прочитать оглавление архива.');
         }
-        $mode = ((int) ($stat['external_attributes'] ?? 0) >> 16) & 0170000;
+        $attrs = (int) ($stat['external_attributes'] ?? 0);
+        $mode = ($attrs >> 16) & 0170000;
         if ($mode === 0120000) {
             $zip->close();
             fail('в архиве есть символическая ссылка: ' . $name);
@@ -191,7 +192,7 @@ try {
     if ($manifest->signature === '') {
         if (! $allowUnsigned) {
             $zip->close();
-            fail('манифест не подписан.');
+            fail('манифест не подписан. Пакет подходит только для ручной загрузки при NABILET_UPDATE_ALLOW_UNSIGNED=1; для публикации Production нужен секрет NABILET_UPDATE_PRIVATE_KEY_PEM и шаг подписи в CI.');
         }
     } else {
         if ($publicKeyPath === null || ! is_file($publicKeyPath)) {

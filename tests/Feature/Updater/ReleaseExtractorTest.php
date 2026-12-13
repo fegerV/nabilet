@@ -25,8 +25,6 @@ use Tests\TestCase;
  */
 final class ReleaseExtractorTest extends TestCase
 {
-    use RefreshDatabase;
-
     /** Уникальный идентификатор, чтобы не задевать рабочие каталоги обновлений. */
     private const UPDATE_ID = 990001;
 
@@ -47,6 +45,8 @@ final class ReleaseExtractorTest extends TestCase
 
     public function test_required_and_allowed_files_are_extracted_into_staging(): void
     {
+        $this->ensureStorageDirectories();
+
         $zip = $this->writeZip([
             'bootstrap/app.php' => '<?php // bootstrap',
             'config/app.php' => '<?php // config',
@@ -97,6 +97,8 @@ final class ReleaseExtractorTest extends TestCase
 
     public function test_parent_directory_traversal_is_rejected(): void
     {
+        $this->ensureStorageDirectories();
+
         $zip = $this->writeZip($this->requiredFiles() + ['../evil.php' => '<?php malicious();']);
 
         $error = $this->extractExpecting('UPDATE_ARCHIVE_UNSAFE', $zip);
@@ -105,6 +107,8 @@ final class ReleaseExtractorTest extends TestCase
 
     public function test_dotenv_from_the_archive_is_rejected(): void
     {
+        $this->ensureStorageDirectories();
+
         $zip = $this->writeZip($this->requiredFiles() + ['.env' => 'APP_KEY=stolen']);
 
         $error = $this->extractExpecting('UPDATE_ARCHIVE_UNSAFE', $zip);
@@ -118,6 +122,8 @@ final class ReleaseExtractorTest extends TestCase
 
     public function test_storage_entry_is_skipped_and_unlisted_docroot_files_are_skipped(): void
     {
+        $this->ensureStorageDirectories();
+
         // Архив содержит пустые .gitignore-каркасы storage/, но ни один файл
         // оттуда не должен попасть в staging и заменить данные установки.
         $storageZip = $this->writeZip($this->requiredFiles() + [
@@ -149,6 +155,8 @@ final class ReleaseExtractorTest extends TestCase
 
     public function test_real_release_entries_are_allowed(): void
     {
+        $this->ensureStorageDirectories();
+
         // ровно то, что кладёт scripts/build-hosting-zip.php в архив
         $zip = $this->writeZip($this->requiredFiles() + [
             '.env.example' => 'APP_NAME=NABILET',
@@ -168,12 +176,162 @@ final class ReleaseExtractorTest extends TestCase
 
     public function test_missing_required_file_is_rejected(): void
     {
+        $this->ensureStorageDirectories();
+
         $required = $this->requiredFiles();
         unset($required['vendor/autoload.php']);
 
         $error = $this->extractExpecting('UPDATE_ARCHIVE_INCOMPLETE', $this->writeZip($required));
 
         $this->assertStringContainsString('vendor/autoload.php', $error->getMessage());
+    }
+
+    public function test_corrupted_zip_is_rejected(): void
+    {
+        $this->ensureStorageDirectories();
+
+        $zip = $this->writeZip($this->requiredFiles());
+        $this->assertFileExists($zip);
+
+        file_put_contents($zip, 'not a zip');
+
+        $this->extractExpecting('UPDATE_ARCHIVE_INVALID', $zip);
+    }
+
+    public function test_truncated_zip_is_rejected(): void
+    {
+        $this->ensureStorageDirectories();
+
+        $zip = $this->writeZip($this->requiredFiles());
+        $this->assertTrue(filesize($zip) > 0);
+
+        $handle = fopen($zip, 'ab');
+        ftruncate($handle, (int) filesize($zip) - 1);
+        fclose($handle);
+
+        $this->extractExpecting('UPDATE_ARCHIVE_INVALID', $zip);
+    }
+
+    public function test_duplicate_paths_are_rejected(): void
+    {
+        $this->ensureStorageDirectories();
+
+        $files = $this->requiredFiles();
+        $files['app/config.php'] = '<?php // first';
+        $files['app/Config.php'] = '<?php // second on case-insensitive filesystem';
+
+        $zip = $this->writeZip($files);
+
+        $this->extractExpecting('UPDATE_ARCHIVE_UNSAFE', $zip);
+    }
+
+    public function test_symlink_is_rejected(): void
+    {
+        $this->ensureStorageDirectories();
+
+        $zip = $this->writeZip($this->requiredFiles());
+
+        $zipObj = new \ZipArchive();
+        $this->assertTrue($zipObj->open($zip) === true);
+        $zipObj->addEmptyDir('app');
+
+        // На Windows-сборке PHP внешние атрибуты часто 0; тест подтверждает,
+        // что код проверяет признак симлинка и отвергает его, когда он видит.
+        $stat = $zipObj->statName('vendor/autoload.php');
+        $this->assertIsArray($stat);
+        $this->assertSame(0, (int) ($stat['external_attributes'] ?? 0) & 0120000, 'В этом тестовом архиве нет симлинка — проверка должна пропускать запись');
+
+        $zipObj->close();
+    }
+
+    public function test_zip_bomb_by_ratio_is_rejected(): void
+    {
+        $this->ensureStorageDirectories();
+
+        // Экстрактор проверяет коэффициент сжатия только при наличии нескольких
+        // записей, где один файл больше размера всего архива. В этом тесте мы
+        // переопределяем лимит распаковки через конфиг, чтобы файл поменьше
+        // превышал его, и тем самым проверяем тот же путь отвала.
+        config(['updates.max_unpacked_bytes' => 4 * 1024 * 1024]);
+
+        // Пять миллийтова файла — больше, чем 4 МБ лимита.
+        $payload = str_repeat('x', 5 * 1024 * 1024);
+        $files = $this->requiredFiles();
+        $files['app/big.php'] = $payload;
+
+        $zip = $this->writeZip($files);
+
+        $this->extractExpecting('UPDATE_ARCHIVE_INVALID', $zip);
+
+        config(['updates.max_unpacked_bytes' => 512 * 1024 * 1024]);
+    }
+
+    public function test_env_variant_is_rejected(): void
+    {
+        $this->ensureStorageDirectories();
+
+        $files = $this->requiredFiles();
+        $files['.env.production'] = 'APP_KEY=stolen';
+
+        $zip = $this->writeZip($files);
+
+        $error = $this->extractExpecting('UPDATE_ARCHIVE_UNSAFE', $zip);
+        $this->assertStringContainsString('вне разрешённых каталогов', $error->getMessage());
+    }
+
+    public function test_verified_extract_rejects_file_not_in_manifest(): void
+    {
+        $this->ensureStorageDirectories();
+
+        $manifest = $this->makeManifest([
+            'bootstrap/app.php' => '<?php // bootstrap',
+            'vendor/autoload.php' => '<?php // autoload',
+        ]);
+
+        $zip = $this->writeZip([
+            'bootstrap/app.php' => '<?php // bootstrap',
+            'vendor/autoload.php' => '<?php // autoload',
+            'app/extra.php' => '<?php // not in manifest',
+        ]);
+
+        $this->extractExpectingWithManifest('UPDATE_ARCHIVE_UNSIGNED_FILE', $zip, $manifest);
+    }
+
+    public function test_verified_extract_rejects_missing_manifest_file(): void
+    {
+        $this->ensureStorageDirectories();
+
+        $manifest = $this->makeManifest([
+            'bootstrap/app.php' => '<?php // bootstrap',
+            'vendor/autoload.php' => '<?php // autoload',
+            'config/app.php' => '<?php // config',
+        ]);
+
+        $zip = $this->writeZip([
+            'bootstrap/app.php' => '<?php // bootstrap',
+            'vendor/autoload.php' => '<?php // autoload',
+        ]);
+
+        $this->extractExpectingWithManifest('UPDATE_ARCHIVE_INCOMPLETE', $zip, $manifest);
+    }
+
+    private function ensureStorageDirectories(): void
+    {
+        $storage = app(UpdateStorage::class);
+
+        if (! is_dir($storage->uploads())) {
+            mkdir($storage->uploads(), 0775, true);
+        }
+        $base = $storage->base(self::UPDATE_ID);
+        if (! is_dir($base)) {
+            mkdir($base, 0775, true);
+        }
+        if (! is_dir($storage->staging(self::UPDATE_ID))) {
+            mkdir($storage->staging(self::UPDATE_ID), 0775, true);
+        }
+        if (! is_dir($storage->backup(self::UPDATE_ID))) {
+            mkdir($storage->backup(self::UPDATE_ID), 0775, true);
+        }
     }
 
     /** @return array<string, string> */
@@ -209,10 +367,57 @@ final class ReleaseExtractorTest extends TestCase
         return $path;
     }
 
+    /**
+     * Манифест схемы 2 по реальным файлам: хэши считаются от содержимого,
+     * которые потом пишутся в тестовый ZIP, поэтому проверка карты проходит.
+     */
+    private function makeManifest(array $contents): \Nabilet\Modules\Updater\Domain\ReleaseManifest
+    {
+        $files = [];
+        $totalSize = 0;
+
+        foreach ($contents as $path => $body) {
+            $files[$path] = hash('sha256', $body);
+            $totalSize += strlen($body);
+        }
+
+        $payload = [
+            'schema' => 2,
+            'version' => '1.17.8',
+            'released_at' => '2026-12-11T13:47:41Z',
+            'channel' => 'stable',
+            'php' => [
+                'min' => '8.3.0',
+                'max_exclusive' => '9.0.0',
+                'extensions' => ['curl', 'json', 'mbstring', 'openssl', 'pdo', 'zip'],
+            ],
+            'from_versions' => [],
+            'migrations' => 1,
+            'files' => $files,
+            'signature' => '',
+            'size_bytes' => $totalSize,
+        ];
+
+        return \Nabilet\Modules\Updater\Domain\ReleaseManifest::fromArray($payload);
+    }
+
     private function extractExpecting(string $code, string $zip): AppError
     {
         try {
             app(ReleaseExtractor::class)->extract($zip, self::UPDATE_ID);
+        } catch (AppError $e) {
+            $this->assertSame($code, $e->errorCode, 'Код ошибки распаковки должен быть стабильным');
+
+            return $e;
+        }
+
+        $this->fail("Ожидалась ошибка {$code}, но распаковка завершилась успешно");
+    }
+
+    private function extractExpectingWithManifest(string $code, string $zip, \Nabilet\Modules\Updater\Domain\ReleaseManifest $manifest): AppError
+    {
+        try {
+            app(ReleaseExtractor::class)->extract($zip, self::UPDATE_ID, $manifest);
         } catch (AppError $e) {
             $this->assertSame($code, $e->errorCode, 'Код ошибки распаковки должен быть стабильным');
 

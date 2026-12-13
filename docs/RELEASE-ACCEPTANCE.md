@@ -1,6 +1,6 @@
 # Приёмочные испытания релизных архивов
 
-Дата: 2026-12-11 · Версия: 1.17.7 · Ветка: `fix/manual-update-reliability`
+Дата: 2026-12-11 · Версия: 1.17.8 · Ветка: `fix/manual-update-reliability`
 
 ## 1. Что собирается и публикуется
 
@@ -43,17 +43,21 @@
 - Версия без commit SHA не считается доказательством сборки
   (`get_release_identity`, `identified=false`).
 
-## 4. Финальные артефакты 1.17.7 (2026-12-11)
+## 4. Финальные артефакты 1.17.8 (2026-12-11)
 
 | Артефакт | Commit | SHA-256 | Проверка |
 |---|---|---|---|
-| `releases/nabilet-hosting-v1.17.7-20261211-132028.zip` | `b3bc4ef9` | `90294e9b8ffb5425bec4ffb9e04098e99d7229879d09137c629747f739ebba93` | `verify-release-artifact` ARTIFACT OK (8803 записи); release.json внутри = `1.17.7 / b3bc4ef9` |
-| `releases/nabilet-update-1.17.7.zip` | `b3bc4ef9` | `dd75f3abdf0a52a0e9e79690792275cc9dcc5d4de686f65153bc66773b4e12` | `verify-update-package` OK (8776 записей, 8775 файлов в карте, 76 миграций); внутри `manifest.json` schema 2 |
+| `releases/nabilet-hosting-v1.17.8-20261211-134655.zip` | `ad54ccb3` | `565c3d724d20e429f67717a3a37ca2ad3f1fd7a1fe38e956e02a8fc54e8c2b82` | `verify-release-artifact` ARTIFACT OK (8803 записи); release.json внутри = `1.17.8 / ad54ccb3` |
+| `releases/nabilet-update-1.17.8.zip` | `ad54ccb3` | `d70bcf40bf02deae76c256c73fcd45ba07b7abc1cb6b10e00f4d912febb54aee` | `verify-update-package` OK (8776 записей, 8775 файлов в карте, 76 миграций); внутри `manifest.json` schema 2 |
 
 Проверено по содержимому архивов: `release.json` с фактическим commit, нет
 `.env`, есть `vendor/autoload.php` и собранный `dist/assets/`. В архиве
 обновления дополнительно нет `storage/`, `bootstrap/cache/`, `public_html/.htaccess`
 и файлов вне подписанной карты.
+Отдельно сверено, что исправление 1.17.8 реально лежит ВНУТРИ обоих архивов:
+`2026_10_13_000100_create_loyalty_foundation.php` содержит `enforcesCheckConstraints`,
+`2026_09_20_001000_add_check_constraints.php` — порог `8.0.16`,
+`2026_11_03_000100_privacy_guards.php` — `serverVersion`, `config/nabilet.php` — `1.17.8`.
 Манифесты `releases/manifest.json` и `releases/manifest-update.json`
 содержат тот же commit, SHA-256 и размер.
 `signed:false` — приватного ключа подписи нет; пакет принимается только при
