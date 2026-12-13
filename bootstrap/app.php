@@ -173,6 +173,24 @@ return Application::configure(basePath: dirname(__DIR__))
         \Nabilet\Modules\Updater\Console\UpdateTickCommand::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
+        // Режим обслуживания включается на время подмены файлов. Эти пути
+        // должны пережить его, иначе администратор теряет страницу прогресса и
+        // вход, а сайт выглядит «упавшим» без возможности увидеть причину:
+        //   - сам контур обновления (закрыт auth:api + admin + platform admin);
+        //   - вход и профиль, чтобы после перезагрузки/потери сессии вернуться;
+        //   - оболочка админки и статические ассеты, без которых страница не
+        //     отрисуется (данные всё равно приходят только с защищённых API).
+        $middleware->preventRequestsDuringMaintenance([
+            'api/v1/admin/system/update',
+            'api/v1/admin/system/update/*',
+            'api/v1/auth/login',
+            'api/v1/auth/refresh',
+            'api/v1/me',
+            'api/v1/me/*',
+            'admin/updates',
+            'assets/*',
+        ]);
+
         // ── Global stack, in order ───────────────────────────────────────────
         $middleware->append(\Nabilet\Core\Http\Middleware\AssignRequestId::class);
         // Постоянные редиректы из таблицы `redirects` (ТЗ §37). Стоит в global

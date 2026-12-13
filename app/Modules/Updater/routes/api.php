@@ -20,6 +20,7 @@ Route::prefix('admin/system/update')
         Route::post('/upload', [UpdateController::class, 'upload']);
         Route::post('/start', [UpdateController::class, 'start']);
         Route::get('/status', [UpdateController::class, 'status']);
+        Route::post('/advance', [UpdateController::class, 'advance']);
         Route::post('/cancel', [UpdateController::class, 'cancel']);
         Route::post('/rollback', [UpdateController::class, 'rollback']);
         Route::get('/history', [UpdateController::class, 'history']);

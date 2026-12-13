@@ -1,0 +1,28 @@
+{
+    "schema": 1,
+    "version": "1.17.8",
+    "released_at": "2026-12-11T13:47:41Z",
+    "build_date": "2026-12-11T13:47:41Z",
+    "commit_sha": "ad54ccb3c762c5a1aded7b9816ab8dcce854440a",
+    "channel": "stable",
+    "artifact": "nabilet-update-1.17.8.zip",
+    "sha256": "d70bcf40bf02deae76c256c73fcd45ba07b7abc1cb6b10e00f4d912febb54aee",
+    "size_bytes": 14790849,
+    "php": {
+        "min": "8.3.0",
+        "max_exclusive": "9.0.0",
+        "extensions": [
+            "curl",
+            "json",
+            "mbstring",
+            "openssl",
+            "pdo",
+            "zip"
+        ]
+    },
+    "from_versions": [],
+    "migrations": 76,
+    "signature": "",
+    "signed": false,
+    "signing_note": "Манифест не подписан при локальной сборке без NABILET_UPDATE_PRIVATE_KEY_PEM. Для production-публикации пересобрать в CI с секретом NABILET_UPDATE_PRIVATE_KEY_PEM и использовать config/update-public.pem на серверах."
+}

@@ -59,6 +59,42 @@ return [
 
     'max_entries' => max(100, (int) env('NABILET_UPDATE_MAX_ENTRIES', 20000)),
 
+    /*
+     * Максимальный коэффициент сжатия ZIP (распакованный объём / размер архива).
+     * Защита от zip bomb: обычный релиз сжимается в 5–20 раз, 250 — заведомо
+     * аномалия. Малые архивы проверяются по абсолютному лимиту.
+     */
+    'max_compression_ratio' => max(20, (int) env('NABILET_UPDATE_MAX_RATIO', 250)),
+
+    /*
+     * Неподписанный пакет принимается только при явном true.
+     *
+     * Норма для production: пакет подписан ключом релиза (
+     * NABILET_UPDATE_PRIVATE_KEY_PEM в CI, публичный ключ в config/update-public.pem
+     * на каждом сервере). Без подписи штатный production-сценарий не должен
+     * устанавливать пакет.
+     *
+     * Флаг существует только для:
+     *   - чистых установок без настроенного ключа подписи,
+     *   - разовой отладки на стенде.
+     * После настройки подписи его нужно выключить.
+     */
+    'allow_unsigned' => filter_var(env('NABILET_UPDATE_ALLOW_UNSIGNED', false), FILTER_VALIDATE_BOOL),
+
+    /*
+     * Запас свободного места сверх расчётной потребности обновления, байты.
+     * Нужен, чтобы сервер не оказался заполнен под 100 % после распаковки.
+     */
+    'disk_headroom_bytes' => max(0, (int) env('NABILET_UPDATE_DISK_HEADROOM', 64 * 1024 * 1024)),
+
+    /*
+     * Ограниченный web-driven runner: ускоряет шаги после подготовки, не
+     * заменяя cron. Один HTTP-запрос выполняет не более одного шага и только
+     * для статусов, где работа короткая (установка/миграции/проверка).
+     */
+    'web_runner_enabled' => filter_var(env('NABILET_UPDATE_WEB_RUNNER', true), FILTER_VALIDATE_BOOL),
+    'web_runner_min_interval' => max(1, (int) env('NABILET_UPDATE_WEB_RUNNER_INTERVAL', 2)),
+
     'check_cache_key' => (string) env('NABILET_UPDATE_CHECK_CACHE_KEY', 'updates:feed:check'),
 
     'cache_ttl_seconds' => max(0, (int) env('NABILET_UPDATE_CHECK_CACHE_TTL', 900)),

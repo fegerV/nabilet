@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\Updater\Http\Controllers\Admin;
 
+use Illuminate\Contracts\Foundation\MaintenanceMode;
+use Illuminate\Foundation\Http\MaintenanceModeBypassCookie;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\Cache;
+use Nabilet\Core\Errors\ConflictError;
 use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
 use Nabilet\Modules\Updater\Models\SystemUpdate;
-use Nabilet\Modules\Updater\Services\ArchiveDownloader;
 use Nabilet\Modules\Updater\Services\ManifestVerifier;
+use Nabilet\Modules\Updater\Services\ReleasePackageInspector;
 use Nabilet\Modules\Updater\Services\UpdateOrchestrator;
 use Nabilet\Modules\Updater\Services\UpdateStorage;
 
@@ -19,15 +23,20 @@ use Nabilet\Modules\Updater\Services\UpdateStorage;
  * Управление обновлением системы из админки.
  *
  * Контроллер сознательно тонкий: вся работа живёт в `UpdateOrchestrator` и
- * выполняется тиками крона, а не внутри HTTP-запроса. Здесь только валидация,
- * подтверждающая фраза, создание записи и чтение статуса.
+ * выполняется шагами вне долгого HTTP-запроса. Здесь только проверка пакета,
+ * создание записи и чтение статуса.
+ *
+ * Ручной ввод версии, SHA-256 и фразы подтверждения убран: администратор
+ * выбирает ОДИН ZIP, версия и совместимость берутся из подписанного
+ * `manifest.json` внутри пакета. Осознанное подтверждение — диалог в UI;
+ * на сервере остаются авторизация, CSRF и аудит.
  */
 final class UpdateController extends Controller
 {
     public function __construct(
         private readonly UpdateOrchestrator $orchestrator,
         private readonly UpdateStorage $storage,
-        private readonly ArchiveDownloader $downloader,
+        private readonly ReleasePackageInspector $inspector,
         private readonly ManifestVerifier $verifier,
     ) {
     }
@@ -38,68 +47,43 @@ final class UpdateController extends Controller
     }
 
     /**
-     * Ручная загрузка архива: fallback для установок без ленты обновлений.
-     * Хэш проверяется здесь же, чтобы битый файл не попал в рабочий каталог.
+     * Загрузка самодостаточного ZIP-пакета.
+     *
+     * Сервер сам открывает архив, читает и проверяет манифест, сверяет хэши
+     * всех файлов, подпись, платформу и совместимость. Ничего из этих данных
+     * клиент не сообщает и не может подменить.
      */
     public function upload(Request $request): JsonResponse
     {
         $data = $request->validate([
             'file' => ['required', 'file', 'max:65536'],
-            'checksum' => ['required_without:manifest', 'nullable', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/i'],
-            'manifest' => ['nullable', 'file', 'max:64'],
         ]);
 
         /** @var \Illuminate\Http\UploadedFile $file */
         $file = $data['file'];
-
         if (strtolower((string) $file->getClientOriginalExtension()) !== 'zip') {
             throw new ValidationError(['file' => ['Нужен ZIP-архив обновления.']]);
         }
-
         $real = $file->getRealPath();
         if ($real === false) {
             throw new ValidationError(['file' => ['Не удалось прочитать загруженный файл.']]);
         }
 
-        $manifest = null;
-        $manifestRaw = '';
-        /** @var \Illuminate\Http\UploadedFile|null $manifestFile */
-        $manifestFile = $data['manifest'] ?? null;
-        if ($manifestFile !== null) {
-            if (strtolower((string) $manifestFile->getClientOriginalExtension()) !== 'json') {
-                throw new ValidationError(['manifest' => ['Манифест должен быть JSON-файлом.']]);
-            }
-            $manifestRaw = (string) file_get_contents((string) $manifestFile->getRealPath());
-            $decoded = json_decode($manifestRaw, true);
-            if (! is_array($decoded)) {
-                throw new ValidationError(['manifest' => ['Манифест не является корректным JSON.']]);
-            }
-            try {
-                $manifest = ReleaseManifest::fromArray($decoded);
-            } catch (\InvalidArgumentException $e) {
-                throw new ValidationError(['manifest' => [$e->getMessage()]]);
-            }
-            // Подпись и совместимость проверяются до сохранения файла.
-            $this->verifier->verify($manifest);
-            if (! $manifest->appliesTo((string) config('nabilet.version', '0.0.0'))) {
-                throw new ValidationError(['manifest' => ['Релиз не применим к установленной версии.']]);
-            }
+        $package = $this->inspector->inspect($real, true);
+        if ($package['type'] !== 'update' || ! $package['manifest'] instanceof ReleaseManifest) {
+            throw new ValidationError(['file' => [$package['reason'] ?? 'Архив не является пакетом обновления Nabilet.']]);
         }
 
-        $checksum = $manifest?->sha256 ?? strtolower((string) ($data['checksum'] ?? ''));
-        if ($manifest !== null && isset($data['checksum'])
-            && ! hash_equals($checksum, strtolower((string) $data['checksum']))) {
-            throw new ValidationError(['checksum' => ['SHA-256 не совпадает с манифестом.']]);
+        $manifest = $package['manifest'];
+        $this->verifier->verify($manifest);
+        if (! $manifest->appliesTo((string) config('nabilet.version', '0.0.0'))) {
+            throw new ValidationError(['file' => ['Релиз не применим к установленной версии.']]);
+        }
+        if ((int) $package['size'] > (int) config('updates.max_bytes', 64 * 1024 * 1024)) {
+            throw new ValidationError(['file' => ['Архив обновления слишком большой.']]);
         }
 
-        $this->downloader->verifyHash($real, $checksum);
-        if ($manifest !== null) {
-            $size = (int) filesize($real);
-            if ($size !== $manifest->sizeBytes) {
-                throw new ValidationError(['file' => ['Размер архива не совпадает с манифестом.']]);
-            }
-        }
-
+        $checksum = (string) $package['sha256'];
         $this->storage->ensureDirectories(0);
 
         $name = $checksum . '.zip';
@@ -107,53 +91,74 @@ final class UpdateController extends Controller
         if (! is_file($target)) {
             $file->move($this->storage->uploads(), $name);
         }
-        if (! is_file($target)) {
-            throw new ValidationError(['file' => ['Не удалось сохранить загруженный архив.']]);
+        if (! is_file($target) || (int) filesize($target) !== (int) $package['size']) {
+            @unlink($target);
+
+            throw new ValidationError(['file' => ['Не удалось сохранить загруженный архив без изменений.']]);
         }
 
-        if ($manifest !== null) {
-            $stored = $this->storage->uploads() . '/' . $checksum . '.manifest.json';
-            if (file_put_contents($stored, $manifestRaw) === false) {
-                throw new ValidationError(['manifest' => ['Не удалось сохранить манифест.']]);
-            }
+        $stored = $this->storage->uploads() . '/' . $checksum . '.manifest.json';
+        if (file_put_contents($stored, (string) $package['manifest_raw'], LOCK_EX) === false) {
+            throw new ValidationError(['file' => ['Не удалось сохранить манифест пакета.']]);
         }
+        $this->storage->writeUploadMeta($checksum, [
+            'sha256' => $checksum,
+            'size' => (int) $package['size'],
+            'unpacked' => (int) $package['unpacked'],
+            'entries' => (int) $package['entries'],
+            'version' => $manifest->version,
+            'commit_sha' => $manifest->commit,
+            'files_verified' => (bool) $package['files_verified'],
+            'uploaded_at' => now()->toIso8601String(),
+        ]);
 
         return response()->json(['data' => [
             'file' => $name,
             'checksum' => $checksum,
-            'size' => (int) filesize($target),
-            'version' => $manifest?->version,
-            'commit_sha' => $manifest?->commit,
-            'signed' => $manifest !== null,
+            'size' => (int) $package['size'],
+            'version' => $manifest->version,
+            'released_at' => $manifest->releasedAt,
+            'channel' => $manifest->channel,
+            'changes' => $manifest->changes,
+            'from_versions' => $manifest->fromVersions,
+            'commit_sha' => $manifest->commit,
+            'signed' => $manifest->signature !== '',
+            'files_verified' => (bool) $package['files_verified'],
+            'package_type' => 'update',
         ]]);
     }
 
     public function start(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'version' => ['required', 'string', 'max:50', 'regex:/^\d+\.\d+\.\d+/'],
-            'confirm_phrase' => ['required', 'string', 'max:32'],
             'source' => ['required', 'string', 'in:feed,upload'],
+            'version' => ['required_if:source,feed', 'nullable', 'string', 'max:50', 'regex:/^\d+\.\d+\.\d+/'],
             'file' => ['required_if:source,upload', 'nullable', 'string', 'max:255'],
-            'checksum' => ['required_if:source,upload', 'nullable', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/i'],
         ]);
 
-        if (strtoupper(trim((string) $data['confirm_phrase'])) !== 'UPDATE') {
-            return $this->envelope('CONFIRMATION_REQUIRED', 'Для обновления введите UPDATE.', 422);
-        }
-
         $update = $this->orchestrator->start([
-            'version' => (string) $data['version'],
+            'version' => isset($data['version']) ? (string) $data['version'] : null,
             'source' => (string) $data['source'],
             'file' => isset($data['file']) ? (string) $data['file'] : null,
-            'checksum' => isset($data['checksum']) ? (string) $data['checksum'] : null,
         ], (int) $request->user()?->getAuthIdentifier());
 
-        return response()->json(['data' => [
+        $response = response()->json(['data' => [
             'update_id' => (int) $update->id,
             'status' => (string) $update->status,
+            'target_version' => (string) $update->to_version,
             'message' => 'Обновление поставлено в очередь планировщика.',
         ]], 202);
+
+        // Браузер администратора получает maintenance-доступ, иначе через
+        // несколько секунд страница статуса исчезнет за 503 и прогресс
+        // будет невозможно увидеть до самого конца обновления.
+        $secret = $this->storage->readMaintenanceSecret((int) $update->id);
+        if ($secret !== null) {
+            $cookie = MaintenanceModeBypassCookie::create($secret);
+            $response->headers->setCookie($cookie);
+        }
+
+        return $response;
     }
 
     public function status(): JsonResponse
@@ -169,7 +174,37 @@ final class UpdateController extends Controller
             ]]);
         }
 
-        return response()->json(['data' => $update->toAdminArray()]);
+        $data = $update->toAdminArray();
+        $data['maintenance'] = app(MaintenanceMode::class)->active();
+        $data['steps'] = $this->orchestrator->stepProgress($update);
+
+        return response()->json(['data' => $data]);
+    }
+
+    /**
+     * Ограниченный web-driven runner: один короткий шаг за запрос.
+     *
+     * Не заменяет cron и не выполняет скачивание/распаковку в HTTP — только
+     * установку уже подготовленных файлов, миграции и проверку. Повторные
+     * вызовы защищены блокировкой оркестратора и минимальным интервалом.
+     */
+    public function advance(): JsonResponse
+    {
+        if (! (bool) config('updates.web_runner_enabled', true)) {
+            throw new ConflictError('Web-runner обновления отключён.', 'UPDATE_RUNNER_DISABLED');
+        }
+        $interval = max(1, (int) config('updates.web_runner_min_interval', 2));
+        $key = 'updates:web-runner:' . (int) (SystemUpdate::query()->max('id'));
+        if (! Cache::add($key, 1, $interval)) {
+            return $this->status();
+        }
+
+        $result = $this->orchestrator->advance();
+        $response = $this->status();
+        $payload = $response->getData(true);
+        $payload['runner'] = $result;
+
+        return response()->json($payload);
     }
 
     public function cancel(): JsonResponse

@@ -8,12 +8,11 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Nabilet\Modules\Backups\Jobs\RunBackupJob;
-use Nabilet\Modules\Backups\Services\YandexDiskSettings;
 use Nabilet\Modules\Updater\Jobs\RunLocalBackupJob;
 use Nabilet\Core\Errors\AppError;
 use Nabilet\Core\Errors\ConflictError;
 use Nabilet\Core\Errors\ValidationError;
+use Nabilet\Core\Support\SignedPayload;
 use Nabilet\Modules\System\Services\HealthProbe;
 use Nabilet\Modules\System\Services\InstalledRelease;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
@@ -42,7 +41,6 @@ final class UpdateOrchestrator
         private readonly UpdatePreflight $preflight,
         private readonly UpdateApplier $applier,
         private readonly HealthProbe $probe,
-        private readonly YandexDiskSettings $backups,
         private readonly LocalBackupStatus $localBackup,
     ) {
     }
@@ -62,7 +60,7 @@ final class UpdateOrchestrator
     }
 
     /**
-     * @param array{version: string, source: string, file?: string, checksum?: string} $data
+     * @param array{version?: string, source: string, file?: string, checksum?: string} $data
      */
     public function start(array $data, int $actorId): SystemUpdate
     {
@@ -77,7 +75,7 @@ final class UpdateOrchestrator
         return $result;
     }
 
-    /** @param array{version: string, source: string, file?: string, checksum?: string} $data */
+    /** @param array{version?: string, source: string, file?: string, checksum?: string} $data */
     private function startLocked(array $data, int $actorId): SystemUpdate
     {
         if (SystemUpdate::query()->whereIn('status', UpdateStatus::ACTIVE)->exists()) {
@@ -87,45 +85,66 @@ final class UpdateOrchestrator
         $this->storage->ensureRecoveryScript();
 
         $current = (string) config('nabilet.version', '0.0.0');
-        $version = (string) $data['version'];
         $source = (string) $data['source'];
+        $manifest = null;
+        $manifestRaw = '';
+        $file = '';
+        $checksum = '';
+        $version = '';
 
         if ($source === SystemUpdate::SOURCE_FEED) {
             $manifest = $this->feed->fetch();
             $this->verifier->verify($manifest);
+            $version = (string) ($data['version'] ?? $manifest->version);
             if (! hash_equals($manifest->version, $version) || ! $manifest->appliesTo($current)) {
                 throw new ValidationError(['version' => ['Выбранный релиз не применим к текущей версии.']]);
             }
+            $checksum = strtolower($manifest->sha256);
+            // Байты снимка собирает владелец канонической сериализации, а не
+            // копия флагов здесь: снимок — это ровно подписанный манифест.
+            $manifestRaw = (string) SignedPayload::encode(
+                $manifest->toArray() + ['signature' => $manifest->signature],
+            );
         } elseif ($source === SystemUpdate::SOURCE_UPLOAD) {
             $file = basename((string) ($data['file'] ?? ''));
-            $checksum = strtolower((string) ($data['checksum'] ?? ''));
-            if ($file === '' || preg_match('/^[a-f0-9]{64}$/', $checksum) !== 1) {
-                throw new ValidationError(['file' => ['Укажите архив и корректный SHA-256.']]);
+            if ($file === '' || preg_match('/^[a-f0-9]{64}\.zip$/', $file) !== 1) {
+                throw new ValidationError(['file' => ['Некорректное имя загруженного пакета.']]);
             }
+            $checksum = substr($file, 0, 64);
             $path = $this->storage->uploads() . '/' . $file;
             if (! is_file($path)) {
                 throw new ValidationError(['file' => ['Загруженный архив не найден.']]);
             }
-            $this->downloader->verifyHash($path, $checksum);
 
-            // Подписанный пакет несёт манифест рядом с архивом. Версия берётся
-            // из манифеста, а не из тела запроса: клиент не должен выбирать,
-            // какой релиз устанавливается.
-            $uploaded = $this->storedUploadManifest($checksum);
-            if ($uploaded !== null) {
-                $this->verifier->verify($uploaded);
-                if (! hash_equals($uploaded->sha256, $checksum)) {
-                    throw new ValidationError(['checksum' => ['SHA-256 не совпадает с манифестом.']]);
-                }
-                if (! $uploaded->appliesTo($current)) {
-                    throw new ValidationError(['version' => ['Релиз не применим к установленной версии.']]);
-                }
-                if (! hash_equals($uploaded->version, $version)) {
-                    throw new ValidationError(['version' => ['Версия не совпадает с манифестом.']]);
-                }
+            // Метаданные и манифест сохранены сервером при загрузке: клиент не
+            // может подменить ни версию, ни хэш. Повторно сверяем файл с тем,
+            // что реально проверяли, — защита от подмены между upload и start.
+            $meta = $this->storage->readUploadMeta($checksum);
+            if ($meta === null) {
+                throw new ValidationError(['file' => ['Метаданные пакета потеряны. Загрузите архив заново.']]);
             }
+            $actual = hash_file('sha256', $path);
+            if ($actual === false || ! hash_equals((string) ($meta['sha256'] ?? ''), strtolower($actual))
+                || (int) ($meta['size'] ?? 0) !== (int) filesize($path)) {
+                throw new ValidationError(['file' => ['Архив изменился после проверки. Загрузите его заново.']]);
+            }
+
+            $manifest = $this->storedUploadManifest($checksum);
+            if ($manifest === null) {
+                throw new ValidationError(['file' => ['Манифест пакета потерян. Загрузите архив заново.']]);
+            }
+            $this->verifier->verify($manifest);
+            if (! $manifest->appliesTo($current)) {
+                throw new ValidationError(['file' => ['Релиз не применим к установленной версии.']]);
+            }
+            $version = $manifest->version;
+            $manifestRaw = (string) @file_get_contents($this->storage->uploads() . '/' . $checksum . '.manifest.json');
         } else {
             throw new ValidationError(['source' => ['Неизвестный источник обновления.']]);
+        }
+
+        if ($manifestRaw === '') {
+            throw new ValidationError(['file' => ['Не удалось прочитать проверенный манифест релиза.']]);
         }
 
         $this->storage->ensureDirectories(0);
@@ -137,11 +156,17 @@ final class UpdateOrchestrator
             'status' => UpdateStatus::PREPARING,
             'step' => 'created',
             'artifact' => $source === SystemUpdate::SOURCE_FEED ? $manifest->artifact : $file,
-            'artifact_sha256' => $source === SystemUpdate::SOURCE_FEED ? $manifest->sha256 : $checksum,
+            'artifact_sha256' => $checksum,
             'backup_status' => null,
             'actor_id' => $actorId,
             'started_at' => now(),
         ]);
+
+        // Неизменяемый снимок манифеста живёт вместе с операцией: даже если
+        // загруженный файл или журнал будут потеряны, требования релиза и
+        // карта файлов останутся доказуемо теми же.
+        $this->storage->writeManifestSnapshot((int) $update->id, $manifestRaw);
+        $this->storage->writeMaintenanceSecret((int) $update->id, bin2hex(random_bytes(32)));
 
         $this->journal->begin((int) $update->id, [
             'from_version' => $current,
@@ -149,38 +174,27 @@ final class UpdateOrchestrator
             'source' => $source,
             'artifact_sha256' => (string) $update->artifact_sha256,
         ]);
-
-        if ($source === SystemUpdate::SOURCE_FEED) {
-            $this->journal->record((int) $update->id, 'release_selected', [
-                'status' => 'done',
-                'manifest' => $manifest->toArray() + ['signature' => $manifest->signature],
-            ]);
-        } elseif ($source === SystemUpdate::SOURCE_UPLOAD
-            && ($signed = $this->storedUploadManifest((string) $update->artifact_sha256)) !== null) {
-            $this->journal->record((int) $update->id, 'release_selected', [
-                'status' => 'done',
-                'manifest' => $signed->toArray() + ['signature' => $signed->signature],
-            ]);
-        }
+        $this->journal->record((int) $update->id, 'release_selected', [
+            'status' => 'done',
+            'manifest' => $manifest->toArray() + ['signature' => $manifest->signature],
+        ]);
 
         $backup = $this->preflight->backupState();
         if ((bool) config('updates.require_backup', true)) {
-            if ($backup['disk_connected']) {
-                RunBackupJob::dispatch('full', $actorId)->onConnection(config('queue.default') === 'sync' ? 'database' : config('queue.default'));
-                $update->backup_status = 'queued';
-                $update->step = 'waiting_backup';
-            } elseif ((bool) config('updates.allow_local_backup', true)) {
-                // Диск не подключён — делаем локальный полный бэкап в очередь,
-                // чтобы mysqldump не выполнялся внутри HTTP-запроса.
-                $this->localBackup->recordQueued((int) $update->id);
-                RunLocalBackupJob::dispatch((int) $update->id, $actorId)->onConnection(config('queue.default') === 'sync' ? 'database' : config('queue.default'));
-                $update->backup_status = 'queued_local';
-                $update->step = 'waiting_backup';
-            } else {
+            // Перед подменой нужна копия, которую можно ПРОВЕРИТЬ. Успешная
+            // выгрузка на Диск не даёт ни файла, ни хэша, поэтому страховочная
+            // копия всегда создаётся локально и проверяется BackupVerifier.
+            if (! (bool) config('updates.allow_local_backup', true)) {
                 $update->status = UpdateStatus::FAILED;
                 $update->step = 'error';
-                $update->error = 'Нет свежей полной копии, локальные бэкапы запрещены настройками.';
+                $update->error = 'Локальная проверяемая копия обязательна перед обновлением: включите NABILET_UPDATE_ALLOW_LOCAL_BACKUP.';
                 $update->finished_at = now();
+            } else {
+                $this->localBackup->recordQueued((int) $update->id);
+                RunLocalBackupJob::dispatch((int) $update->id, $actorId)
+                    ->onConnection(config('queue.default') === 'sync' ? 'database' : config('queue.default'));
+                $update->backup_status = 'queued_local';
+                $update->step = 'waiting_backup';
             }
         }
 
@@ -214,13 +228,38 @@ final class UpdateOrchestrator
      */
     public function tick(): array
     {
+        return $this->runTick(null);
+    }
+
+    /**
+     * Ограниченный web-driven runner.
+     *
+     * Выполняет ровно один короткий шаг и только для статусов, где работа
+     * укладывается в HTTP-запрос: замена уже распакованных файлов, миграции
+     * и проверка. Скачивание, распаковка и откат остаются за планировщиком,
+     * поэтому закрытый браузер не оставляет сайт в смешанном состоянии.
+     *
+     * @return array{handled: bool, update_id?: int, status?: string, message?: string}
+     */
+    public function advance(): array
+    {
+        return $this->runTick([
+            UpdateStatus::READY,
+            UpdateStatus::MIGRATING,
+            UpdateStatus::VERIFYING,
+        ]);
+    }
+
+    /** @param list<string>|null $allowed null — любой активный статус (cron). */
+    private function runTick(?array $allowed): array
+    {
         // Один тик на весь сайт: параллельные schedule:run не должны оба
         // захватывать один и тот же шаг или крутить откат.
-        $result = $this->storage->withGlobalLock(function (): array {
+        $result = $this->storage->withGlobalLock(function () use ($allowed): array {
             $this->storage->touchHeartbeat();
             $this->recoverInterrupted();
 
-            return $this->tickLocked();
+            return $this->tickLocked($allowed);
         });
 
         return $result ?? ['handled' => false, 'message' => 'Другое обновление уже выполняется.'];
@@ -259,15 +298,15 @@ final class UpdateOrchestrator
         }
     }
 
-    /** @return array{handled: bool, update_id?: int, status?: string, message?: string} */
-    private function tickLocked(): array
+    /** @param list<string>|null $allowed */
+    private function tickLocked(?array $allowed = null): array
     {
         $staleMinutes = max(5, (int) config('updates.lock_stale_minutes', 15));
         /** @var SystemUpdate|null $update */
-        $update = DB::transaction(function () use ($staleMinutes): ?SystemUpdate {
+        $update = DB::transaction(function () use ($staleMinutes, $allowed): ?SystemUpdate {
             /** @var SystemUpdate|null $candidate */
             $candidate = SystemUpdate::query()
-                ->whereIn('status', UpdateStatus::ACTIVE)
+                ->whereIn('status', $allowed ?? UpdateStatus::ACTIVE)
                 ->where(static function ($q) use ($staleMinutes): void {
                     $q->whereNull('locked_at')->orWhere('locked_at', '<', now()->subMinutes($staleMinutes));
                 })
@@ -284,7 +323,7 @@ final class UpdateOrchestrator
         });
 
         if ($update === null) {
-            return $this->autoRollbackStuck();
+            return $allowed === null ? $this->autoRollbackStuck() : ['handled' => false];
         }
 
         try {
@@ -298,6 +337,9 @@ final class UpdateOrchestrator
             };
         } catch (\Throwable $e) {
             report($e);
+            // Неполный откат внутри `apply()` и `rollBack()` переводит запись
+            // в `recovery_required` сам: это ручное состояние, а не обычный
+            // сбой, который можно повторить автоматическим тиком.
             $afterSwap = in_array((string) $update->status, [
                 UpdateStatus::APPLYING,
                 UpdateStatus::MIGRATING,
@@ -487,64 +529,102 @@ final class UpdateOrchestrator
         return ['data' => $data];
     }
 
+    /**
+     * Девять реальных этапов обновления для админки.
+     *
+     * Этапы выводятся из статуса, маркера бэкапа и журнала операций, а не из
+     * таймера: после перезагрузки страницы, повторного входа или потери сети
+     * прогресс восстанавливается по фактическим данным на сервере.
+     *
+     * @return list<array{key: string, label: string, state: string, detail: string|null}>
+     */
+    public function stepProgress(SystemUpdate $update): array
+    {
+        $status = (string) $update->status;
+        $rank = match ($status) {
+            UpdateStatus::PREPARING => 0,
+            UpdateStatus::READY => 1,
+            UpdateStatus::APPLYING => 2,
+            UpdateStatus::MIGRATING => 3,
+            UpdateStatus::VERIFYING => 4,
+            UpdateStatus::DONE => 5,
+            default => -1,
+        };
+
+        $backupDone = in_array((string) $update->backup_status, ['success', 'success_local'], true)
+            || (string) $update->step === 'backup_ready';
+        $failed = in_array($status, [UpdateStatus::FAILED, UpdateStatus::FAILED_AFTER_SWAP, UpdateStatus::RECOVERY_REQUIRED], true);
+        $rolling = in_array($status, [UpdateStatus::ROLLING_BACK, UpdateStatus::ROLLED_BACK], true);
+
+        $stages = [
+            ['package', 'Пакет проверен', 0],
+            ['preflight', 'Совместимость и место', 0],
+            ['backup', 'Проверяемая копия', 0],
+            ['extract', 'Распаковка', $rank >= 1 ? 1 : 0],
+            ['swap', 'Замена файлов', $rank >= 2 ? 1 : 0],
+            ['migrate', 'Миграции', $rank >= 3 ? 1 : 0],
+            ['verify', 'Проверка сайта', $rank >= 4 ? 1 : 0],
+            ['cleanup', 'Кэш и финализация', $rank >= 5 ? 1 : 0],
+            ['complete', 'Готово', $rank >= 5 ? 1 : 0],
+        ];
+
+        if ($backupDone) {
+            $stages[2][2] = 1;
+        }
+
+        $out = [];
+        $activeAssigned = false;
+        foreach ($stages as $index => [$key, $label, $done]) {
+            $state = $done === 1 ? 'done' : 'pending';
+            if ($state !== 'done' && ! $activeAssigned && ! $rolling) {
+                $state = 'active';
+                $activeAssigned = true;
+            }
+            if ($failed) {
+                $state = $index <= max(0, $rank) ? 'failed' : 'skipped';
+            } elseif ($rolling) {
+                $state = $index <= 4 ? 'rolled_back' : 'skipped';
+            }
+
+            $out[] = [
+                'key' => $key,
+                'label' => $label,
+                'state' => $state,
+                'detail' => $index === 0 ? (string) $update->to_version : null,
+            ];
+        }
+
+        return $out;
+    }
+
     /** @return array<string, mixed> */
     private function prepare(SystemUpdate $update): array
     {
-        $backup = $this->preflight->backupState();
-        $remote = $this->backups->forAdmin()['last_run'] ?? [];
-        $remoteAt = strtotime((string) ($remote['at'] ?? ''));
-        $remoteReady = $update->backup_status === 'queued'
-            && ($remote['status'] ?? '') === 'success'
-            && ($remote['mode'] ?? '') === 'full'
-            && $remoteAt !== false && $update->created_at !== null
-            && $remoteAt >= $update->created_at->getTimestamp();
-
         if ((bool) config('updates.require_backup', true)) {
-            if ($remoteReady && $backup['fresh']) {
-                $update->backup_status = 'success';
+            $startedAt = $update->created_at;
+
+            if ($startedAt !== null && $this->localBackup->isFailedFor((int) $update->id, $startedAt)) {
+                $state = $this->localBackup->latest();
+                $this->fail($update, 'Локальный бэкап не удался: ' . (string) ($state['error'] ?? ''), false);
+
+                return ['handled' => true, 'status' => UpdateStatus::FAILED];
+            }
+
+            if ($startedAt !== null && $this->localBackup->isSuccessFor((int) $update->id, $startedAt)) {
+                $update->backup_status = 'success_local';
                 $update->step = 'backup_ready';
                 $update->save();
             } else {
-                $startedAt = $update->created_at;
-
-                // Локальный бэкап сообщает результат через свой маркер.
-                if ($startedAt !== null && $this->localBackup->isFailedFor((int) $update->id, $startedAt)) {
-                    $state = $this->localBackup->latest();
-                    $this->fail($update, 'Локальный бэкап не удался: ' . (string) ($state['error'] ?? ''), false);
+                if ($startedAt !== null && $startedAt->lt(now()->subMinutes(30))) {
+                    $this->fail($update, 'Резервное копирование не завершилось за 30 минут.', false);
 
                     return ['handled' => true, 'status' => UpdateStatus::FAILED];
                 }
 
-                if ($startedAt !== null && $this->localBackup->isSuccessFor((int) $update->id, $startedAt)) {
-                    $update->backup_status = 'success_local';
-                    $update->step = 'backup_ready';
-                    $update->save();
-                } else {
-                    // Ветка с Яндекс.Диском: ошибка приходит в last_run.
-                    $settings = $this->backups->forAdmin();
-                    $lastRun = isset($settings['last_run']) && is_array($settings['last_run']) ? $settings['last_run'] : [];
-                    $finishedAt = isset($lastRun['at']) ? (string) $lastRun['at'] : '';
-                    $failedAt = $finishedAt !== '' ? strtotime($finishedAt) : false;
+                $update->step = 'waiting_backup';
+                $update->save();
 
-                    if ($failedAt !== false && $startedAt !== null
-                        && $failedAt >= $startedAt->getTimestamp()
-                        && ($lastRun['status'] ?? '') === 'failed') {
-                        $this->fail($update, 'Резервное копирование не удалось: ' . (string) ($lastRun['message'] ?? ''), false);
-
-                        return ['handled' => true, 'status' => UpdateStatus::FAILED];
-                    }
-
-                    if ($startedAt !== null && $startedAt->lt(now()->subMinutes(30))) {
-                        $this->fail($update, 'Резервное копирование не завершилось за 30 минут.', false);
-
-                        return ['handled' => true, 'status' => UpdateStatus::FAILED];
-                    }
-
-                    $update->step = 'waiting_backup';
-                    $update->save();
-
-                    return ['handled' => true, 'status' => UpdateStatus::PREPARING, 'message' => 'Ожидание резервной копии'];
-                }
+                return ['handled' => true, 'status' => UpdateStatus::PREPARING, 'message' => 'Ожидание проверяемой резервной копии'];
             }
         }
 
@@ -553,7 +633,10 @@ final class UpdateOrchestrator
             $this->verifier->verify($manifest);
         }
 
-        $checks = $this->preflight->check($manifest);
+        $uploadMeta = $update->source === SystemUpdate::SOURCE_UPLOAD
+            ? $this->storage->readUploadMeta((string) $update->artifact_sha256)
+            : null;
+        $checks = $this->preflight->check($manifest, $uploadMeta);
         if (! $checks['ok']) {
             $this->fail($update, implode(' ', $checks['problems']), false);
 
@@ -567,17 +650,28 @@ final class UpdateOrchestrator
         if ($update->source === SystemUpdate::SOURCE_FEED) {
             $size = $this->downloader->download($this->downloader->artifactUrl((string) $update->artifact, $manifest->version), $archive, $sha);
         } else {
+            $meta = $this->storage->readUploadMeta($sha);
+            if ($meta === null) {
+                throw new AppError('Метаданные загруженного пакета потеряны. Загрузите архив заново.', 'UPDATE_UPLOAD_MISSING', 409);
+            }
             $size = $this->downloader->import(
                 $this->storage->uploads() . '/' . basename((string) $update->artifact),
                 $archive,
                 $sha,
             );
+            if ((int) ($meta['size'] ?? 0) !== $size) {
+                throw new AppError('Размер архива не совпадает с проверенным при загрузке.', 'UPDATE_SIZE_MISMATCH', 422);
+            }
         }
 
-        if ($update->source === SystemUpdate::SOURCE_FEED && $size !== $manifest->sizeBytes) {
+        $uploadMeta = $update->source === SystemUpdate::SOURCE_UPLOAD ? $this->storage->readUploadMeta($sha) : null;
+        $expectedSize = $manifest->sizeBytes > 0
+            ? $manifest->sizeBytes
+            : (int) ($uploadMeta['size'] ?? 0);
+        if ($expectedSize > 0 && $size !== $expectedSize) {
             throw new AppError('Размер архива не соответствует подписанному манифесту.', 'UPDATE_SIZE_MISMATCH', 422);
         }
-        $unpacked = $this->extractor->extract($archive, (int) $update->id);
+        $unpacked = $this->extractor->extract($archive, (int) $update->id, $manifest);
         $this->recordStagedIdentity($update, $manifest);
         $update->step = sprintf('staged (%d файлов, %.1f МБ)', $unpacked['entries'], round($size / 1024 / 1024, 1));
         $this->transition($update, UpdateStatus::READY, (string) $update->step);
@@ -631,7 +725,35 @@ final class UpdateOrchestrator
         // Отдельный статус до подмены нужен, чтобы при сбое тик знал: файлы уже
         // тронуты, и надо оставить сайт в режиме обслуживания до ручного разбора.
         $this->transition($update, UpdateStatus::APPLYING, 'swapping');
-        $this->applier->apply((int) $update->id);
+        try {
+            $this->applier->apply((int) $update->id);
+        } catch (\Throwable $e) {
+            // `UpdateApplier::apply()` уже попытался восстановить оригиналы.
+            // Если откат неполный — сайт нельзя считать неизменённым, и тик
+            // обязан вести в recovery_required, а не в «ошибка до подмены».
+            $recovery = $e instanceof AppError
+                && in_array($e->errorCode, ['UPDATE_RECOVERY_REQUIRED', 'UPDATE_ROLLBACK_FAILED'], true);
+            if ($recovery) {
+                // Файлы уже тронуты, и восстановить их автоматически не
+                // удалось. Режим обслуживания остаётся включённым, статус —
+                // `recovery_required`: сайт нельзя считать неизменённым.
+                $this->transition($update, UpdateStatus::RECOVERY_REQUIRED, 'recovery_required');
+                $update->error = mb_substr($e->getMessage(), 0, 4000);
+                $update->finished_at = now();
+                $update->save();
+                $this->writeState($update);
+                Log::channel('alerts')->error('self-update: подмена не отменена, требуется восстановление', [
+                    'update_id' => $update->id,
+                    'message' => $update->error,
+                ]);
+
+                return ['handled' => true, 'status' => UpdateStatus::RECOVERY_REQUIRED, 'message' => $e->getMessage()];
+            }
+
+            $this->fail($update, $e->getMessage(), false);
+
+            return ['handled' => true, 'status' => UpdateStatus::FAILED, 'message' => $e->getMessage()];
+        }
         $this->transition($update, UpdateStatus::MIGRATING, 'swap_done');
 
         return ['handled' => true, 'status' => UpdateStatus::MIGRATING, 'message' => 'Файлы обновлены, применяются миграции'];
@@ -716,7 +838,7 @@ final class UpdateOrchestrator
         try {
             $http->verify($target, $expectedCommit, false);
         } catch (\Throwable $e) {
-            $this->applier->maintenanceOn();
+            $this->applier->maintenanceOn($this->storage->readMaintenanceSecret((int) $update->id));
             throw $e;
         }
         $this->journal->record((int) $update->id, 'complete', [
@@ -742,7 +864,26 @@ final class UpdateOrchestrator
     /** @return array{handled: bool, status: string, message: string} */
     private function rollBack(SystemUpdate $update): array
     {
-        $this->applier->rollback((int) $update->id);
+        try {
+            $this->applier->rollback((int) $update->id);
+        } catch (AppError $e) {
+            if ($e->errorCode === 'UPDATE_RECOVERY_REQUIRED') {
+                // Неполный откат: режим обслуживания остаётся включённым,
+                // статус — recovery_required (требует ручного восстановления).
+                $this->transition($update, UpdateStatus::RECOVERY_REQUIRED, 'recovery_required');
+                $update->error = mb_substr($e->getMessage(), 0, 4000);
+                $update->finished_at = now();
+                $update->save();
+                $this->writeState($update);
+                Log::channel('alerts')->error('self-update: откат неполный, требуется восстановление', [
+                    'update_id' => $update->id,
+                    'message' => $update->error,
+                ]);
+
+                return ['handled' => true, 'status' => UpdateStatus::RECOVERY_REQUIRED, 'message' => $e->getMessage()];
+            }
+            throw $e;
+        }
         $this->transition($update, UpdateStatus::ROLLED_BACK, 'restored');
         $update->finished_at = now();
         $update->save();
@@ -824,13 +965,34 @@ final class UpdateOrchestrator
 
     private function manifestFor(SystemUpdate $update): ReleaseManifest
     {
+        // Приоритет — неизменяемый снимок, записанный вместе с операцией.
+        $snapshot = $this->storage->readManifestSnapshot((int) $update->id);
+        if (is_array($snapshot)) {
+            try {
+                $manifest = ReleaseManifest::fromArray($snapshot);
+            } catch (\InvalidArgumentException $e) {
+                throw new AppError('Снимок манифеста повреждён. Запустите обновление заново.', 'UPDATE_MANIFEST_INVALID', 409);
+            }
+            $this->assertManifestMatchesUpdate($manifest, $update);
+            // Снимок мог быть повреждён или подменён на диске: подпись
+            // проверяется заново, а не считается доказанной фактом записи.
+            $this->verifier->verify($manifest);
+
+            return $manifest;
+        }
+
         if ($update->source === SystemUpdate::SOURCE_UPLOAD) {
             $signed = $this->storedUploadManifest((string) $update->artifact_sha256);
             if ($signed !== null) {
                 $this->verifier->verify($signed);
-                if (! hash_equals($signed->sha256, (string) $update->artifact_sha256)
-                    || ! hash_equals($signed->version, (string) $update->to_version)) {
+                if ($signed->schema === 1
+                    && ! hash_equals($signed->sha256, (string) $update->artifact_sha256)) {
                     throw new AppError('Загруженный манифест не совпадает с выбранным релизом.', 'UPDATE_MANIFEST_CHANGED', 409);
+                }
+                $this->assertManifestMatchesUpdate($signed, $update);
+                $raw = (string) @file_get_contents($this->storage->uploads() . '/' . (string) $update->artifact_sha256 . '.manifest.json');
+                if ($raw !== '') {
+                    $this->storage->writeManifestSnapshot((int) $update->id, $raw);
                 }
 
                 return $signed;
@@ -857,22 +1019,34 @@ final class UpdateOrchestrator
             // Legacy queued attempts must restart rather than invent requirements.
             throw new AppError('Нет сохранённого подписанного манифеста. Запустите обновление заново.', 'UPDATE_MANIFEST_MISSING', 409);
         }
-        $sha = (string) $update->artifact_sha256;
-
-        return new ReleaseManifest(
-            (string) $update->to_version,
-            (string) ($update->created_at?->toIso8601String() ?? now()->toIso8601String()),
-            (string) config('updates.channel', 'stable'),
-            basename((string) $update->artifact),
-            $sha,
-            (int) (@filesize($this->storage->archive((int) $update->id, (string) $update->artifact)) ?: 0),
-            '8.3.0',
-            '9.0.0',
-            [],
-            [],
-            0,
-            '',
+        // Искусственный манифест из параметров записи запрещён: фиктивные
+        // требования PHP, пустой список совместимых версий и нулевое число
+        // миграций не должны подставляться. Версия и совместимость берутся
+        // ТОЛЬКО из сохранённого проверенного манифеста.
+        throw new AppError(
+            'Нет сохранённого проверенного манифеста релиза. Загрузите пакет с манифестом и запустите обновление заново.',
+            'UPDATE_MANIFEST_MISSING',
+            409,
         );
+    }
+
+    /** Манифест обязан описывать именно эту операцию. */
+    private function assertManifestMatchesUpdate(ReleaseManifest $manifest, SystemUpdate $update): void
+    {
+        if (! hash_equals($manifest->version, (string) $update->to_version)) {
+            throw new AppError('Версия манифеста не совпадает с операцией обновления.', 'UPDATE_MANIFEST_CHANGED', 409);
+        }
+        if ($update->source === SystemUpdate::SOURCE_FEED
+            && (! hash_equals($manifest->sha256, (string) $update->artifact_sha256)
+                || ! hash_equals($manifest->artifact, (string) $update->artifact))) {
+            throw new AppError('Артефакт манифеста не совпадает с операцией обновления.', 'UPDATE_MANIFEST_CHANGED', 409);
+        }
+        if ($update->source === SystemUpdate::SOURCE_UPLOAD) {
+            $meta = $this->storage->readUploadMeta((string) $update->artifact_sha256);
+            if ($meta !== null && ! hash_equals((string) ($meta['sha256'] ?? ''), (string) $update->artifact_sha256)) {
+                throw new AppError('Манифест не привязан к загруженному архиву.', 'UPDATE_MANIFEST_CHANGED', 409);
+            }
+        }
     }
 
     private function fail(SystemUpdate $update, string $message, bool $afterSwap): void

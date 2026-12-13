@@ -66,6 +66,10 @@ class SystemUpdate extends Model
             'target_version' => (string) $this->to_version,
             'source' => (string) $this->source,
             'error' => $this->error === null ? null : (string) $this->error,
+            // Экран успеха показывает длительность и наличие страховочной
+            // копии: без них «обновлено» не отличить от «прошло быстро».
+            'duration_seconds' => $this->durationSeconds(),
+            'backup_status' => $this->backup_status === null ? null : (string) $this->backup_status,
             'started_at' => $this->started_at?->toIso8601String(),
             'finished_at' => $this->finished_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
@@ -74,5 +78,20 @@ class SystemUpdate extends Model
                 UpdateStatus::FAILED_AFTER_SWAP,
             ], true) && app(\Nabilet\Modules\Updater\Services\UpdateJournal::class)->migrationState((int) $this->id) === 'not_started',
         ];
+    }
+
+    /**
+     * Фактическая длительность операции.
+     *
+     * Считается по сохранённым меткам, а не по часам браузера: экран может
+     * быть открыт позже завершения или перезагружен посреди обновления.
+     */
+    public function durationSeconds(): ?int
+    {
+        if ($this->started_at === null || $this->finished_at === null) {
+            return null;
+        }
+
+        return max(0, $this->finished_at->getTimestamp() - $this->started_at->getTimestamp());
     }
 }
