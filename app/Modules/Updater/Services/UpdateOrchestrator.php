@@ -927,7 +927,7 @@ final class UpdateOrchestrator
                 $installed === '' ? '—' : $installed,
                 $expected === '' ? '—' : $expected,
                 $dbOk ? 'ok' : 'не подтверждена',
-                $probe['error'] === '' ? 'нет' : $probe['error'],
+                $probe['error_message'] === '' ? 'нет' : $probe['error_message'],
             ));
 
             return ['handled' => true, 'status' => UpdateStatus::RECOVERY_REQUIRED, 'message' => (string) $update->error];
@@ -984,19 +984,19 @@ final class UpdateOrchestrator
      * не доказывает. Скрипт печатает JSON; ненулевой код выхода или мусор в
      * ответе означают «не подтверждено», а не «успех».
      *
-     * @return array{ok: bool, version: string, commit: string, db: bool, error: string}
+     * @return array{ok: bool, version: string, commit: string, db: bool, error_message: string}
      */
     private function verifyInstalledInNewProcess(): array
     {
         $failed = ['ok' => false, 'version' => '', 'commit' => '', 'db' => false];
         $script = base_path('scripts/verify-installed.php');
         if (! is_file($script)) {
-            return $failed + ['error' => 'скрипт проверки не найден'];
+            return $failed + ['error_message' => 'скрипт проверки не найден'];
         }
 
         $php = $this->cliPhpBinary();
         if ($php === null) {
-            return $failed + ['error' => 'нет пути к PHP CLI'];
+            return $failed + ['error_message' => 'нет пути к PHP CLI'];
         }
 
         try {
@@ -1005,12 +1005,12 @@ final class UpdateOrchestrator
             $process->run();
             $raw = trim($process->getOutput());
         } catch (\Throwable $e) {
-            return $failed + ['error' => 'не удалось запустить проверку: ' . $e->getMessage()];
+            return $failed + ['error_message' => 'не удалось запустить проверку: ' . $e->getMessage()];
         }
 
         $data = json_decode($raw, true);
         if (! is_array($data)) {
-            return $failed + ['error' => 'проверка не вернула JSON: ' . mb_substr($raw, 0, 200)];
+            return $failed + ['error_message' => 'проверка не вернула JSON: ' . mb_substr($raw, 0, 200)];
         }
 
         return [
@@ -1018,7 +1018,7 @@ final class UpdateOrchestrator
             'version' => (string) ($data['version'] ?? ''),
             'commit' => (string) ($data['commit'] ?? ''),
             'db' => ($data['db'] ?? false) === true,
-            'error' => (string) ($data['error'] ?? ''),
+            'error_message' => (string) ($data['error'] ?? ''),
         ];
     }
 

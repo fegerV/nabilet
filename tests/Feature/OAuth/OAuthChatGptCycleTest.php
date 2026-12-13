@@ -48,7 +48,9 @@ final class OAuthChatGptCycleTest extends TestCase
     public function test_full_chatgpt_cycle_without_resource_on_exchange(): void
     {
         [$client, $verifier, $challenge] = $this->newClient();
-        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read mcp:system:read');
+        // `list_test_scenarios` требует возможности agent:tests:read, а её даёт
+        // только scope mcp:tests:read (см. OAuthScopeService::MAP).
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read mcp:tests:read');
         $this->login($nonce);
         $this->assertConsentScreen($nonce);
 

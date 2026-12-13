@@ -51,6 +51,10 @@ final class UpdateApiTest extends TestCase
         parent::setUp();
 
         $this->recoveryScriptExisted = is_file(app(UpdateStorage::class)->recoveryScript());
+
+        // Сценарий теста — обновление 1.17.8 → 1.17.9. Установленная версия
+        // фиксируется, иначе при следующем релизе пакет перестанет быть применим.
+        config(['nabilet.version' => '1.17.8']);
     }
 
     protected function tearDown(): void

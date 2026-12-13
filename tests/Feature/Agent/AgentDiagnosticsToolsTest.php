@@ -210,7 +210,16 @@ class AgentDiagnosticsToolsTest extends TestCase
 
         $groups = $response->json('data.groups');
         $this->assertContains('sales_summary', array_column($groups['core'], 'name'));
-        $this->assertCount(18, $groups['diagnostics']);
+        // Состав диагностических инструментов берётся из реестра сервера:
+        // жёсткое число расходилось при каждом добавлении инструмента.
+        $registry = (new \ReflectionProperty(NabiletAgentServer::class, 'tools'))->getDefaultValue();
+        $diagnostics = array_filter(
+            array_filter($registry, 'is_string'),
+            static fn (string $class): bool => class_exists($class)
+                && is_subclass_of($class, \Nabilet\Modules\Agent\Mcp\Tools\DiagnosticsTool::class),
+        );
+        $this->assertCount(count($diagnostics), $groups['diagnostics']);
+        $this->assertGreaterThanOrEqual(18, count($groups['diagnostics']));
         $this->assertTrue($groups['diagnostics'][0]['read_only']);
     }
 

@@ -31,6 +31,15 @@ final class LocalBackupTest extends TestCase
     /** @var list<int> */
     private array $updateIds = [];
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // Сценарий теста — обновление 1.17.8 → 1.17.9; установленная версия
+        // фиксируется, чтобы пакет оставался применимым после смены релиза.
+        config(['nabilet.version' => '1.17.8']);
+    }
+
     protected function tearDown(): void
     {
         $this->forgetPackages();

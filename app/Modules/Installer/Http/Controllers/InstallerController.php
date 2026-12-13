@@ -942,7 +942,10 @@ ENV;
             ? $provided
             : 'base64:' . base64_encode(random_bytes(32));
 
-        $envContent = $this->buildEnvContent($data, $appKey);
+        // `.env` пишется с LF даже на Windows: шаблон в коде читается с CRLF
+        // на Windows-checkout, а строки `.env` с `\r` ломают разбор значений
+        // и проверки установки.
+        $envContent = str_replace(["\r\n", "\r"], "\n", $this->buildEnvContent($data, $appKey));
 
         $envPath = base_path('.env');
 
@@ -1025,7 +1028,10 @@ ENV;
         // без риска, что значение одного плейсхолдера случайно совпадёт с именем
         // другого. Раньше APP_NAME подставлялся отдельным str_replace поверх
         // шаблона — лишняя точка отказа.
-        return strtr(self::ENV_TEMPLATE, $replacements);
+        // Шаблон читается из PHP-файла: на Windows-checkout строки приходят с
+        // CRLF, а `.env` обязан быть с LF. Нормализация здесь — единственное
+        // место, через которое проходит содержимое файла.
+        return str_replace(["\r\n", "\r"], "\n", strtr(self::ENV_TEMPLATE, $replacements));
     }
 
     /**

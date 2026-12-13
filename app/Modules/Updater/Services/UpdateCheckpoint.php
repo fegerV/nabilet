@@ -122,7 +122,7 @@ final class UpdateCheckpoint
                     'update_id' => $updateId,
                 ];
                 if (! $dump['ok']) {
-                    $problems[] = 'Не удалось создать страховой снимок БД: ' . $dump['error'];
+                    $problems[] = 'Не удалось создать страховой снимок БД: ' . $dump['error_message'];
                 }
             }
         } catch (\Throwable $e) {

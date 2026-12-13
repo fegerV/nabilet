@@ -22,7 +22,7 @@ final class DbSnapshot
     private const CHUNK = 1000;
 
     /**
-     * @return array{ok: bool, file: string, relative: string, sha256: string, bytes: int, tables: int, error: string}
+     * @return array{ok: bool, file: string, relative: string, sha256: string, bytes: int, tables: int, error_message: string}
      */
     public function capture(int $updateId): array
     {
@@ -35,19 +35,19 @@ final class DbSnapshot
             'sha256' => '',
             'bytes' => 0,
             'tables' => 0,
-            'error' => '',
+            'error_message' => '',
         ];
 
         $dir = dirname($file);
         if (! is_dir($dir) && ! @mkdir($dir, 0775, true) && ! is_dir($dir)) {
-            $result['error'] = 'не удалось создать каталог снимка';
+            $result['error_message'] = 'не удалось создать каталог снимка';
 
             return $result;
         }
 
         $handle = @gzopen($file, 'wb9');
         if ($handle === false) {
-            $result['error'] = 'не удалось открыть файл снимка';
+            $result['error_message'] = 'не удалось открыть файл снимка';
 
             return $result;
         }
@@ -114,7 +114,7 @@ final class DbSnapshot
             } catch (\Throwable) {
                 // Транзакции уже нет — снимок всё равно непригоден.
             }
-            $result['error'] = mb_substr($e->getMessage(), 0, 300);
+            $result['error_message'] = mb_substr($e->getMessage(), 0, 300);
 
             return $result;
         } finally {
@@ -127,8 +127,8 @@ final class DbSnapshot
         $result['sha256'] = is_string($sha) ? strtolower($sha) : '';
         $result['ok'] = $result['tables'] > 0 && $result['bytes'] > 0 && $result['sha256'] !== '';
 
-        if (! $result['ok'] && $result['error'] === '') {
-            $result['error'] = 'снимок пуст';
+        if (! $result['ok'] && $result['error_message'] === '') {
+            $result['error_message'] = 'снимок пуст';
         }
 
         return $result;
