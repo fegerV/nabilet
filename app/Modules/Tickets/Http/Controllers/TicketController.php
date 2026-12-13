@@ -67,7 +67,7 @@ class TicketController extends Controller
      * `$request->user()`: последний читает guard по умолчанию (`web`, сессионная
      * кука) и на витрине с Bearer-токеном всегда вернул бы `null`.
      */
-    public function mine(Request $request): JsonResponse
+    private function buyerOrderIds(Request $request): \Illuminate\Support\Collection
     {
         $orderIds = collect();
 
@@ -107,7 +107,12 @@ class TicketController extends Controller
 
         // Один заказ может прийти обеими ветками (вошедший покупатель с тем же
         // браузером) — `unique()` не даёт билетам задвоиться в ответе.
-        $orderIds = $orderIds->unique()->values();
+        return $orderIds->unique()->values();
+    }
+
+    public function mine(Request $request): JsonResponse
+    {
+        $orderIds = $this->buyerOrderIds($request);
 
         if ($orderIds->isEmpty()) {
             return response()->json(['data' => []]);
@@ -239,6 +244,11 @@ class TicketController extends Controller
     {
         $this->assertCanSee($request, $ticket);
 
+        return $this->context->withoutScope(fn () => $this->pdfResponse($ticket));
+    }
+
+    private function pdfResponse(Ticket $ticket)
+    {
         $pdf = app(TicketPdfRenderer::class)->render($ticket);
 
         if ($pdf === null || $pdf === '') {
@@ -260,6 +270,19 @@ class TicketController extends Controller
                 $ticket->public_id ?? $ticket->ticket_number
             ),
         ]);
+    }
+
+    /** Same buyer capability as mine(); no staff or media access is broadened. */
+    public function buyerPdf(Request $request, string $publicId)
+    {
+        $orderIds = $this->buyerOrderIds($request);
+        $ticket = $this->context->withoutScope(fn () => Ticket::query()
+            ->where('public_id', $publicId)->whereIn('order_id', $orderIds)->first());
+        if ($ticket === null) {
+            throw new NotFoundError('Ticket', $publicId);
+        }
+
+        return $this->context->withoutScope(fn () => $this->pdfResponse($ticket));
     }
 
     /**
