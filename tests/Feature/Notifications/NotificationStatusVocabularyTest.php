@@ -119,10 +119,12 @@ final class NotificationStatusVocabularyTest extends TestCase
                 continue;
             }
 
-            // Состояния запусков QA (`queued|running|...`) — свой словарь, не
-            // статусы уведомлений. Совпадение слова `queued` не делает копию
-            // словаря уведомлений, поэтому модуль QA не сканируется.
-            if (str_starts_with($relative, 'app/Modules/QA/') || str_starts_with($relative, 'Modules/QA/')) {
+            // Владелец другого словаря: состояния запуска проверок QA
+            // (`queued|running|done|failed|cancelled`). Совпадает только слово
+            // `queued`, и это не копия словаря уведомлений. Пропускается ровно
+            // этот файл, а не весь модуль: копию словаря уведомлений внутри QA
+            // тест обязан ловить.
+            if ($relative === 'app/Modules/QA/Support/TestRunStore.php') {
                 continue;
             }
 

@@ -74,7 +74,11 @@ final class OAuthChatGptCycleTest extends TestCase
         $this->assertArrayHasKey('refresh_token', $tokens);
         $this->assertStringContainsString('mcp:read', $tokens['scope'] ?? '');
 
-        $this->mcp($tokens['access_token'], 'tools/list', [])->assertOk();
+        // Запрошенный scope должен давать и видимость инструмента в
+        // tools/list, и право на вызов — иначе клиент видит то, что не может
+        // вызвать.
+        $list = $this->mcp($tokens['access_token'], 'tools/list', [])->assertOk();
+        $this->assertStringContainsString('list_test_scenarios', (string) $list->getContent());
         $this->mcp($tokens['access_token'], 'tools/call', [
             'name' => 'list_test_scenarios',
             'arguments' => new \stdClass(),

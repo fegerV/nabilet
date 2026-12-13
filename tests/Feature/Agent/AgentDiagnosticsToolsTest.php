@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 use Nabilet\Modules\Agent\Mcp\NabiletAgentServer;
+use Nabilet\Modules\Agent\Mcp\Tools\DiagnosticsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApiCapabilitiesTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetApplicationVersionTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetBackupStatusTool;
@@ -210,13 +211,12 @@ class AgentDiagnosticsToolsTest extends TestCase
 
         $groups = $response->json('data.groups');
         $this->assertContains('sales_summary', array_column($groups['core'], 'name'));
-        // Состав диагностических инструментов берётся из реестра сервера:
-        // жёсткое число расходилось при каждом добавлении инструмента.
+        // Состав берётся из реестра сервера: жёсткое число расходилось при
+        // каждом добавлении инструмента.
         $registry = (new \ReflectionProperty(NabiletAgentServer::class, 'tools'))->getDefaultValue();
         $diagnostics = array_filter(
-            array_filter($registry, 'is_string'),
-            static fn (string $class): bool => class_exists($class)
-                && is_subclass_of($class, \Nabilet\Modules\Agent\Mcp\Tools\DiagnosticsTool::class),
+            $registry,
+            static fn (string $class): bool => is_subclass_of($class, DiagnosticsTool::class),
         );
         $this->assertCount(count($diagnostics), $groups['diagnostics']);
         $this->assertGreaterThanOrEqual(18, count($groups['diagnostics']));
