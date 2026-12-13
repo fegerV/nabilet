@@ -8,6 +8,7 @@ use Illuminate\Contracts\Foundation\MaintenanceMode;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Nabilet\Modules\Updater\Services\LocalBackupStatus;
 use Nabilet\Modules\Updater\Services\UpdateApplier;
 use Nabilet\Modules\Updater\Services\UpdateJournal;
 use Nabilet\Modules\Updater\Services\UpdateStorage;
@@ -263,5 +264,37 @@ final class UpdaterReliabilityTest extends TestCase
         $this->assertNotFalse($contents);
 
         return (string) $contents;
+    }
+
+    public function test_db_restore_block_exposes_the_linked_backup_archive(): void
+    {
+        $id = (int) DB::table('system_updates')->insertGetId([
+            'from_version' => '1.0.0', 'to_version' => '1.1.0',
+            'source' => 'upload', 'status' => 'done', 'step' => 'verified',
+            'artifact' => 'release.zip', 'artifact_sha256' => str_repeat('c', 64),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        app(UpdateJournal::class)->record($id, 'migrate', ['status' => 'started']);
+
+        // Страховочная локальная копия, привязанная к этому обновлению.
+        $dir = storage_path('app/backups');
+        if (! is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+        $file = 'full_' . date('Y-m-d_H-i-s') . '.zip';
+        file_put_contents($dir . '/' . $file, 'full-archive-bytes');
+        app(LocalBackupStatus::class)->recordSuccess($id, $file);
+
+        try {
+            app(\Nabilet\Modules\Updater\Services\UpdateOrchestrator::class)->requestRollback($id);
+            $this->fail('Откат после начала миграций должен быть заблокирован');
+        } catch (\Nabilet\Core\Errors\ConflictError $e) {
+            $this->assertSame('UPDATE_ROLLBACK_REQUIRES_DB_RESTORE', $e->errorCode);
+            $this->assertTrue($e->context['restore_available'] ?? false, 'Должна быть доступна страховочная копия');
+            $this->assertSame($file, $e->context['restore_archive'] ?? null);
+        }
+
+        @unlink($dir . '/' . $file);
+        @unlink(storage_path('app/updates/local-backup.json'));
     }
 }

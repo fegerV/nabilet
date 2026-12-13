@@ -110,6 +110,8 @@ final class HostChecks
             // Фактические имена из YandexDiskBackupService / BackupRotation.
             glob($backupDir . '/db_*.sql*') ?: [],
             glob($backupDir . '/full_*.zip*') ?: [],
+            // Штатный архив «только файлы» тоже является резервной копией.
+            glob($backupDir . '/files_*.zip*') ?: [],
         );
 
         if ($files === []) {
@@ -138,6 +140,7 @@ final class HostChecks
             'last_backup' => date('Y-m-d H:i:s', $newest),
             'age_hours' => $ageHours,
             'file' => basename($latest),
+            'type' => \Nabilet\Modules\Backups\Services\BackupVerifier::inferType(basename($latest)) ?? 'unknown',
         ];
     }
 }

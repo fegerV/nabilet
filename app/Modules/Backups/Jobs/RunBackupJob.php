@@ -34,19 +34,22 @@ final class RunBackupJob implements ShouldQueue
     public function __construct(
         public readonly string $mode,
         public readonly ?int $userId = null,
+        public readonly bool $local = false,
     ) {}
 
     public function handle(YandexDiskSettings $settings): void
     {
         try {
-            $exitCode = Artisan::call('backup:run', [
-                '--mode' => $this->mode,
-            ]);
+            $args = ['--mode' => $this->mode];
+            if ($this->local) {
+                $args['--local'] = true;
+            }
+            $exitCode = Artisan::call('backup:run', $args);
             $output = trim(Artisan::output());
             $ok = $exitCode === 0;
 
             $settings->recordRun(
-                $this->mode,
+                $this->mode . ($this->local ? '/local' : ''),
                 $ok ? 'success' : 'failed',
                 $output !== '' ? $output : ($ok ? 'Бэкап создан.' : 'Команда завершилась с ошибкой.'),
             );

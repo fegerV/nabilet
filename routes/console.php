@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Schedule;
+use Nabilet\Modules\Backups\Services\BackupScheduleSettings;
 
 /*
  * Closure commands and scheduled tasks live here.
@@ -63,19 +64,31 @@ Schedule::command('orders:remind-unpaid')->hourly()->withoutOverlapping(15);
 // брони, пока места ещё живы. Гостевые корзины не напоминаются (контакта нет).
 Schedule::command('carts:remind-abandoned')->everyFiveMinutes()->withoutOverlapping(4);
 
-// Резервное копирование: ежедневный полный бэкап (дамп БД + storage/app/public)
-// с выгрузкой на Яндекс.Диск (ТЗ §72).
+// Резервное копирование: расписание задаётся в админке (Бэкапы → Расписание),
+// а не в коде. Раньше здесь был жёстко «ежедневно в 03:00», и владелец не мог
+// ни выбрать режим/место хранения, ни вообще выключить задачу без правки файла.
 //
-// Раньше этой задачи не было ВООБЩЕ: `YandexDiskBackupService` существовал, но
-// не вызывался ни одной командой и не был нигде в расписании. То есть «бэкапы
-// есть» было утверждением без исполнителя — отказ диска означал безвозвратную
-// потерю данных.
-//
-// 03:00 — вне пика продаж. `withoutOverlapping(120)`: дамп большой базы может
-// идти дольше часа, и второй запуск поверх первого только испортил бы файл.
-Schedule::command('backup:run')
-    ->dailyAt('03:00')
-    ->withoutOverlapping(120);
+// `withoutOverlapping(120)`: дамп большой базы может идти дольше часа, и второй
+// запуск поверх первого только испортил бы файл.
+$backupSchedule = BackupScheduleSettings::load();
+if ($backupSchedule['enabled']) {
+    $backupArgs = ['--mode=' . $backupSchedule['mode'], '--keep=' . $backupSchedule['keep']];
+    if ($backupSchedule['location'] === 'local') {
+        $backupArgs[] = '--local';
+    }
+    if (! $backupSchedule['encrypt']) {
+        $backupArgs[] = '--no-encrypt';
+    }
+
+    $backupEvent = Schedule::command('backup:run', $backupArgs)->withoutOverlapping(120);
+
+    match ($backupSchedule['frequency']) {
+        'hourly' => $backupEvent->hourly(),
+        'every_6_hours' => $backupEvent->cron('0 */6 * * *'),
+        'weekly' => $backupEvent->weeklyOn((int) $backupSchedule['weekday'], (string) $backupSchedule['time']),
+        default => $backupEvent->dailyAt((string) $backupSchedule['time']),
+    };
+}
 
 // Сверка зависших платежей с провайдером (аудит R-10).
 //

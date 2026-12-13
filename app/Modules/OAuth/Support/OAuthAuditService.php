@@ -14,7 +14,7 @@ use Nabilet\Modules\OAuth\Models\OAuthAudit;
  */
 final class OAuthAuditService
 {
-    private const ALLOWED = ['client_id_hash', 'scopes', 'error', 'grant_type', 'resource', 'result'];
+    private const ALLOWED = ['client_id_hash', 'scopes', 'error', 'grant_type', 'resource', 'result', 'transaction_id'];
 
     public static function record(
         string $event,

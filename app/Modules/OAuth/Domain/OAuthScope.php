@@ -22,6 +22,8 @@ final class OAuthScope
     public const SCHEMAS_PUBLISH = 'mcp:schemas:publish';
     public const REFUNDS_WRITE = 'mcp:refunds:write';
     public const ACTIONS_CONFIRM = 'mcp:actions:confirm';
+    public const TESTS_READ = 'mcp:tests:read';
+    public const TESTS_RUN = 'mcp:tests:run';
     public const OFFLINE_ACCESS = 'offline_access';
 
     /** @return array<string, string> scope => заголовок на экране согласия */
@@ -36,6 +38,8 @@ final class OAuthScope
             self::SCHEMAS_PUBLISH => 'Публикация схем залов',
             self::REFUNDS_WRITE => 'Подготовка возвратов (требует подтверждения человеком)',
             self::ACTIONS_CONFIRM => 'Исполнение подтверждённых действий',
+            self::TESTS_READ => 'Чтение тестовых сценариев и результатов (только системный администратор)',
+            self::TESTS_RUN => 'Запуск и отмена тестов в центре тестирования (только системный администратор)',
             self::OFFLINE_ACCESS => 'Долгосрочный доступ через refresh-токен',
         ];
     }

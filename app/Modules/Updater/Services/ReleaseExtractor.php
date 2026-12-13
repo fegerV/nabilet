@@ -27,7 +27,9 @@ final class ReleaseExtractor
         'artisan', 'composer.json', 'composer.lock', '.env.example', 'CHANGELOG.md',
         // cron.php — обёртка schedule:run для форм Timeweb без аргументов;
         // README-INSTALL.txt — инструкция распаковки в корне архива (1.17.0).
-        'cron.php', 'README-INSTALL.txt',
+        // release.json — идентичность сборки (версия + commit SHA); без него
+        // верификация после обновления не может подтвердить фактический коммит.
+        'cron.php', 'README-INSTALL.txt', 'release.json',
     ];
 
     /** В docroot обновляем только код входа и собранные ассеты. */

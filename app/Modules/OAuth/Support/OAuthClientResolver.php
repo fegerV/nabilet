@@ -37,7 +37,8 @@ final class OAuthClientResolver
 
         /** @var OAuthClient|null $client */
         $client = OAuthClient::query()->where('client_id_hash', $hash)->first();
-        if ($client !== null) {
+        if ($client !== null && (! $client->isCimd()
+            || (int) ($client->metadata['_fetched_at'] ?? 0) > now()->timestamp - (int) config('oauth.cimd_cache_seconds', 3600))) {
             return $client;
         }
 
@@ -57,8 +58,10 @@ final class OAuthClientResolver
             return null;
         }
 
-        return OAuthClient::query()->create([
-            'public_id' => PublicId::generate(),
+        $document['_fetched_at'] = now()->timestamp;
+
+        return OAuthClient::query()->updateOrCreate(['client_id_hash' => $hash], [
+            'public_id' => $client?->public_id ?? PublicId::generate(),
             'client_id' => $clientId,
             'client_id_hash' => $hash,
             'name' => mb_substr((string) ($document['client_name'] ?? 'MCP client'), 0, 255),
@@ -132,7 +135,9 @@ final class OAuthClientResolver
         $parts = parse_url($url);
         if (! is_array($parts)
             || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
-            || empty($parts['host']) || isset($parts['fragment'])) {
+            || empty($parts['host']) || isset($parts['fragment'])
+            || isset($parts['user']) || isset($parts['pass'])
+            || (isset($parts['port']) && $parts['port'] !== 443)) {
             return false;
         }
 
@@ -152,11 +157,37 @@ final class OAuthClientResolver
                 return null;
             }
             try {
+                $host = trim((string) parse_url($url, PHP_URL_HOST), '[]');
+                $addresses = app(CimdNetworkPolicy::class)->addresses($host);
+                if ($addresses === [] || ! extension_loaded('curl')) {
+                    self::audit($clientId, 'cimd.unsafe_host', 'dns_or_pinned_transport_unavailable');
+
+                    return null;
+                }
+                $address = $addresses[0];
+                $pinned = str_contains($address, ':') ? '[' . $address . ']' : $address;
+                $limit = (int) config('oauth.cimd_max_bytes', 16384);
                 $response = Http::withHeaders([
                     'Accept' => 'application/json',
                     'User-Agent' => 'NABILET-OAuth-CIMD/1.0',
                 ])
                     ->withoutRedirecting()
+                    ->setHandler(new \GuzzleHttp\Handler\CurlHandler())
+                    ->withOptions([
+                        'proxy' => '',
+                        'decode_content' => false,
+                        'curl' => [CURLOPT_RESOLVE => [$host . ':443:' . $pinned]],
+                        'on_headers' => static function (\Psr\Http\Message\ResponseInterface $response) use ($limit): void {
+                            if ((int) $response->getHeaderLine('Content-Length') > $limit) {
+                                throw new \RuntimeException('CIMD response too large');
+                            }
+                        },
+                        'progress' => static function ($total, $downloaded) use ($limit): void {
+                            if ($total > $limit || $downloaded > $limit) {
+                                throw new \RuntimeException('CIMD response too large');
+                            }
+                        },
+                    ])
                     ->timeout((int) config('oauth.cimd_timeout_seconds', 5))
                     ->get($url);
             } catch (\Throwable $e) {
@@ -223,8 +254,7 @@ final class OAuthClientResolver
     }
 
     /**
-     * SSRF-проверка хоста. На некоторых шаред-хостингах gethostbyname()
-     * недоступен; в этом случае запрос разрешён, но факт записан в журнал.
+     * SSRF-проверка хоста. Отсутствие проверяемого DNS блокирует запрос.
      */
     private static function hostIsPublic(string $host): bool
     {
@@ -236,19 +266,10 @@ final class OAuthClientResolver
             return false;
         }
         if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+            return CimdNetworkPolicy::publicAddress($host);
         }
 
-        if (! (bool) config('oauth.cimd_dns_check', true)) {
-            return true;
-        }
-
-        $resolved = @gethostbyname($host);
-        if (! is_string($resolved) || $resolved === $host) {
-            return (bool) config('oauth.cimd_allow_unresolvable_hosts', true);
-        }
-
-        return filter_var($resolved, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        return app(CimdNetworkPolicy::class)->addresses($host) !== [];
     }
 
     /** В журнал уходит только хэш client_id и код ошибки — без URL и секретов. */

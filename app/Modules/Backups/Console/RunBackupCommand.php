@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\Backups\Console;
 
+use Nabilet\Modules\Backups\Services\BackupScheduleSettings;
+use Nabilet\Modules\Backups\Services\BackupVerifier;
 use Nabilet\Modules\Backups\Services\YandexDiskBackupService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 
 /**
  * Резервное копирование по расписанию (ТЗ §72).
@@ -25,6 +28,7 @@ final class RunBackupCommand extends Command
         {--mode=full : Режим: db (только БД), files (только файлы), full (БД + файлы)}
         {--database-only : Только дамп БД, без файлов storage (алиас --mode=db)}
         {--keep-local : Не удалять локальную копию после выгрузки}
+        {--local : Создать только локальную копию без выгрузки на Диск (Диск не требуется)}
         {--no-encrypt : НЕ шифровать бэкап (по умолчанию шифруем, если задан ключ)}
         {--keep= : Сколько последних копий хранить в каждой очереди (по умолчанию NABILET_BACKUP_KEEP)}
         {--no-rotate : Не удалять старые копии после успешной выгрузки}';
@@ -33,16 +37,38 @@ final class RunBackupCommand extends Command
 
     public function handle(): int
     {
+        // Настройки читаются из того же файла, которым управляет админка:
+        // уведомление и проверка копии — часть расписания, а не отдельная
+        // команда, которую владелец забудет включить.
+        $settings = BackupScheduleSettings::load();
+
+        $exitCode = $this->runBackup($settings);
+
+        $this->notify($settings, $exitCode);
+
+        return $exitCode;
+    }
+
+    /**
+     * @param  array<string, mixed>  $settings
+     */
+    private function runBackup(array $settings): int
+    {
         $service = app(YandexDiskBackupService::class);
 
+        $localOnly = (bool) $this->option('local');
         $token = (string) (config('services.yandex_disk.oauth_token') ?? '');
+
+        if ($localOnly) {
+            return $this->handleLocal($service, $settings);
+        }
 
         if ($token === '') {
             // Без внешнего хранилища бэкап на том же диске не защищает от отказа
             // этого диска. Сообщаем громко и не делаем вид, что всё хорошо.
             Log::error('Backup skipped: YANDEX_DISK_OAUTH_TOKEN is not configured');
 
-            $this->error('YANDEX_DISK_OAUTH_TOKEN не задан — выгрузка во внешнее хранилище невозможна.');
+            $this->error('YANDEX_DISK_OAUTH_TOKEN не задан — выгрузка во внешнее хранилище невозможна. Используйте --local для локальной копии.');
 
             return self::FAILURE;
         }
@@ -84,6 +110,24 @@ final class RunBackupCommand extends Command
             (string) ($result['remote_path'] ?? '—'),
         ));
 
+        // Проверка копии: скачиваем только что выгруженный файл и прогоняем те
+        // же проверки, что перед восстановлением. Это ловит повреждение при
+        // передаче, которое локальная проверка до выгрузки не увидела.
+        if (! empty($settings['verify'])) {
+            $verification = $this->verifyRemoteCopy(
+                $service,
+                (string) ($result['remote_path'] ?? ''),
+                (bool) $this->option('keep-local'),
+            );
+            if (! $verification['ok']) {
+                Log::error('Backup verification failed after upload', ['detail' => $verification['detail']]);
+                $this->error('Копия выгружена, но НЕ прошла проверку: ' . $verification['detail']);
+
+                return self::FAILURE;
+            }
+            $this->info('Копия проверена после выгрузки.');
+        }
+
         // Ротация — ПОСЛЕ успешной выгрузки. До неё удалять старое нельзя:
         // если диск недоступен и новый бэкап не создан, старая копия остаётся
         // единственной. Сбой самой ротации не отменяет успешный бэкап — это
@@ -103,6 +147,153 @@ final class RunBackupCommand extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Создать только локальную копию, без выгрузки на Диск.
+     *
+     * Диск и токен не требуются. Ротация затрагивает только локальные копии.
+     *
+     * @param  array<string, mixed>  $settings
+     */
+    private function handleLocal(YandexDiskBackupService $service, array $settings): int
+    {
+        $encrypt = ! (bool) $this->option('no-encrypt');
+        $hasKey = (string) (config('nabilet.backup.encryption_key') ?? '') !== '';
+        if ($encrypt && ! $hasKey) {
+            $this->warn('NABILET_BACKUP_ENCRYPTION_KEY не задан — локальная копия пойдёт БЕЗ шифрования.');
+            $encrypt = false;
+        }
+
+        $mode = $this->backupMode();
+
+        try {
+            $result = match ($mode) {
+                'db' => ['path' => $db = $service->createDatabaseBackup($encrypt), 'name' => basename($db)],
+                'files' => $service->createFilesBackupLocal($encrypt),
+                'full' => $service->createFullBackupLocal($encrypt),
+            };
+        } catch (\Throwable $e) {
+            Log::error('Local backup failed', ['exception' => $e->getMessage(), 'mode' => $mode]);
+            $this->error('Локальная резервная копия не создана: ' . $e->getMessage());
+
+            return self::FAILURE;
+        }
+
+        $name = (string) $result['name'];
+        $this->info(sprintf('Локальный бэкап [%s] создан: %s', $mode, $name));
+
+        if (! empty($settings['verify'])) {
+            $verification = $this->verifyLocalCopy((string) ($result['path'] ?? ''));
+            if (! $verification['ok']) {
+                Log::error('Local backup verification failed', ['detail' => $verification['detail'], 'name' => $name]);
+                $this->error('Локальная копия НЕ прошла проверку: ' . $verification['detail']);
+
+                return self::FAILURE;
+            }
+            $this->info('Локальная копия проверена.');
+        }
+
+        if (! (bool) $this->option('no-rotate')) {
+            try {
+                $rotated = $service->rotateLocalBackups($this->rotationKeep(), $name !== '' ? [$name] : []);
+                if ($rotated['deleted'] !== []) {
+                    $this->line('Ротация локальных копий: удалено ' . count($rotated['deleted']) . '.');
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Local backup rotation failed', ['exception' => $e->getMessage()]);
+                $this->warn('Ротация локальных копий не удалась: ' . $e->getMessage());
+            }
+        }
+
+        return self::SUCCESS;
+    }
+
+    /** @return array{ok: bool, detail: string} */
+    private function verifyLocalCopy(string $path): array
+    {
+        if ($path === '' || ! is_file($path)) {
+            return ['ok' => false, 'detail' => 'файл копии не найден'];
+        }
+
+        $key = (string) config('nabilet.backup.encryption_key', '');
+        $isZip = str_ends_with(strtolower($path), '.enc')
+            || (string) file_get_contents($path, false, null, 0, 4) === "PK\x03\x04";
+
+        if (! $isZip) {
+            // Сырой SQL-дамп: проверяем структуру, а не ZIP-инварианты.
+            return YandexDiskBackupService::dumpLooksValid($path)
+                ? ['ok' => true, 'detail' => 'структура дампа найдена']
+                : ['ok' => false, 'detail' => 'в дампе нет структуры таблиц'];
+        }
+
+        $result = (new BackupVerifier($key))->verify($path);
+        $failed = [];
+        foreach ($result['checks'] as $check) {
+            if (! $check['ok']) {
+                $failed[] = $check['name'] . ': ' . $check['detail'];
+            }
+        }
+
+        return [
+            'ok' => $result['ok'],
+            'detail' => $result['ok'] ? 'проверки пройдены' : implode('; ', $failed),
+        ];
+    }
+
+    /** @return array{ok: bool, detail: string} */
+    private function verifyRemoteCopy(YandexDiskBackupService $service, string $remotePath, bool $keepLocal): array
+    {
+        if ($remotePath === '') {
+            return ['ok' => false, 'detail' => 'путь выгруженной копии неизвестен'];
+        }
+
+        try {
+            $download = $service->downloadFromYandexDisk($remotePath);
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'detail' => 'не удалось скачать копию: ' . $e->getMessage()];
+        }
+
+        try {
+            return $this->verifyLocalCopy($download['local']);
+        } finally {
+            if (! $keepLocal) {
+                @unlink($download['local']);
+            }
+        }
+    }
+
+    /** @param array<string, mixed> $settings */
+    private function notify(array $settings, int $exitCode): void
+    {
+        $to = trim((string) ($settings['notify_email'] ?? ''));
+        if ($to === '') {
+            return;
+        }
+
+        $ok = $exitCode === self::SUCCESS;
+        $subject = ($ok ? 'Резервная копия создана' : 'Резервное копирование НЕ ВЫПОЛНЕНО')
+            . ' — ' . (string) config('app.name', 'Nabilet');
+
+        $body = implode("\n", [
+            $ok
+                ? 'Плановое резервное копирование завершилось успешно.'
+                : 'Плановое резервное копирование завершилось ошибкой.',
+            'Сайт: ' . (string) config('app.url', ''),
+            'Режим: ' . (string) $this->option('mode') . ($this->option('local') ? ' (локально)' : ''),
+            'Время: ' . gmdate('Y-m-d H:i:s') . ' UTC',
+            '',
+            $ok ? 'Проверьте раздел «Бэкапы», если включена проверка копий.' : 'Откройте журнал приложения и раздел «Бэкапы»; последняя пригодная копия сохранена.',
+        ]);
+
+        try {
+            Mail::raw($body, static function ($message) use ($to, $subject): void {
+                $message->to($to)->subject($subject);
+            });
+        } catch (\Throwable $e) {
+            // Почта — уведомление, а не часть бэкапа: её отказ не отменяет копию.
+            Log::warning('Backup notification failed', ['exception' => $e->getMessage()]);
+        }
     }
 
     /** Режим бэкапа: --mode или устаревший --database-only как алиас. */

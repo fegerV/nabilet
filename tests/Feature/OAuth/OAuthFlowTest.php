@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Nabilet\Modules\Core\Users\Models\User;
 use Nabilet\Modules\OAuth\Domain\Pkce;
+use Nabilet\Modules\OAuth\Support\CimdNetworkPolicy;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Nabilet\Modules\OAuth\Support\OAuthSettings;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
@@ -36,6 +37,17 @@ final class OAuthFlowTest extends TestCase
             'nabilet.platform_admins' => [self::EMAIL],
             'nabilet.single_tenant_admin' => false,
         ]);
+        // CIMD резолвит хост реальным DNS до сетевого запроса. Тесты не должны
+        // зависеть от сети CI: подменяем только резолвер, HTTPS-транспорт остаётся
+        // на Http::fake.
+        $this->app->instance(CimdNetworkPolicy::class, new class extends CimdNetworkPolicy {
+            public function addresses(string $host): array
+            {
+                $host = strtolower(trim($host, '[]'));
+
+                return str_ends_with($host, '.invalid') ? [] : ['93.184.216.34'];
+            }
+        });
         $this->staff();
     }
 
@@ -106,6 +118,17 @@ final class OAuthFlowTest extends TestCase
         $this->assertStringContainsString('Сессия авторизации истекла', (string) $response->getContent());
         $this->assertStringNotContainsString('Неизвестный OAuth-клиент', (string) $response->getContent());
         $this->assertStringContainsString(OAuthIssuer::issuer(), (string) $response->getContent());
+        $this->assertDatabaseHas('oauth_audit', ['event' => 'authorize.session_lost']);
+    }
+
+    public function test_expired_post_requests_do_not_redirect_without_authorization_context(): void
+    {
+        foreach (['/oauth/authorize/login', '/oauth/authorize'] as $endpoint) {
+            $this->post($endpoint, ['nonce' => str_repeat('b', 32), 'decision' => 'approve'])
+                ->assertOk()
+                ->assertSee('Сессия авторизации истекла')
+                ->assertHeaderMissing('Location');
+        }
         $this->assertDatabaseHas('oauth_audit', ['event' => 'authorize.session_lost']);
     }
 
@@ -301,6 +324,42 @@ final class OAuthFlowTest extends TestCase
 
         $this->assertSame('mcp:read', $tokens['scope']);
         $this->assertStringNotContainsString('mcp:system:read', $tokens['scope']);
+    }
+
+    public function test_platform_admin_oauth_token_with_test_scopes_can_list_and_call_qa_tools(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:tests:read mcp:tests:run');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
+
+        $this->assertStringContainsString('mcp:tests:read', $tokens['scope']);
+        $this->assertStringContainsString('mcp:tests:run', $tokens['scope']);
+
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $list = $this->mcp($tokens['access_token'], 'tools/list', [])->assertOk();
+        $this->assertStringContainsString('list_test_scenarios', (string) $list->getContent());
+
+        $call = $this->mcp($tokens['access_token'], 'tools/call', [
+            'name' => 'list_test_scenarios',
+            'arguments' => new \stdClass(),
+        ])->assertOk();
+        $this->assertStringContainsString('diagnostics.homepage', (string) $call->getContent());
+    }
+
+    public function test_ordinary_org_admin_cannot_get_test_scopes(): void
+    {
+        config(['nabilet.platform_admins' => [], 'nabilet.single_tenant_admin' => false]);
+        [$client, $verifier, $challenge] = $this->newClient();
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:tests:read mcp:tests:run');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
+
+        $this->assertStringNotContainsString('mcp:tests:', $tokens['scope']);
     }
 
     public function test_token_without_any_capability_is_forbidden_with_challenge(): void

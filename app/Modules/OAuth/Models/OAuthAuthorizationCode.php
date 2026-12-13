@@ -16,7 +16,7 @@ final class OAuthAuthorizationCode extends Model
     protected $fillable = [
         'code_hash', 'client_id_hash', 'client_id', 'user_id', 'scopes',
         'code_challenge', 'code_challenge_method', 'redirect_uri',
-        'resource', 'state', 'expires_at', 'used_at', 'created_at',
+        'resource', 'state', 'request_nonce_hash', 'expires_at', 'used_at', 'created_at',
     ];
 
     protected function casts(): array

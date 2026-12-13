@@ -25,7 +25,7 @@ final class HealthEndpointTest extends TestCase
     use RefreshDatabase;
 
     /** Ключи схемы `HealthResponse` из спеки. */
-    private const HEALTH_KEYS = ['status', 'database', 'redis', 'queue', 'version', 'timestamp'];
+    private const HEALTH_KEYS = ['status', 'database', 'redis', 'queue', 'version', 'commit', 'timestamp'];
 
     private function route(string $uri): \Illuminate\Routing\Route
     {

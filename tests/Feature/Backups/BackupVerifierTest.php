@@ -57,6 +57,51 @@ final class BackupVerifierTest extends TestCase
         }
     }
 
+    public function test_files_type_accepts_an_archive_without_sql_and_rejects_a_text_zip(): void
+    {
+        $zipPath = tempnam(sys_get_temp_dir(), 'nabilet-files-') ?: '';
+        $zip = new \ZipArchive();
+        $zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $zip->addFromString('storage_public/gallery/01.jpg', 'MEDIA');
+        $zip->close();
+
+        try {
+            $result = (new BackupVerifier())->verify($zipPath, 'files');
+            $this->assertTrue($result['ok'], json_encode($result, JSON_UNESCAPED_UNICODE));
+            $this->assertTrue($this->check($result, 'files_content'));
+        } finally {
+            @unlink($zipPath);
+        }
+
+        $fake = tempnam(sys_get_temp_dir(), 'nabilet-files-') ?: '';
+        file_put_contents($fake, 'это не архив, а текст');
+        try {
+            $result = (new BackupVerifier())->verify($fake, 'files');
+            $this->assertFalse($result['ok'], 'текстовый файл с любым расширением не должен проходить проверку');
+            $this->assertFalse($this->check($result, 'zip_open'));
+        } finally {
+            @unlink($fake);
+        }
+    }
+
+    public function test_full_type_requires_the_expected_database_sql(): void
+    {
+        $zipPath = tempnam(sys_get_temp_dir(), 'nabilet-full-') ?: '';
+        $zip = new \ZipArchive();
+        $zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+        $zip->addFromString('storage_public/a.txt', 'MEDIA');
+        $zip->addFromString('some-random-dump.sql', 'SELECT 1;');
+        $zip->close();
+
+        try {
+            $result = (new BackupVerifier())->verify($zipPath, 'full');
+            $this->assertFalse($result['ok'], 'полная копия без database.sql не должна проходить проверку');
+            $this->assertFalse($this->check($result, 'sql_dump'));
+        } finally {
+            @unlink($zipPath);
+        }
+    }
+
     public function test_encrypted_backup_requires_a_key_and_valid_hmac(): void
     {
         $plain = tempnam(sys_get_temp_dir(), 'nabilet-backup-') ?: '';

@@ -16,9 +16,12 @@ use Nabilet\Core\Errors\AppError;
  */
 final class ArchiveDownloader
 {
-    public function artifactUrl(string $artifact): string
+    public function artifactUrl(string $artifact, ?string $version = null): string
     {
         $feed = (string) config('updates.feed_url', '');
+        if ($version !== null && $feed === 'https://github.com/fegerV/nabilet/releases/latest/download/manifest.json') {
+            return 'https://github.com/fegerV/nabilet/releases/download/v' . rawurlencode($version) . '/' . rawurlencode(basename($artifact));
+        }
         $parts = parse_url($feed);
         if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https' || ! isset($parts['host'])) {
             throw new AppError('Лента обновлений не настроена.', 'UPDATE_FEED_NOT_CONFIGURED', 503);
@@ -39,28 +42,55 @@ final class ArchiveDownloader
             throw new AppError('Архив обновления доступен только по HTTPS.', 'UPDATE_INSECURE_SOURCE', 422);
         }
 
+        $dir = dirname($target);
+        if (! is_dir($dir) && ! mkdir($dir, 0775, true) && ! is_dir($dir)) {
+            throw new AppError('Не удалось создать каталог архива обновления.', 'UPDATE_ARCHIVE_SAVE_FAILED', 500);
+        }
+        $tmp = $target . '.part';
+        $limit = (int) config('updates.max_bytes', 64 * 1024 * 1024);
         try {
-            $response = Http::timeout((int) config('updates.timeout_seconds', 15))->get($url);
+            $response = Http::timeout((int) config('updates.timeout_seconds', 15))->withOptions([
+                'sink' => $tmp,
+                'on_headers' => static function (\Psr\Http\Message\ResponseInterface $response) use ($limit): void {
+                    if ((int) $response->getHeaderLine('Content-Length') > $limit) {
+                        throw new \RuntimeException('Update archive exceeds size limit');
+                    }
+                },
+                'progress' => static function ($total, $downloaded) use ($limit): void {
+                    if ($total > $limit || $downloaded > $limit) {
+                        throw new \RuntimeException('Update archive exceeds size limit');
+                    }
+                },
+            ])->get($url);
         } catch (\Throwable $e) {
+            @unlink($tmp);
             report($e);
 
             throw new AppError('Не удалось скачать архив обновления.', 'UPDATE_DOWNLOAD_FAILED', 502);
         }
 
         if (! $response->successful()) {
+            @unlink($tmp);
             throw new AppError('Сервер обновлений не отдал архив.', 'UPDATE_DOWNLOAD_FAILED', 502);
         }
 
-        $body = $response->body();
-        $size = strlen($body);
-        if ($size > (int) config('updates.max_bytes', 64 * 1024 * 1024)) {
-            throw new AppError('Архив обновления слишком большой.', 'UPDATE_TOO_LARGE', 422);
+        try {
+            clearstatcache(true, $tmp);
+            $size = (int) filesize($tmp);
+            if ($size > $limit) {
+                throw new AppError('Архив обновления слишком большой.', 'UPDATE_TOO_LARGE', 422);
+            }
+            $this->verifyHash($tmp, $expectedSha);
+            if (! rename($tmp, $target)) {
+                throw new AppError('Не удалось сохранить архив обновления.', 'UPDATE_ARCHIVE_SAVE_FAILED', 500);
+            }
+
+            return $size;
+        } finally {
+            if (is_file($tmp)) {
+                @unlink($tmp);
+            }
         }
-
-        $this->write($target, $body);
-        $this->verifyHash($target, $expectedSha);
-
-        return $size;
     }
 
     /**
@@ -100,16 +130,4 @@ final class ArchiveDownloader
         }
     }
 
-    private function write(string $target, string $contents): void
-    {
-        $dir = dirname($target);
-        if (! is_dir($dir) && ! mkdir($dir, 0775, true) && ! is_dir($dir)) {
-            throw new AppError('Не удалось создать каталог архива обновления.', 'UPDATE_ARCHIVE_SAVE_FAILED', 500);
-        }
-
-        $tmp = $target . '.part';
-        if (file_put_contents($tmp, $contents, LOCK_EX) === false || ! rename($tmp, $target)) {
-            throw new AppError('Не удалось сохранить архив обновления.', 'UPDATE_ARCHIVE_SAVE_FAILED', 500);
-        }
-    }
 }

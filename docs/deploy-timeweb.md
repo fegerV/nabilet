@@ -569,6 +569,35 @@ history-роутинг, v1.2.0), брендированную 404 на неиз�
 - `CHANGELOG.md` (Keep a Changelog + SemVer): `## [X.Y.Z] - YYYY-MM-DD`.
 - Правила: `fix:` → PATCH (1.0.0 → 1.0.1), `feat:` → MINOR (→ 1.1.0), breaking → MAJOR
   (→ 2.0.0).
+- `v1.17.6` — идентичность сборки (`release.json` + commit SHA), подписанная
+  загрузка обновлений, независимая страница обслуживания, OAuth 2.1 (CIMD/DCR/
+  PKCE S256), развёрнутый ИИ-агент (MCP/REST/PAT), центр тестирования (QA),
+  расширенная диагностика MCP, надёжное восстановление бэкапов с журналом и
+  страховочной копией.
+
+---
+
+## Обновление от 2026-12-10 (версия 1.17.6)
+
+- Установка «как WordPress»: один hosting ZIP, распаковка в каталог сайта (НЕ в
+  `public_html`), мастер `/install`. Мастер проверяет PHP/расширения/права/БД/
+  HTTPS, создаёт `.env` и `APP_KEY`, выполняет миграции, создаёт администратора
+  и организацию, настраивает кеш/очередь/сессии (database), проверяет витрину
+  и `/api/v1/health`, показывает точную команду cron и блокирует повторный
+  запуск (`storage/install.lock`). Повторный запуск после прерывания безопасен
+  (`storage/framework/install-state.json`, идемпотентные миграции).
+- Драйверы: `CACHE_STORE=database`, `QUEUE_CONNECTION=database`,
+  `SESSION_DRIVER=database`; бэкапы, обновление, восстановление и тесты идут
+  через очередь.
+- Раздел «ИИ-агент»: адрес MCP `https://домен/mcp` (Streamable HTTP), OAuth
+  2.1 (CIMD/DCR/PKCE S256), Bearer PAT, REST для GPT Actions. Инструкция для
+  ChatGPT — `docs/CHATGPT-CONNECTION.md`.
+- Центр тестирования: `docs/MCP-TESTING.md`; бэкапы/восстановление —
+  `docs/BACKUP-RESTORE.md`; приёмочные испытания — `docs/RELEASE-ACCEPTANCE.md`.
+- Квотированные операции выполняются в очереди; планировщик обязан работать
+  каждую минуту.
+- `.htaccess` не блокирует `.well-known`, `Authorization` и маршруты
+  OAuth/API.
 
 ### Процесс релиза
 
