@@ -10,6 +10,7 @@ use Nabilet\Modules\Updater\Jobs\RunLocalBackupJob;
 use Nabilet\Modules\Updater\Services\LocalBackupStatus;
 use Nabilet\Modules\Updater\Services\UpdatePreflight;
 use Nabilet\Modules\Updater\Services\UpdateStorage;
+use Tests\Support\BuildsUpdatePackage;
 use Tests\TestCase;
 
 /**
@@ -21,6 +22,7 @@ use Tests\TestCase;
  */
 final class LocalBackupTest extends TestCase
 {
+    use BuildsUpdatePackage;
     use RefreshDatabase;
 
     /** @var list<string> */
@@ -31,6 +33,7 @@ final class LocalBackupTest extends TestCase
 
     protected function tearDown(): void
     {
+        $this->forgetPackages();
         $statusPath = storage_path('app/updates/local-backup.json');
         @unlink($statusPath);
 
@@ -57,19 +60,23 @@ final class LocalBackupTest extends TestCase
         $storage->touchHeartbeat();
         $this->createdFiles[] = $storage->heartbeatFile();
 
-        $contents = 'zip-body-' . \Illuminate\Support\Str::random(10);
-        $checksum = hash('sha256', $contents);
-        $file = $checksum . '.zip';
-        $path = $storage->uploads() . '/' . $file;
-        file_put_contents($path, $contents);
-        $this->createdFiles[] = $path;
+        // Пакет проверяется сервером при загрузке: подпись в этом тесте не
+        // нужна, поэтому включён явный аварийный режим для стенда.
+        config(['updates.allow_unsigned' => true, 'updates.public_key' => '']);
+        $package = $this->makeUpdatePackage('1.17.9');
+        $checksum = (string) hash_file('sha256', $package);
+
+        $upload = $this->actingAs($this->admin(), 'api')->post('/api/v1/admin/system/update/upload', [
+            'file' => new \Illuminate\Http\UploadedFile($package, 'nabilet-update-1.17.9.zip', 'application/zip', null, true),
+        ]);
+        $upload->assertOk();
+        $file = (string) $upload->json('data.file');
+        $this->createdFiles[] = $storage->uploads() . '/' . $file;
+        $this->createdFiles[] = $storage->uploads() . '/' . $checksum . '.manifest.json';
 
         $response = $this->actingAs($this->admin(), 'api')->postJson('/api/v1/admin/system/update/start', [
-            'version' => '1.17.0',
-            'confirm_phrase' => 'UPDATE',
             'source' => 'upload',
             'file' => $file,
-            'checksum' => $checksum,
         ]);
 
         $response->assertStatus(202);
@@ -101,7 +108,9 @@ final class LocalBackupTest extends TestCase
         }
         $zip = new \ZipArchive();
         $zip->open($path, \ZipArchive::CREATE);
-        $zip->addFromString('db_test.sql', 'SELECT 1;');
+        // Тип `full` требует непустой `database.sql` и каталог файлов.
+        $zip->addFromString('database.sql', 'SELECT 1;');
+        $zip->addFromString('storage_public/.gitkeep', '');
         $zip->close();
         $this->createdFiles[] = $path;
 
@@ -121,7 +130,9 @@ final class LocalBackupTest extends TestCase
         $this->assertFalse($preflight->hasFreshLocalFullBackup(), 'Удалённый full-архив не должен считаться свежим');
         $zip = new \ZipArchive();
         $zip->open($path, \ZipArchive::CREATE);
-        $zip->addFromString('db_test.sql', 'SELECT 1;');
+        // Тип `full` требует непустой `database.sql` и каталог файлов.
+        $zip->addFromString('database.sql', 'SELECT 1;');
+        $zip->addFromString('storage_public/.gitkeep', '');
         $zip->close();
         $this->assertTrue($preflight->hasFreshLocalFullBackup(), 'Проверенный ZIP с дампом должен считаться свежим');
     }

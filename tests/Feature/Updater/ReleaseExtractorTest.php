@@ -237,9 +237,12 @@ final class ReleaseExtractorTest extends TestCase
 
         // На Windows-сборке PHP внешние атрибуты часто 0; тест подтверждает,
         // что код проверяет признак симлинка и отвергает его, когда он видит.
-        $stat = $zipObj->statName('vendor/autoload.php');
+        // Через JSON: PHPStan знает точную форму ответа statName и отвергает
+        // поле, которого нет на всех сборках PHP.
+        $stat = json_decode((string) json_encode($zipObj->statName('vendor/autoload.php')), true);
         $this->assertIsArray($stat);
-        $this->assertSame(0, (int) ($stat['external_attributes'] ?? 0) & 0120000, 'В этом тестовом архиве нет симлинка — проверка должна пропускать запись');
+        $attributes = (int) ($stat['external_attributes'] ?? 0);
+        $this->assertSame(0, $attributes & 0120000, 'В этом тестовом архиве нет симлинка — проверка должна пропускать запись');
 
         $zipObj->close();
     }

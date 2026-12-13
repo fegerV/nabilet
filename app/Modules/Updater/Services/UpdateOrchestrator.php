@@ -352,6 +352,12 @@ final class UpdateOrchestrator
         } finally {
             $update->locked_at = null;
             $update->save();
+
+            // Терминальный статус — коммерческие записи больше не должны ждать.
+            // Нет статуса — отметку снимет таймаут в `gateActive()`.
+            if (UpdateStatus::isTerminal((string) $update->status)) {
+                $this->checkpoint->releaseGate();
+            }
         }
 
         return $result + ['update_id' => (int) $update->id];
@@ -430,6 +436,9 @@ final class UpdateOrchestrator
         $update->finished_at = now();
         $update->save();
         $this->writeState($update);
+        // Отмена не проходит через `advance()`, а остановка записей могла быть
+        // уже включена в подготовке: без этого продажи ждали бы таймаут.
+        $this->checkpoint->releaseGate();
 
         Log::channel('security')->info('Обновление системы отменено', ['update_id' => $updateId]);
     }
@@ -761,9 +770,14 @@ final class UpdateOrchestrator
                 return ['handled' => true, 'status' => UpdateStatus::RECOVERY_REQUIRED, 'message' => $e->getMessage()];
             }
 
-            $this->fail($update, $e->getMessage(), false);
+            // Applier восстановил оригиналы, но подтверждения нет. Режим
+            // обслуживания остаётся включённым, а откат завершает штатный
+            // проверенный путь: простой заканчивается только после проверки в
+            // отдельном PHP-процессе.
+            $this->fail($update, $e->getMessage(), true);
+            $this->transition($update, UpdateStatus::ROLLING_BACK, 'auto_rollback_after_swap');
 
-            return ['handled' => true, 'status' => UpdateStatus::FAILED, 'message' => $e->getMessage()];
+            return ['handled' => true, 'status' => UpdateStatus::ROLLING_BACK, 'message' => 'Файлы восстановлены, откат проверяется'];
         }
         $this->transition($update, UpdateStatus::MIGRATING, 'swap_done');
 
@@ -895,36 +909,47 @@ final class UpdateOrchestrator
             }
             throw $e;
         }
-        // Откат файлов — не доказательство отката системы. Проверяем, что
-        // установленный код действительно вернулся к прежней версии и что БД не
-        // осталась с неприменёнными миграциями. Иначе сайт снова уходит в
-        // обслуживание со статусом `recovery_required`.
-        $identity = app(InstalledRelease::class)->identity();
+
+        // Откат файлов — не доказательство отката системы. Проверяем
+        // восстановленное приложение в НОВОМ PHP-процессе: классы в памяти
+        // этого запроса загружены до подмены и могли остаться от новой версии.
+        $probe = $this->verifyInstalledInNewProcess();
         $expected = (string) $update->from_version;
-        $installed = (string) $identity['version'];
-        $versionOk = $installed === '' || $expected === '' || hash_equals($expected, $installed);
-        $dbOk = ! $this->hasPendingMigrations();
+        $installed = (string) $probe['version'];
+        // Отсутствие сведений о версии — НЕ успех: иначе скрипт, у которого
+        // ничего не загрузилось, объявлял бы откат завершённым.
+        $versionOk = $probe['ok'] && $expected !== '' && $installed !== '' && hash_equals($expected, $installed);
+        $dbOk = $probe['db'] && ! $this->hasPendingMigrations();
 
         if (! $versionOk || ! $dbOk) {
-            $this->applier->maintenanceOn($this->storage->readMaintenanceSecret((int) $update->id));
-            $this->transition($update, UpdateStatus::RECOVERY_REQUIRED, 'rollback_unverified');
-            $update->error = sprintf(
-                'Откат файлов выполнен, но целостность не подтверждена: версия %s, ожидалась %s, совместимость БД %s.',
+            $this->recoveryRequired($update, sprintf(
+                'Откат файлов выполнен, но система не подтверждена: версия %s, ожидалась %s, БД %s, ошибка проверки: %s.',
                 $installed === '' ? '—' : $installed,
                 $expected === '' ? '—' : $expected,
-                $dbOk ? 'ok' : 'есть неприменённые миграции',
-            );
-            $update->finished_at = now();
-            $update->save();
-            $this->writeState($update);
-            Log::channel('alerts')->error('self-update: откат не подтверждён проверкой', [
-                'update_id' => $update->id,
-                'message' => $update->error,
-            ]);
+                $dbOk ? 'ok' : 'не подтверждена',
+                $probe['error'] === '' ? 'нет' : $probe['error'],
+            ));
 
-            return ['handled' => true, 'status' => UpdateStatus::RECOVERY_REQUIRED, 'message' => $update->error];
+            return ['handled' => true, 'status' => UpdateStatus::RECOVERY_REQUIRED, 'message' => (string) $update->error];
         }
 
+        // Код и БД совместимы. Снимаем обслуживание и проверяем сайт по HTTPS;
+        // при неудаче обслуживание возвращается, а статус — recovery_required.
+        $this->applier->maintenanceOff();
+        try {
+            app(UpdateHttpVerifier::class)->verify($expected, '', false);
+        } catch (\Throwable $e) {
+            $this->applier->maintenanceOn($this->storage->readMaintenanceSecret((int) $update->id));
+            $this->recoveryRequired($update, 'Откат восстановил файлы, но сайт не отвечает: ' . $e->getMessage());
+
+            return ['handled' => true, 'status' => UpdateStatus::RECOVERY_REQUIRED, 'message' => (string) $update->error];
+        }
+
+        $this->journal->record((int) $update->id, 'rollback_verified', [
+            'status' => 'done',
+            'version' => $installed,
+            'commit' => (string) $probe['commit'],
+        ]);
         $this->transition($update, UpdateStatus::ROLLED_BACK, 'restored');
         $update->finished_at = now();
         $update->save();
@@ -934,6 +959,82 @@ final class UpdateOrchestrator
         Log::channel('security')->warning('Обновление системы откачено', ['update_id' => $update->id]);
 
         return ['handled' => true, 'status' => UpdateStatus::ROLLED_BACK, 'message' => 'Откат завершён'];
+    }
+
+    private function recoveryRequired(SystemUpdate $update, string $message): void
+    {
+        if (UpdateStatus::canTransition((string) $update->status, UpdateStatus::RECOVERY_REQUIRED)) {
+            $this->transition($update, UpdateStatus::RECOVERY_REQUIRED, 'rollback_unverified');
+        }
+        $update->error = mb_substr($message, 0, 4000);
+        $update->finished_at = now();
+        $update->save();
+        $this->writeState($update);
+        Log::channel('alerts')->error('self-update: откат не подтверждён проверкой', [
+            'update_id' => $update->id,
+            'message' => $update->error,
+        ]);
+    }
+
+    /**
+     * Проверка установленного кода в отдельном PHP-процессе.
+     *
+     * Закрывает главную дыру отката: после подмены файлов текущий процесс всё
+     * ещё держит в памяти классы новой версии, поэтому `app(...)` здесь ничего
+     * не доказывает. Скрипт печатает JSON; ненулевой код выхода или мусор в
+     * ответе означают «не подтверждено», а не «успех».
+     *
+     * @return array{ok: bool, version: string, commit: string, db: bool, error: string}
+     */
+    private function verifyInstalledInNewProcess(): array
+    {
+        $failed = ['ok' => false, 'version' => '', 'commit' => '', 'db' => false];
+        $script = base_path('scripts/verify-installed.php');
+        if (! is_file($script)) {
+            return $failed + ['error' => 'скрипт проверки не найден'];
+        }
+
+        $php = $this->cliPhpBinary();
+        if ($php === null) {
+            return $failed + ['error' => 'нет пути к PHP CLI'];
+        }
+
+        try {
+            $timeout = max(10, (int) config('updates.verify_process_timeout', 120));
+            $process = new \Symfony\Component\Process\Process([$php, $script], base_path(), null, null, $timeout);
+            $process->run();
+            $raw = trim($process->getOutput());
+        } catch (\Throwable $e) {
+            return $failed + ['error' => 'не удалось запустить проверку: ' . $e->getMessage()];
+        }
+
+        $data = json_decode($raw, true);
+        if (! is_array($data)) {
+            return $failed + ['error' => 'проверка не вернула JSON: ' . mb_substr($raw, 0, 200)];
+        }
+
+        return [
+            'ok' => ($data['ok'] ?? false) === true,
+            'version' => (string) ($data['version'] ?? ''),
+            'commit' => (string) ($data['commit'] ?? ''),
+            'db' => ($data['db'] ?? false) === true,
+            'error' => (string) ($data['error'] ?? ''),
+        ];
+    }
+
+    /** Путь к PHP CLI на шаред-хостинге (PHP_BINARY у FPM указывает на fpm). */
+    private function cliPhpBinary(): ?string
+    {
+        $configured = (string) config('updates.php_cli_binary', '');
+        if ($configured !== '' && is_file($configured)) {
+            return $configured;
+        }
+        if (PHP_SAPI === 'cli' && PHP_BINARY !== '') {
+            return PHP_BINARY;
+        }
+        $candidate = rtrim((string) PHP_BINDIR, '/\\') . '/php';
+
+        return is_file($candidate) ? $candidate : null;
     }
 
     /** Есть ли миграции, которые не зафиксированы в таблице migrations. */

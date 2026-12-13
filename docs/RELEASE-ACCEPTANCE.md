@@ -47,6 +47,9 @@
 
 | Артефакт | Commit | SHA-256 | Проверка |
 |---|---|---|---|
+> Артефакты 1.17.8 удалены из рабочего набора 2026-12-13: они не подписаны и
+> заменяются сборкой 1.17.9 в CI. Строки ниже оставлены как запись проверки.
+
 | `releases/nabilet-hosting-v1.17.8-20261211-134655.zip` | `ad54ccb3` | `565c3d724d20e429f67717a3a37ca2ad3f1fd7a1fe38e956e02a8fc54e8c2b82` | `verify-release-artifact` ARTIFACT OK (8803 записи); release.json внутри = `1.17.8 / ad54ccb3` |
 | `releases/nabilet-update-1.17.8.zip` | `ad54ccb3` | `d70bcf40bf02deae76c256c73fcd45ba07b7abc1cb6b10e00f4d912febb54aee` | `verify-update-package` OK (8776 записей, 8775 файлов в карте, 76 миграций); внутри `manifest.json` schema 2 |
 

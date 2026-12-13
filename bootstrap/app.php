@@ -202,6 +202,11 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->append(\Nabilet\Modules\Seo\Http\Middleware\ResolveRedirect::class);
         $middleware->append(\Nabilet\Core\Http\Middleware\ResolveOrganizationContext::class);
         $middleware->append(\Nabilet\Core\Http\Middleware\ApplySecurityHeaders::class);
+        // Пока обновление готовит согласованную точку БД, НОВЫЕ коммерческие
+        // записи отклоняются с 503. Проверка состояния без этой остановки была
+        // гонкой: между проверкой и подменой файлов успевал пройти заказ.
+        // Отметка самоистекает, а вебхуки и админка остаются доступны.
+        $middleware->append(\Nabilet\Core\Http\Middleware\EnforceUpdateQuiesce::class);
         // Запрет индексации служебных страниц (`X-Robots-Tag`). Стоит в global
         // stack, а не в группе `web`, потому что витрина отдаётся и из web-роутов
         // (`/`, `/checkout`), и из API (`/api/v1/my-tickets`) — а закрывать надо

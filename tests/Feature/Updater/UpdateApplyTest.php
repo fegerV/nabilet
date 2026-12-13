@@ -97,7 +97,7 @@ final class UpdateApplyTest extends TestCase
         );
     }
 
-    public function test_rollback_restores_old_code_keeps_user_data_and_turns_off_maintenance(): void
+    public function test_rollback_restores_old_code_and_keeps_user_data_while_maintenance_stays_on(): void
     {
         $protected = $this->protectedSnapshot();
         $this->buildStaging();
@@ -123,9 +123,9 @@ final class UpdateApplyTest extends TestCase
             $this->assertSame($contents, $this->read($path), "{$path} должен остаться неизменным после отката");
         }
 
-        $this->assertFalse(
+        $this->assertTrue(
             app(MaintenanceMode::class)->active(),
-            'После отката режим обслуживания должен быть снят'
+            'Applier не снимает обслуживание: это делает только проверенный откат оркестратора'
         );
     }
 

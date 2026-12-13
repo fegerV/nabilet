@@ -82,8 +82,14 @@ final class UpdateApplier
             $this->swapAssets($updateId, $base, $backup, $staging);
         } catch (\Throwable $e) {
             // Подмена началась — оставлять сайт в смешанном состоянии нельзя.
-            $this->rollback($updateId, $base);
-            $this->maintenanceOff();
+            // Восстанавливаем оригиналы, но режим обслуживания НЕ снимаем:
+            // снять его может только проверенный откат в отдельном процессе.
+            try {
+                $this->rollback($updateId, $base);
+            } catch (AppError $recovery) {
+                // Неполное восстановление важнее исходной ошибки.
+                throw $recovery;
+            }
 
             throw $e;
         }
@@ -108,21 +114,19 @@ final class UpdateApplier
         $entries = $this->journal->reversibleEntries($updateId);
 
         if ($entries === [] && ! is_dir($backup)) {
-            $this->maintenanceOff();
-
             throw new AppError('Нет каталога отката для этого обновления.', 'UPDATE_NO_BACKUP', 422);
         }
 
         $gaps = [];
         if ($entries !== []) {
-            foreach ($entries as $entry) {
+            foreach ($this->mergeEntries($entries) as $entry) {
                 $gap = $this->restoreEntry($updateId, $entry, $base);
                 if ($gap !== null) {
                     $gaps[] = $gap;
                 }
             }
         } else {
-            $this->legacyRollback($base, $backup);
+            $gaps = $this->legacyRollback($updateId, $base, $backup);
         }
 
         if ($gaps !== []) {
@@ -145,7 +149,64 @@ final class UpdateApplier
             'restored_entries' => count($entries),
         ]);
         $this->clearCaches();
-        $this->maintenanceOff();
+        // Режим обслуживания НЕ снимается здесь. `UpdateOrchestrator::rollBack()`
+        // сначала проверяет восстановленное приложение в отдельном PHP-процессе.
+    }
+
+    /**
+     * Одна запись журнала на путь.
+     *
+     * `swap_dir` и `backup_dir` описывают ОДИН и тот же путь. Раньше откат шёл
+     * по всем записям подряд: первая возвращала копию на место, вторая уже не
+     * находила её и объявляла откат неполным. Теперь поля сливаются, а порядок —
+     * от глубоких путей к корню, затем в обратном порядке журнала.
+     *
+     * @param  list<array<string, mixed>>  $entries
+     * @return list<array<string, mixed>>
+     */
+    private function mergeEntries(array $entries): array
+    {
+        $byPath = [];
+        foreach ($entries as $entry) {
+            $path = (string) ($entry['path'] ?? '');
+            if ($path === '' || $path === '.') {
+                continue;
+            }
+
+            $merged = $byPath[$path] ?? [
+                'path' => $path,
+                'original_present' => false,
+                'checksum_before' => null,
+                'backup' => '',
+                'seq' => 0,
+            ];
+
+            $merged['original_present'] = $merged['original_present'] === true
+                || ($entry['original_present'] ?? false) === true;
+
+            $checksum = $entry['checksum_before'] ?? null;
+            if (($merged['checksum_before'] === null) && is_string($checksum) && $checksum !== '') {
+                $merged['checksum_before'] = $checksum;
+            }
+
+            $candidateBackup = (string) ($entry['backup'] ?? '');
+            if ($candidateBackup !== '' && ($merged['backup'] === '' || ($entry['status'] ?? '') === 'done')) {
+                $merged['backup'] = $candidateBackup;
+            }
+
+            $merged['seq'] = max((int) $merged['seq'], (int) ($entry['seq'] ?? 0));
+            $byPath[$path] = $merged;
+        }
+
+        $list = array_values($byPath);
+        usort($list, static function (array $a, array $b): int {
+            $depthA = substr_count((string) $a['path'], '/');
+            $depthB = substr_count((string) $b['path'], '/');
+
+            return $depthA === $depthB ? (int) $b['seq'] <=> (int) $a['seq'] : $depthB <=> $depthA;
+        });
+
+        return $list;
     }
 
     /**
@@ -170,95 +231,215 @@ final class UpdateApplier
         if (! $hadOriginal) {
             // Файл/каталог появился в результате обновления — его можно удалить
             // только потому, что журнал это явно подтверждает.
-            if (is_dir($target)) {
-                $this->storage->deleteTree($target);
-            } elseif (is_file($target)) {
-                @unlink($target);
+            if (! is_file($target) && ! is_dir($target)) {
+                return null;
             }
 
+            return $this->removeIntroducedPath($updateId, $relative, $target);
+        }
+
+        $targetExists = is_file($target) || is_dir($target);
+        $targetMatches = $targetExists && $expectedChecksum !== null
+            && $this->matches($target, $expectedChecksum);
+        $backupExists = $backupPath !== '' && (is_file($backupPath) || is_dir($backupPath));
+
+        if (! $backupExists) {
+            // Копии нет, но целевой путь уже совпадает с хэшем «до»: операция
+            // восстановлена (повторный откат после сбоя). Удалять НЕЛЬЗЯ
+            // и объявлять расхождение тоже незачем.
+            if ($targetMatches) {
+                return null;
+            }
+
+            return $this->gap($updateId, $relative, 'backup_missing', 'нет резервной копии, текущий путь не совпадает с хэшем «до»');
+        }
+
+        if ($expectedChecksum === null) {
+            // Журнал старого формата без хэша «до»: проверить копию нечем.
+            // Восстанавливаем, как раньше, но фиксируем предупреждение: это
+            // видно в отчёте и не блокирует аварийный откат старых установок.
+            $this->journal->record($updateId, 'rollback_warning', [
+                'status' => 'warning',
+                'path' => $relative,
+                'reason' => 'checksum_unknown',
+                'detail' => 'в журнале нет хэша «до»; копия восстановлена без сверки',
+            ]);
+        } else {
+            // Целостность резервной копии проверяется ДО удаления текущего
+            // пути: иначе повреждённый backup уничтожил бы рабочую версию.
+            $backupChecksum = $this->checksum($backupPath);
+            if ($backupChecksum === null || ! hash_equals($expectedChecksum, $backupChecksum)) {
+                return $this->gap($updateId, $relative, 'backup_corrupt', 'резервная копия не совпадает с хэшем «до», текущий путь не тронут');
+            }
+        }
+
+        if ($targetMatches) {
+            // Уже восстановлено ранее — повтор безопасен.
             return null;
         }
 
-        if ($backupPath === '' || (! is_file($backupPath) && ! is_dir($backupPath))) {
-            // Оригинал был, но копии нет: удалять НЕЛЬЗЯ. Оставляем файл как есть
-            // и помечаем расхождение в журнале для ручного разбора.
-            $this->journal->record($updateId, 'rollback_gap', [
-                'status' => 'warning',
-                'path' => $relative,
-                'reason' => 'backup_missing',
-            ]);
-
-            return 'backup_missing: ' . $relative;
+        $error = $this->replaceWithBackup($relative, $target, $backupPath);
+        if ($error !== null) {
+            return $this->gap($updateId, $relative, 'restore_failed', $error);
         }
 
-        if (is_dir($backupPath)) {
+        if ($expectedChecksum !== null && ! $this->matches($target, $expectedChecksum)) {
+            return $this->gap($updateId, $relative, 'checksum_mismatch', 'восстановленный путь не совпадает с хэшем «до»');
+        }
+
+        return null;
+    }
+
+    /** Удалить путь, которого до обновления не было. */
+    private function removeIntroducedPath(int $updateId, string $relative, string $target): ?string
+    {
+        try {
             if (is_dir($target)) {
                 $this->storage->deleteTree($target);
-            } elseif (is_file($target)) {
-                @unlink($target);
+            } elseif (is_file($target) && ! @unlink($target)) {
+                return $this->gap($updateId, $relative, 'delete_failed', 'unlink вернул false');
             }
-            if (! rename($backupPath, $target)) {
-                throw new AppError('Не удалось восстановить каталог ' . $relative, 'UPDATE_ROLLBACK_FAILED', 500);
+        } catch (\Throwable $e) {
+            return $this->gap($updateId, $relative, 'delete_failed', $e->getMessage());
+        }
+
+        if (is_dir($target) || is_file($target)) {
+            return $this->gap($updateId, $relative, 'delete_failed', 'путь остался на диске');
+        }
+
+        return null;
+    }
+
+    /**
+     * Вернуть копию на место без окна, когда целевого пути нет.
+     *
+     * Каталог сначала откладывается в сторону, затем копия занимает его место;
+     * при неудаче целевой путь возвращается. Файл копируется во временный путь,
+     * проверяется и подменяется атомарным `rename()`.
+     */
+    private function replaceWithBackup(string $relative, string $target, string $backupPath): ?string
+    {
+        $this->ensureDir(dirname($target));
+
+        if (is_dir($backupPath)) {
+            $trash = $target . '.rollback-old-' . getmypid() . '-' . bin2hex(random_bytes(3));
+            $moved = false;
+            if (is_dir($target) || is_file($target)) {
+                if (! @rename($target, $trash)) {
+                    return 'не удалось отложить текущий каталог ' . $relative;
+                }
+                $moved = true;
             }
+            if (! @rename($backupPath, $target)) {
+                if ($moved) {
+                    @rename($trash, $target);
+                }
 
-            // Каталог тоже подтверждается: журнал хранит хэш содержимого «до».
-            // Без этой проверки откат считался успешным при частично
-            // восстановленном vendor/ или resources/.
-            if ($expectedChecksum !== null && is_dir($target)) {
-                $actual = strtolower($this->dirChecksum($target));
-                if (! hash_equals($expectedChecksum, $actual)) {
-                    $this->journal->record($updateId, 'rollback_gap', [
-                        'status' => 'warning',
-                        'path' => $relative,
-                        'reason' => 'checksum_mismatch',
-                    ]);
-
-                    return 'checksum_mismatch: ' . $relative;
+                return 'не удалось вернуть каталог ' . $relative;
+            }
+            if ($moved) {
+                try {
+                    if (is_dir($trash)) {
+                        $this->storage->deleteTree($trash);
+                    } elseif (is_file($trash)) {
+                        @unlink($trash);
+                    }
+                } catch (\Throwable) {
+                    // Мусор рядом с восстановленным каталогом не влияет на код.
                 }
             }
 
             return null;
         }
 
-        $this->ensureDir(dirname($target));
-        if (! copy($backupPath, $target)) {
-            throw new AppError('Не удалось восстановить файл ' . $relative, 'UPDATE_ROLLBACK_FAILED', 500);
+        if (is_dir($target)) {
+            try {
+                $this->storage->deleteTree($target);
+            } catch (\Throwable $e) {
+                return 'не удалось удалить каталог на месте файла ' . $relative . ': ' . $e->getMessage();
+            }
         }
 
-        // Проверка целостности восстановленного файла: хэш «до» зафиксирован
-        // в журнале при резервировании. Расхождение = неполный откат.
-        if ($expectedChecksum !== null && is_file($target)) {
-            $actual = strtolower(hash_file('sha256', $target));
-            if (! hash_equals($expectedChecksum, $actual)) {
-                $this->journal->record($updateId, 'rollback_gap', [
-                    'status' => 'warning',
-                    'path' => $relative,
-                    'reason' => 'checksum_mismatch',
-                ]);
+        $tmp = $target . '.rollback-tmp-' . getmypid();
+        if (! @copy($backupPath, $tmp)) {
+            @unlink($tmp);
 
-                return 'checksum_mismatch: ' . $relative;
-            }
+            return 'не удалось скопировать ' . $relative;
+        }
+        if (is_file($target) && ! @unlink($target)) {
+            @unlink($tmp);
+
+            return 'не удалось заменить файл ' . $relative;
+        }
+        if (! @rename($tmp, $target)) {
+            @unlink($tmp);
+
+            return 'не удалось установить файл ' . $relative;
         }
 
         return null;
     }
 
-    /** Консервативный откат без журнала: только реально сохранённые оригиналы. */
-    private function legacyRollback(string $base, string $backup): void
+    /** Хэш файла или каталога, null если пути нет. */
+    private function checksum(string $path): ?string
     {
+        if (is_file($path)) {
+            return strtolower((string) hash_file('sha256', $path));
+        }
+        if (is_dir($path)) {
+            return strtolower($this->dirChecksum($path));
+        }
+
+        return null;
+    }
+
+    private function matches(string $path, string $expected): bool
+    {
+        $actual = $this->checksum($path);
+
+        return $actual !== null && hash_equals($expected, $actual);
+    }
+
+    /** Записать расхождение и вернуть метку для итогового сообщения. */
+    private function gap(int $updateId, string $relative, string $reason, string $detail): string
+    {
+        $this->journal->record($updateId, 'rollback_gap', [
+            'status' => 'warning',
+            'path' => $relative,
+            'reason' => $reason,
+            'detail' => mb_substr($detail, 0, 500),
+        ]);
+
+        return $reason . ': ' . $relative;
+    }
+
+    /**
+     * Консервативный откат без журнала: только реально сохранённые оригиналы.
+     *
+     * @return list<string> расхождения (пусто — всё восстановлено)
+     */
+    private function legacyRollback(int $updateId, string $base, string $backup): array
+    {
+        $gaps = [];
         foreach (array_reverse(self::CODE_DIRS) as $dir) {
             $source = $backup . '/' . $dir;
             $target = $base . '/' . $dir;
             if (! is_dir($source)) {
                 continue;
             }
-            if (is_dir($target)) {
-                $this->storage->deleteTree($target);
-            } elseif (is_file($target)) {
-                @unlink($target);
+            try {
+                if (is_dir($target)) {
+                    $this->storage->deleteTree($target);
+                } elseif (is_file($target) && ! @unlink($target)) {
+                    $gaps[] = $this->gap($updateId, $dir, 'delete_failed', 'unlink вернул false');
+                    continue;
+                }
+            } catch (\Throwable $e) {
+                $gaps[] = $this->gap($updateId, $dir, 'delete_failed', $e->getMessage());
+                continue;
             }
-            if (! rename($source, $target)) {
-                throw new AppError('Не удалось восстановить каталог ' . $dir, 'UPDATE_ROLLBACK_FAILED', 500);
+            if (! @rename($source, $target)) {
+                $gaps[] = $this->gap($updateId, $dir, 'restore_failed', 'rename вернул false');
             }
         }
 
@@ -267,8 +448,8 @@ final class UpdateApplier
             $target = $base . '/' . $relative;
             if (is_file($source)) {
                 $this->ensureDir(dirname($target));
-                if (! copy($source, $target)) {
-                    throw new AppError('Не удалось восстановить ' . $relative, 'UPDATE_ROLLBACK_FAILED', 500);
+                if (! @copy($source, $target)) {
+                    $gaps[] = $this->gap($updateId, $relative, 'restore_failed', 'copy вернул false');
                 }
             }
             // Раньше здесь был `elseif (is_file($target)) unlink($target)` —
@@ -278,13 +459,21 @@ final class UpdateApplier
         $assetsSource = $backup . '/public_html/assets';
         $assetsTarget = $base . '/public_html/assets';
         if (is_dir($assetsSource)) {
-            if (is_dir($assetsTarget)) {
-                $this->storage->deleteTree($assetsTarget);
+            try {
+                if (is_dir($assetsTarget)) {
+                    $this->storage->deleteTree($assetsTarget);
+                }
+            } catch (\Throwable $e) {
+                $gaps[] = $this->gap($updateId, 'public_html/assets', 'delete_failed', $e->getMessage());
+
+                return $gaps;
             }
-            if (! rename($assetsSource, $assetsTarget)) {
-                throw new AppError('Не удалось восстановить ассеты.', 'UPDATE_ROLLBACK_FAILED', 500);
+            if (! @rename($assetsSource, $assetsTarget)) {
+                $gaps[] = $this->gap($updateId, 'public_html/assets', 'restore_failed', 'rename вернул false');
             }
         }
+
+        return $gaps;
     }
 
     public function maintenanceOn(?string $secret = null): void

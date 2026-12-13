@@ -171,27 +171,6 @@ final class UpdatePreflightTest extends TestCase
         );
     }
 
-    private function installLock(): void
-    {
-        file_put_contents(storage_path('install.lock'), 'ok');
-    }
-
-    private function freshHeartbeat(): void
-    {
-        app(UpdateStorage::class)->touchHeartbeat();
-    }
-
-    private function staleHeartbeat(): void
-    {
-        $heartbeat = app(UpdateStorage::class)->heartbeatFile();
-        @unlink($heartbeat);
-    }
-
-    private function recentTimestamp(): int
-    {
-        return time() - 60;
-    }
-
     private function placeFreshVerifiedFullBackup(): void
     {
         $dir = storage_path('app/backups');
@@ -227,26 +206,5 @@ final class UpdatePreflightTest extends TestCase
         touch($file, $ageAgo);
 
         return $file;
-    }
-
-    private function bindLocalBackupToUpdate(int $updateId, int $at, string $file): void
-    {
-        $dir = storage_path('app/updates');
-        if (! is_dir($dir)) {
-            mkdir($dir, 0775, true);
-        }
-
-        $status = app(\Nabilet\Modules\Updater\Services\LocalBackupStatus::class);
-        $status->recordSuccess($updateId, 'full_test.zip');
-        file_put_contents(
-            storage_path('app/updates/local-backup.json'),
-            json_encode([
-                'update_id' => $updateId,
-                'status' => 'success',
-                'file' => $file,
-                'at' => date('c', $at),
-            ], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT),
-            LOCK_EX,
-        );
     }
 }

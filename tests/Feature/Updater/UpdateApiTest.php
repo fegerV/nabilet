@@ -14,6 +14,7 @@ use Nabilet\Core\Http\Middleware\EnsurePlatformAdmin;
 use Nabilet\Modules\Core\Users\Models\User;
 use Nabilet\Modules\Updater\Http\Controllers\Admin\UpdateController;
 use Nabilet\Modules\Updater\Services\UpdateStorage;
+use Tests\Support\BuildsUpdatePackage;
 use Tests\TestCase;
 
 /**
@@ -31,6 +32,7 @@ use Tests\TestCase;
  */
 final class UpdateApiTest extends TestCase
 {
+    use BuildsUpdatePackage;
     use RefreshDatabase;
 
     /** @var list<string> файлы, созданные тестом: удаляются в tearDown */
@@ -54,6 +56,7 @@ final class UpdateApiTest extends TestCase
     protected function tearDown(): void
     {
         $storage = app(UpdateStorage::class);
+        $this->forgetPackages();
 
         // `start` может поставить локальный бэкап в очередь и записать маркер.
         @unlink(storage_path('app/updates/local-backup.json'));
@@ -123,17 +126,14 @@ final class UpdateApiTest extends TestCase
         }
     }
 
-    public function test_start_requires_the_confirmation_phrase(): void
+    public function test_start_requires_a_package_the_server_itself_verified(): void
     {
         $response = $this->actingAs($this->admin(), 'api')->postJson('/api/v1/admin/system/update/start', [
-            'version' => '1.17.0',
-            'confirm_phrase' => 'NOT-UPDATE',
-            'source' => 'feed',
+            'source' => 'upload',
+            'file' => 'deadbeef.zip',
         ]);
 
-        $response->assertStatus(422)
-            ->assertJsonPath('error.code', 'CONFIRMATION_REQUIRED');
-
+        $response->assertStatus(422);
         $this->assertSame(
             0,
             DB::table('system_updates')->count(),
@@ -150,19 +150,22 @@ final class UpdateApiTest extends TestCase
         $storage->touchHeartbeat();
         $this->createdFiles[] = $storage->heartbeatFile();
 
-        $contents = 'release-body-' . Str::random(16);
-        $checksum = hash('sha256', $contents);
-        $file = $checksum . '.zip';
-        $path = $storage->uploads() . '/' . $file;
-        file_put_contents($path, $contents);
-        $this->createdFiles[] = $path;
+        [$private, $public] = $this->newSigningKeys();
+        config(['updates.public_key' => $public, 'updates.allow_unsigned' => false]);
+        $package = $this->makeUpdatePackage('1.17.9', $private);
+        $checksum = (string) hash_file('sha256', $package);
+
+        $upload = $this->actingAs($this->admin(), 'api')->post('/api/v1/admin/system/update/upload', [
+            'file' => new UploadedFile($package, 'nabilet-update-1.17.9.zip', 'application/zip', null, true),
+        ]);
+        $upload->assertOk()->assertJsonPath('data.checksum', $checksum);
+        $file = (string) $upload->json('data.file');
+        $this->createdFiles[] = $storage->uploads() . '/' . $file;
+        $this->createdFiles[] = $storage->uploads() . '/' . $checksum . '.manifest.json';
 
         $response = $this->actingAs($this->admin(), 'api')->postJson('/api/v1/admin/system/update/start', [
-            'version' => '1.17.0',
-            'confirm_phrase' => 'update',
             'source' => 'upload',
             'file' => $file,
-            'checksum' => $checksum,
         ]);
 
         $response->assertStatus(202)
@@ -176,7 +179,7 @@ final class UpdateApiTest extends TestCase
         $row = DB::table('system_updates')->where('id', $updateId)->first();
         $this->assertNotNull($row, 'Запись об обновлении должна быть создана');
         $this->assertSame('preparing', $row->status, 'Обновление должно ждать тика планировщика');
-        $this->assertSame('1.17.0', $row->to_version, 'Целевая версия должна сохраняться из запроса');
+        $this->assertSame('1.17.9', $row->to_version, 'Целевая версия берётся из подписанного манифеста внутри пакета');
         $this->assertSame('upload', $row->source, 'Источник должен быть ручная загрузка');
         $this->assertSame($checksum, $row->artifact_sha256, 'Контрольная сумма архива должна сохраняться');
         $this->assertSame($this->admin()->id, (int) $row->actor_id, 'Должен фиксироваться инициатор обновления');
@@ -186,110 +189,89 @@ final class UpdateApiTest extends TestCase
         // внутри HTTP-теста.
     }
 
-    public function test_upload_verifies_checksum_before_accepting_the_archive(): void
+    public function test_upload_rejects_bytes_that_are_not_a_package(): void
     {
         $storage = app(UpdateStorage::class);
         $storage->ensureDirectories(0);
 
-        $contents = 'zip-bytes-' . Str::random(12);
+        $contents = 'not-a-zip-' . Str::random(12);
         $checksum = hash('sha256', $contents);
 
-        $wrong = $this->actingAs($this->admin(), 'api')->postJson('/api/v1/admin/system/update/upload', [
+        $response = $this->actingAs($this->admin(), 'api')->postJson('/api/v1/admin/system/update/upload', [
             'file' => UploadedFile::fake()->createWithContent('release.zip', $contents),
-            'checksum' => str_repeat('0', 64),
         ]);
 
-        $wrong->assertStatus(422)
-            ->assertJsonPath('error.code', 'UPDATE_CHECKSUM_MISMATCH');
-        $this->assertFileDoesNotExist(
-            $storage->uploads() . '/' . str_repeat('0', 64) . '.zip',
-            'Битый архив не должен попадать в рабочий каталог'
-        );
+        $response->assertStatus(422)->assertJsonPath('error.code', 'UPDATE_ARCHIVE_INVALID');
+        $this->assertFileDoesNotExist($storage->uploads() . '/' . $checksum . '.zip', 'Непроверенный архив не должен попадать в рабочий каталог');
+    }
 
-        $ok = $this->actingAs($this->admin(), 'api')->postJson('/api/v1/admin/system/update/upload', [
-            'file' => UploadedFile::fake()->createWithContent('release.zip', $contents),
-            'checksum' => $checksum,
+    public function test_upload_stores_an_exactly_verified_package(): void
+    {
+        $storage = app(UpdateStorage::class);
+        $storage->ensureDirectories(0);
+
+        [$private, $public] = $this->newSigningKeys();
+        config(['updates.public_key' => $public, 'updates.allow_unsigned' => false]);
+        $package = $this->makeUpdatePackage('1.17.9', $private);
+        $checksum = (string) hash_file('sha256', $package);
+        // Загрузка перемещает файл: размер снимаем до запроса.
+        $size = (int) filesize($package);
+
+        $ok = $this->actingAs($this->admin(), 'api')->post('/api/v1/admin/system/update/upload', [
+            'file' => new UploadedFile($package, 'nabilet-update-1.17.9.zip', 'application/zip', null, true),
         ]);
 
         $ok->assertOk()
             ->assertJsonPath('data.file', $checksum . '.zip')
             ->assertJsonPath('data.checksum', $checksum)
-            ->assertJsonPath('data.size', strlen($contents));
+            ->assertJsonPath('data.size', $size)
+            ->assertJsonPath('data.version', '1.17.9');
 
         $saved = $storage->uploads() . '/' . $checksum . '.zip';
         $this->createdFiles[] = $saved;
+        $this->createdFiles[] = $storage->uploads() . '/' . $checksum . '.manifest.json';
         $this->assertFileExists($saved, 'Проверенный архив должен быть сохранён');
-        $this->assertSame($contents, file_get_contents($saved), 'Содержимое архива не должно изменяться');
+        $this->assertSame(hash_file('sha256', $saved), $checksum, 'Содержимое архива не должно изменяться');
     }
 
-    public function test_signed_manifest_upload_is_verified_and_stored_with_the_archive(): void
+    public function test_signed_package_is_verified_and_stored_with_the_archive(): void
     {
         $storage = app(UpdateStorage::class);
         $storage->ensureDirectories(0);
 
-        $conf = sys_get_temp_dir() . '/nabilet-upload-' . bin2hex(random_bytes(6)) . '.cnf';
-        file_put_contents($conf, "[req]\ndistinguished_name = dn\n[dn]\n[openssl_init]\n");
-        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA, 'config' => $conf]);
-        $this->assertNotFalse($key);
-        $private = '';
-        $this->assertTrue(openssl_pkey_export($key, $private, null, ['config' => $conf]));
-        $details = openssl_pkey_get_details($key);
-        $this->assertIsArray($details);
-        config(['updates.public_key' => (string) $details['key'], 'updates.channel' => 'stable']);
-
-        $contents = 'signed-package-' . Str::random(12);
-        $checksum = hash('sha256', $contents);
-        $unsigned = new \Nabilet\Modules\Updater\Domain\ReleaseManifest(
-            '1.18.0', '2026-12-08T00:00:00Z', 'stable', 'release.zip', $checksum,
-            strlen($contents), '8.3', '8.5', ['openssl'], [], 0, '',
-            str_repeat('a', 40),
-        );
-        $signature = '';
-        $this->assertTrue(openssl_sign($unsigned->canonical(), $signature, $key, OPENSSL_ALGO_SHA256));
-        $signed = json_encode($unsigned->toArray() + ['signature' => base64_encode($signature)]);
+        [$private, $public] = $this->newSigningKeys();
+        config(['updates.public_key' => $public, 'updates.allow_unsigned' => false, 'updates.channel' => 'stable']);
+        $package = $this->makeUpdatePackage('1.17.9', $private);
+        $checksum = (string) hash_file('sha256', $package);
 
         $response = $this->actingAs($this->admin(), 'api')->post('/api/v1/admin/system/update/upload', [
-            'file' => UploadedFile::fake()->createWithContent('release.zip', $contents),
-            'manifest' => UploadedFile::fake()->createWithContent('manifest.json', (string) $signed),
+            'file' => new UploadedFile($package, 'nabilet-update-1.17.9.zip', 'application/zip', null, true),
         ]);
 
         $response->assertOk()
             ->assertJsonPath('data.signed', true)
-            ->assertJsonPath('data.version', '1.18.0')
+            ->assertJsonPath('data.version', '1.17.9')
             ->assertJsonPath('data.commit_sha', str_repeat('a', 40))
             ->assertJsonPath('data.checksum', $checksum);
 
         $this->createdFiles[] = $storage->uploads() . '/' . $checksum . '.zip';
         $this->createdFiles[] = $storage->uploads() . '/' . $checksum . '.manifest.json';
         $this->assertFileExists($storage->uploads() . '/' . $checksum . '.zip');
-        $this->assertFileExists($storage->uploads() . '/' . $checksum . '.manifest.json');
-        @unlink($conf);
+        $this->assertFileExists($storage->uploads() . '/' . $checksum . '.manifest.json', 'Снимок манифеста должен храниться рядом с архивом');
     }
 
-    public function test_upload_rejects_an_unsigned_manifest_instead_of_trusting_it(): void
+    public function test_upload_rejects_an_unsigned_package_instead_of_trusting_it(): void
     {
         $storage = app(UpdateStorage::class);
         $storage->ensureDirectories(0);
-        $contents = 'signed-package-' . Str::random(12);
-        $checksum = hash('sha256', $contents);
-        $manifest = [
-            'schema' => 1,
-            'version' => '1.18.0',
-            'released_at' => '2026-12-08T00:00:00Z',
-            'channel' => 'stable',
-            'artifact' => 'nabilet-hosting-v1.18.0.zip',
-            'sha256' => $checksum,
-            'size_bytes' => strlen($contents),
-            'php' => ['min' => '8.3', 'max_exclusive' => '8.5', 'extensions' => ['openssl']],
-            'from_versions' => [],
-            'migrations' => 0,
-            'commit_sha' => str_repeat('a', 40),
-            'signature' => '',
-        ];
+
+        [$private, $public] = $this->newSigningKeys();
+        config(['updates.public_key' => $public, 'updates.allow_unsigned' => false]);
+        $package = $this->makeUpdatePackage('1.17.9', null);
+        $checksum = (string) hash_file('sha256', $package);
 
         $response = $this->actingAs($this->admin(), 'api')->post('/api/v1/admin/system/update/upload', [
-            'file' => UploadedFile::fake()->createWithContent('release.zip', $contents),
-            'manifest' => UploadedFile::fake()->createWithContent('manifest.json', (string) json_encode($manifest)),
+            'file' => new UploadedFile($package, 'nabilet-update-1.17.9.zip', 'application/zip', null, true),
         ]);
 
         $response->assertStatus(422)->assertJsonPath('error.code', 'UPDATE_SIGNATURE_MISSING');

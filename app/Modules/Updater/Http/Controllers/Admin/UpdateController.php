@@ -197,6 +197,12 @@ final class UpdateController extends Controller
         if (! (bool) config('updates.web_runner_enabled', true)) {
             throw new ConflictError('Web-runner обновления отключён.', 'UPDATE_RUNNER_DISABLED');
         }
+        // Шаг выполняется в HTTP-запросе, но не должен зависеть от его жизни:
+        // закрытый браузер не отменяет подмену файлов, а таймаут PHP не должен
+        // убивать миграцию на середине DDL.
+        @ignore_user_abort(true);
+        @set_time_limit(max(30, (int) config('updates.web_runner_time_limit', 55)));
+
         $interval = max(1, (int) config('updates.web_runner_min_interval', 2));
         $key = 'updates:web-runner:' . (int) (SystemUpdate::query()->max('id'));
         if (! Cache::add($key, 1, $interval)) {

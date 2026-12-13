@@ -95,6 +95,14 @@ return [
     'web_runner_enabled' => filter_var(env('NABILET_UPDATE_WEB_RUNNER', true), FILTER_VALIDATE_BOOL),
     'web_runner_min_interval' => max(1, (int) env('NABILET_UPDATE_WEB_RUNNER_INTERVAL', 2)),
 
+    /*
+     * Предел выполнения одного шага в web-запросе. Браузер может закрыться,
+     * поэтому шаг не отменяется (`ignore_user_abort`), а таймаут поднят выше
+     * типового max_execution_time шаред-хостинга. Долгие миграции всё равно
+     * подхватывает cron: `nabilet:update:tick` продолжает с записанного статуса.
+     */
+    'web_runner_time_limit' => max(30, min(300, (int) env('NABILET_UPDATE_WEB_RUNNER_TIME_LIMIT', 55))),
+
     'check_cache_key' => (string) env('NABILET_UPDATE_CHECK_CACHE_KEY', 'updates:feed:check'),
 
     'cache_ttl_seconds' => max(0, (int) env('NABILET_UPDATE_CHECK_CACHE_TTL', 900)),
@@ -143,6 +151,54 @@ return [
      * Значение 0 выключает ожидание и оставляет только предупреждения.
      */
     'checkpoint_quiet_minutes' => max(0, (int) env('NABILET_UPDATE_CHECKPOINT_QUIET_MINUTES', 5)),
+
+    /* Сколько секунд ждать, пока воркеры отпустят выполняющиеся задачи. */
+    'checkpoint_wait_seconds' => max(0, min(120, (int) env('NABILET_UPDATE_CHECKPOINT_WAIT', 20))),
+
+    /*
+     * Предельный срок остановки коммерческих записей. Отметка самоистекает,
+     * чтобы упавший процесс не заблокировал продажи навсегда.
+     */
+    'quiesce_max_minutes' => max(1, min(120, (int) env('NABILET_UPDATE_QUIESCE_MINUTES', 20))),
+
+    /*
+     * Страховой снимок БД после остановки записей, привязанный к update_id.
+     * Автоматически НЕ восстанавливается: после снятия блокировки в базе уже
+     * есть новые заказы, и откат базы потерял бы их.
+     */
+    'db_snapshot_after_quiesce' => filter_var(env('NABILET_UPDATE_DB_SNAPSHOT', true), FILTER_VALIDATE_BOOL),
+
+    /*
+     * Пути, которые остаются доступны при остановке коммерческих записей:
+     * админка обновления, вход, health и приём платёжных вебхуков. Вебхуки не
+     * отбрасываются, а записываются — деньги не должны ждать конца обновления.
+     */
+    'quiesce_exempt_prefixes' => [
+        'api/v1/admin/*',
+        'api/v1/auth/login',
+        'api/v1/auth/refresh',
+        'api/v1/webhooks/*',
+        'api/v1/payments/webhook*',
+        'api/v1/payments/callback*',
+        'up',
+        'install',
+        'install/*',
+        'admin/updates',
+    ],
+
+    /*
+     * Таймаут проверки установленного кода в отдельном PHP-процессе.
+     * Именно этот процесс, а не текущий запрос, подтверждает версию после
+     * подмены файлов и после отката.
+     */
+    'verify_process_timeout' => max(10, min(600, (int) env('NABILET_UPDATE_VERIFY_TIMEOUT', 120))),
+
+    /*
+     * Путь к PHP CLI. На шаред-хостинге PHP_BINARY у FPM указывает на fpm-бинарник,
+     * поэтому проверку в новом процессе нужно запускать явным CLI-путём.
+     * Пусто — определяется сам (PHP_BINARY в CLI, PHP_BINDIR/php в FPM).
+     */
+    'php_cli_binary' => (string) env('NABILET_PHP_CLI_BINARY', ''),
 
     /*
      * Каталоги, которые НЕ перезаписываются релизом. Список — единственный
