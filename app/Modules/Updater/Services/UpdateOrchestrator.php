@@ -895,6 +895,36 @@ final class UpdateOrchestrator
             }
             throw $e;
         }
+        // Откат файлов — не доказательство отката системы. Проверяем, что
+        // установленный код действительно вернулся к прежней версии и что БД не
+        // осталась с неприменёнными миграциями. Иначе сайт снова уходит в
+        // обслуживание со статусом `recovery_required`.
+        $identity = app(InstalledRelease::class)->identity();
+        $expected = (string) $update->from_version;
+        $installed = (string) $identity['version'];
+        $versionOk = $installed === '' || $expected === '' || hash_equals($expected, $installed);
+        $dbOk = ! $this->hasPendingMigrations();
+
+        if (! $versionOk || ! $dbOk) {
+            $this->applier->maintenanceOn($this->storage->readMaintenanceSecret((int) $update->id));
+            $this->transition($update, UpdateStatus::RECOVERY_REQUIRED, 'rollback_unverified');
+            $update->error = sprintf(
+                'Откат файлов выполнен, но целостность не подтверждена: версия %s, ожидалась %s, совместимость БД %s.',
+                $installed === '' ? '—' : $installed,
+                $expected === '' ? '—' : $expected,
+                $dbOk ? 'ok' : 'есть неприменённые миграции',
+            );
+            $update->finished_at = now();
+            $update->save();
+            $this->writeState($update);
+            Log::channel('alerts')->error('self-update: откат не подтверждён проверкой', [
+                'update_id' => $update->id,
+                'message' => $update->error,
+            ]);
+
+            return ['handled' => true, 'status' => UpdateStatus::RECOVERY_REQUIRED, 'message' => $update->error];
+        }
+
         $this->transition($update, UpdateStatus::ROLLED_BACK, 'restored');
         $update->finished_at = now();
         $update->save();
