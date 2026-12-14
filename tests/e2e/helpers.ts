@@ -13,10 +13,17 @@ export function fixture(upgrade = false): Fixture {
   return JSON.parse(readFileSync(file, 'utf8'))
 }
 export function site(action: string, upgrade = false): any {
-  return JSON.parse(execFileSync('php', [path.resolve('scripts/e2e/site.php'), action], {
+  const raw = execFileSync('php', [path.resolve('scripts/e2e/site.php'), action], {
     env: { ...process.env, E2E_SITE_ROOT: process.env[upgrade ? 'E2E_UPGRADE_ROOT' : 'E2E_SITE_ROOT'] },
     encoding: 'utf8', timeout: 60_000,
-  }))
+  })
+  try {
+    return JSON.parse(raw)
+  } catch {
+    // Surface the script's real message; a bare JSON.parse SyntaxError hid
+    // whether site.php 404'd the backup or failed its content check.
+    throw new Error(`site.php ${action} (${upgrade ? 'upgrade' : 'current'}) returned non-JSON: ${raw.slice(0, 800)}`)
+  }
 }
 export async function admin(page: Page, url: string) {
   await page.goto(`${url}/admin/login`)
