@@ -130,6 +130,14 @@
   `8071b389` (hosting + update-safe, manifest-файлы, SHA-256) и проверены
   `verify-release-artifact`.
 
+## [1.17.7] - 2026-12-14
+
+### Fixed
+
+- CI: register oauth_authorization_requests in APPLICATION_ONLY_TABLES.
+- Tests: OAuth scope, agent tool count, QA sanitize, local backup.
+- Playwright: click event card via Open event link.
+
 ## [1.17.6] - 2026-12-08
 
 ### Added
