@@ -82,15 +82,19 @@ if ($action === 'seed') {
     }
     $dump = $zip->getFromName('database.sql');
     if (! is_string($dump) || ! str_contains($dump, 'INSERT INTO `tickets`') || ! str_contains($dump, 'INSERT INTO `orders`')) {
+        $withData = [];
+        if (is_string($dump) && preg_match_all('/INSERT INTO `([^`]+)`/', $dump, $m) > 0) {
+            $withData = array_values(array_unique($m[1]));
+        }
+
         throw new RuntimeException(sprintf(
-            'Full backup does not contain sold tickets and orders (db=%s, live tickets=%d orders=%d, dump_bytes=%d, insert_into=%d, file=%s, tail=%s)',
+            'Full backup does not contain sold tickets and orders (db=%s, live tickets=%d orders=%d, dump_bytes=%d, file=%s, tables_with_data=%s)',
             (string) DB::connection()->getDatabaseName(),
             DB::table('tickets')->count(),
             DB::table('orders')->count(),
             is_string($dump) ? strlen($dump) : -1,
-            is_string($dump) ? substr_count($dump, 'INSERT INTO') : -1,
             basename($file),
-            is_string($dump) ? json_encode(substr($dump, -400), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : 'n/a',
+            implode(',', $withData),
         ));
     }
     $zip->close();
