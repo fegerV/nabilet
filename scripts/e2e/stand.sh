@@ -70,6 +70,10 @@ PAYMENT_DEMO_MODE=true
 MAIL_MAILER=log
 QUEUE_CONNECTION=database
 ENV
+  # The pinned 1.17.2 installer does not write a QR signing key; without one
+  # ticket issuance fails 500 QR_SECRET_NOT_CONFIGURED. Give both stands a
+  # valid disposable key (the current installer generates its own).
+  printf '\nTICKET_QR_SECRET=base64:%s\n' "$(openssl rand -base64 32 | tr -d '\n')" >> "$E2E_SITE_ROOT/.env"
   php "$E2E_SITE_ROOT/artisan" config:clear
   curl -fsS "$E2E_INSTALL_URL/api/v1/health" > "$RUNNER_TEMP/$kind-health.json"
   php scripts/e2e/site.php seed > "$RUNNER_TEMP/$kind-fixture.json"

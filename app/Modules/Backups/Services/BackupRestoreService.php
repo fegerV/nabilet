@@ -618,6 +618,15 @@ final class BackupRestoreService
                     $zip->close();
                     throw new \RuntimeException('Не удалось восстановить файл: '.$relative);
                 }
+                // A ZIP keeps a CRC per entry but PHP does not verify it on
+                // read, so a corrupted byte inside the payload would be written
+                // as if it were the backup. Compare it before replacing media.
+                $stat = $zip->statIndex($i);
+                $expectedCrc = (int) ($stat['crc'] ?? 0);
+                if ($expectedCrc !== 0 && (int) sprintf('%u', crc32((string) $data)) !== $expectedCrc) {
+                    $zip->close();
+                    throw new \RuntimeException('Контрольная сумма файла не совпала: '.$relative);
+                }
                 $extracted++;
                 if ($onProgress !== null) {
                     $onProgress('files', (int) ($extracted / $total * 100), 'running', $relative);
