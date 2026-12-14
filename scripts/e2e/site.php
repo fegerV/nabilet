@@ -88,13 +88,19 @@ if ($action === 'seed') {
         }
 
         throw new RuntimeException(sprintf(
-            'Full backup does not contain sold tickets and orders (db=%s, live tickets=%d orders=%d, dump_bytes=%d, has_tickets=%d has_orders=%d, file=%s, tables_with_data=%s)',
+            'Full backup does not contain sold tickets and orders (db=%s, live tickets=%d orders=%d, dump_bytes=%d, has_tickets=%d has_orders=%d, ticket_type=%s, has_create_tickets=%d, has_create_orders=%d, file=%s, tables_with_data=%s)',
             (string) DB::connection()->getDatabaseName(),
             DB::table('tickets')->count(),
             DB::table('orders')->count(),
             is_string($dump) ? strlen($dump) : -1,
             is_string($dump) && str_contains($dump, 'INSERT INTO `tickets`') ? 1 : 0,
             is_string($dump) && str_contains($dump, 'INSERT INTO `orders`') ? 1 : 0,
+            (string) DB::table('information_schema.tables')
+                ->where('table_schema', DB::connection()->getDatabaseName())
+                ->where('table_name', 'tickets')
+                ->value('table_type'),
+            is_string($dump) && str_contains($dump, 'CREATE TABLE `tickets`') ? 1 : 0,
+            is_string($dump) && str_contains($dump, 'CREATE TABLE `orders`') ? 1 : 0,
             basename($file),
             implode(',', $withData),
         ));
