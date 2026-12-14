@@ -14,6 +14,7 @@ use Nabilet\Modules\Agent\Mcp\Tools\GetApplicationVersionTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetBackupStatusTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetErrorStatisticsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetLastRestoreTool;
+use Nabilet\Modules\Agent\Mcp\Tools\DiagnosticsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetMcpDiagnosticsTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetMigrationStatusTool;
 use Nabilet\Modules\Agent\Mcp\Tools\GetOAuthDiagnosticsTool;
@@ -210,7 +211,15 @@ class AgentDiagnosticsToolsTest extends TestCase
 
         $groups = $response->json('data.groups');
         $this->assertContains('sales_summary', array_column($groups['core'], 'name'));
-        $this->assertCount(18, $groups['diagnostics']);
+        // Состав берётся из реестра сервера: жёсткое число расходилось при
+        // каждом добавлении инструмента.
+        $registry = (new \ReflectionProperty(NabiletAgentServer::class, 'tools'))->getDefaultValue();
+        $diagnostics = array_filter(
+            $registry,
+            static fn (string $class): bool => is_subclass_of($class, DiagnosticsTool::class),
+        );
+        $this->assertCount(count($diagnostics), $groups['diagnostics']);
+        $this->assertGreaterThanOrEqual(18, count($groups['diagnostics']));
         $this->assertTrue($groups['diagnostics'][0]['read_only']);
     }
 
