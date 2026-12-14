@@ -1,13 +1,13 @@
 {
     "schema": 1,
     "version": "1.17.7",
-    "released_at": "2026-12-14T08:29:15Z",
-    "build_date": "2026-12-14T08:29:15Z",
-    "commit_sha": "32bb555ae0e4b8170bfe526ed9a2b7a59ac71431",
+    "released_at": "2026-12-14T08:33:14Z",
+    "build_date": "2026-12-14T08:33:14Z",
+    "commit_sha": "656999274b6dbf62f394b84d4de66ebcb306f438",
     "channel": "stable",
-    "artifact": "nabilet-hosting-v1.17.7-20261214-082932.zip",
-    "sha256": "07922ce01e84dd1b7853d38f774596c129feb79070e1b3c3d914fed326e41dd6",
-    "size_bytes": 15326955,
+    "artifact": "nabilet-hosting-v1.17.7-20261214-083334.zip",
+    "sha256": "122b7ef026f4494494bea771aab421a3577739a2485f13c0e2f77bd0f589c1c6",
+    "size_bytes": 15327586,
     "php": {
         "min": "8.3.0",
         "max_exclusive": "9.0.0",
@@ -22,5 +22,5 @@
     },
     "from_versions": [],
     "migrations": 76,
-    "signature": "ZHZxNruBFGLIFZo1O//2skWUKSGfIMInqRpRu9Jojk0GDMV/fiadKd/KMf/vMdPJlvNZKP9zEvy8CuyeJCqsJ92mvxY1f/UmYCl7UyDvTHBInjTiB1L2ThWWi4lFwRBryH4U8v/gNiEo773F3WT4WE9zQAZWyOf6njR9A/NFgDuCsSwK+KkZaq8BWjqyKECP4TkVraHeS3KVkPNhIi5wXjxFsuBsrQGa1F9lkajzphWGKBamWbg9HJGVm/qT1vYCHOw4QMiVOuJm+FrqZS4Z2+N632ubuIy3qA6jb9ebajgcdZimMKPuH6PtDf8PYemTqmchQBEpzcy+KwXipQoEsAWUBmcIk3+TSQW+X6ATLd80Y16+F3wrCbMitBTt3CVrDlwwnrT7pdQKwuz/PkTDUSB+YBrtEVUR6VSH6uNEgYY3u2QKstBz8BYSWNza8tBhTCE15tra61pxS02GCXUr0OSVTIDro8fCnjBsXeZUac2XKRtaQudxQerBV6Owf7j4"
+    "signature": "qNHg+hdaLQfeMsam+Qw+O7CaVmmb0RnSu6b4TLGZvnWekX83hUPT1vWnLZuCTHMOvEFK2BTYSE9+ym3hOTU1YZclKWKvzNWPZ1smY9jRsED+zm+FsNj0ki9dPuPGDT1DdoHjSExgi/ErLAOfvwbHoAnmclVeM4AndDWe/ADEtY7aA+X37v2nRyHGcFjWOZB6lsM9yWaExiiVRFiJw2r8GK8ZCLeSwFuxD6dCRmWbdsKyTR4wu6qiSBrXICsY6+/RMs0cUkKraczxw8darj/mSAFzBgCW2+A5dpgg0TSFAXbbi5VNMuLKOpwJiYlnl0a9IRZnSUOvecshixxQy6ajMcLmtkVm4J+097k5wB9CtceGSKmVm4Qe0spblx3YaOgJ0ZgtU2N27ZmfgdM0XCegNt0svhT+gm37E5nR3KrYxJR0cl14g6s2DOd7c4lIcgamZhVbJeUJBiLaqUL8Hcr9zfnrRPQqiDxT/xwzXlG3iZE/UsfQhBSi3RfKdwBRzpGy"
 }
