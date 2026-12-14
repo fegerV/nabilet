@@ -22,7 +22,7 @@ export function site(action: string, upgrade = false): any {
   } catch {
     // Surface the script's real message; a bare JSON.parse SyntaxError hid
     // whether site.php 404'd the backup or failed its content check.
-    throw new Error(`site.php ${action} (${upgrade ? 'upgrade' : 'current'}) returned non-JSON: ${raw.slice(0, 800)}`)
+    throw new Error(`site.php ${action} (${upgrade ? 'upgrade' : 'current'}) returned non-JSON: ${raw.slice(0, 4000)}`)
   }
 }
 export async function admin(page: Page, url: string) {
