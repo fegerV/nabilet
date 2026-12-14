@@ -23,12 +23,18 @@ final class UpdateFeed
     }
 
     /** @return array<string, mixed> */
-    public function check(): array
+    public function check(bool $force = false): array
     {
         $ttl = (int) config('updates.cache_ttl_seconds', 900);
         $current = (string) config('nabilet.version', '0.0.0');
 
         if ($ttl <= 0) {
+            return $this->buildCheck($current);
+        }
+
+        if ($force) {
+            Cache::forget((string) config('updates.check_cache_key', 'updates:feed:check'));
+
             return $this->buildCheck($current);
         }
 
@@ -83,8 +89,13 @@ final class UpdateFeed
     {
         try {
             $manifest = $this->fetch();
+            // Authenticate even an older/equal version: an invalid feed is not
+            // evidence that the installation is up to date.
+            $this->verifier->verify($manifest);
         } catch (AppError $e) {
             return [
+                'check_status' => 'error',
+                'checked_at' => now()->toIso8601String(),
                 'current_version' => $current,
                 'available' => null,
                 'reason' => $e->getMessage(),
@@ -94,29 +105,19 @@ final class UpdateFeed
 
         if (! $manifest->appliesTo($current)) {
             return [
+                'check_status' => version_compare($manifest->version, $current, '<=') ? 'current' : 'incompatible',
+                'checked_at' => now()->toIso8601String(),
                 'current_version' => $current,
                 'available' => null,
-                'reason' => 'Доступных обновлений нет.',
-                'feed_configured' => true,
-                'latest_version' => $manifest->version,
-            ];
-        }
-
-        // Подпись проверяем здесь же, чтобы кнопка не появлялась для релиза,
-        // который всё равно будет отвергнут при скачивании.
-        try {
-            $this->verifier->verify($manifest);
-        } catch (AppError $e) {
-            return [
-                'current_version' => $current,
-                'available' => null,
-                'reason' => $e->getMessage(),
+                'reason' => version_compare($manifest->version, $current, '<=') ? 'Доступных обновлений нет.' : 'Новая версия не поддерживает обновление с установленной версии.',
                 'feed_configured' => true,
                 'latest_version' => $manifest->version,
             ];
         }
 
         return [
+            'check_status' => 'available',
+            'checked_at' => now()->toIso8601String(),
             'current_version' => $current,
             'available' => [
                 'version' => $manifest->version,
@@ -125,6 +126,7 @@ final class UpdateFeed
                 'changelog' => '',
                 'from_versions' => $manifest->fromVersions,
                 'size_bytes' => $manifest->sizeBytes,
+                'commit_sha' => $manifest->commit,
             ],
             'feed_configured' => true,
         ];

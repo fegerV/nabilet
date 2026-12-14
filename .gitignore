@@ -35,6 +35,9 @@ vendor/
 /storage/framework/updates/
 /storage/framework/updater/
 
+# Статус последнего восстановления из бэкапа (runtime, создаётся при запуске).
+/storage/framework/backups/
+
 # Кеш PHPUnit: результат предыдущего прогона, к коду отношения не имеет.
 .phpunit.result.cache
 

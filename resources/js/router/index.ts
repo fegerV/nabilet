@@ -286,6 +286,9 @@ const routes: RouteRecordRaw[] = [
       { path: 'agent', name: 'admin-agent', component: () => import('@/pages/admin/AdminAgentPage.vue') },
       // Бэкапы: список локальных копий, скачивание и статус авто-выгрузки.
       { path: 'backups', name: 'admin-backups', component: () => import('@/pages/admin/AdminBackupsPage.vue') },
+      // QA / Центр тестирования: сценарии, запуски, результат, sandbox.
+      // Объявлен до :section, иначе catch-all показывал бы заглушку.
+      { path: 'qa', name: 'admin-qa', component: () => import('@/pages/admin/AdminQAPage.vue') },
       // Обновление системы в один клик: проверка ленты, установка, откат.
       // Объявлен до :section, иначе catch-all показывал бы «Раздел не найден».
       { path: 'updates', name: 'admin-updates', component: () => import('@/pages/admin/AdminUpdatesPage.vue'), meta: { title: 'Обновления системы' } },

@@ -26,6 +26,8 @@ final class AgentCapabilities
     public const REFUNDS_WRITE = 'agent:refunds:write';
     public const ACTIONS_CONFIRM = 'agent:actions:confirm';
     public const CONTENT_WRITE = 'agent:content:write';
+    public const TESTS_READ = 'agent:tests:read';
+    public const TESTS_RUN = 'agent:tests:run';
 
     /** @return array<string, string> capability => человекочитаемое название */
     public static function labels(): array
@@ -39,6 +41,8 @@ final class AgentCapabilities
             self::REFUNDS_WRITE => 'Подготовка возвратов',
             self::ACTIONS_CONFIRM => 'Исполнение подтверждённых действий',
             self::CONTENT_WRITE => 'Подготовка изменений контента и витрины',
+            self::TESTS_READ => 'Чтение тестовых сценариев и результатов тестов',
+            self::TESTS_RUN => 'Запуск и отмена тестов в центре тестирования',
         ];
     }
 

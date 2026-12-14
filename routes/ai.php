@@ -2,6 +2,7 @@
 
 use Laravel\Mcp\Facades\Mcp;
 use Nabilet\Modules\Agent\Http\Middleware\EnsureAgentAbility;
+use Nabilet\Modules\Agent\Mcp\DiagnosticMcpServer;
 use Nabilet\Modules\Agent\Mcp\NabiletAgentServer;
 use Nabilet\Modules\OAuth\Http\Middleware\ResolveOAuthAccessToken;
 
@@ -27,7 +28,24 @@ use Nabilet\Modules\OAuth\Http\Middleware\ResolveOAuthAccessToken;
  * (`AgentScope`); инструменты объявлены read-only аннотациями.
  */
 Mcp::web('/mcp', NabiletAgentServer::class)
-    ->middleware([ResolveOAuthAccessToken::class, 'auth:sanctum', EnsureAgentAbility::class, 'throttle:60,1']);
+    ->middleware([
+        'agent.mcp-log',
+        ResolveOAuthAccessToken::class,
+        'auth:sanctum',
+        EnsureAgentAbility::class,
+        'throttle:60,1',
+    ]);
+
+// Диагностический MCP-endpoint (/mcp-test) без OAuth и токенов.
+// Доступен только при включённом режиме в админке; автоотключение через
+// 60 минут. Отдаёт только безопасные инструменты (ping, get_server_time,
+// get_mcp_protocol_version) и не имеет доступа к данным.
+Mcp::web('/mcp-test', DiagnosticMcpServer::class)
+    ->middleware([
+        'agent.mcp-log',
+        'agent.diagnostic',
+        'throttle:diagnostic-mcp',
+    ]);
 
 // OAuth 2.1 machine endpoints: token/register/revoke живут в той же группе
 // без CSRF (клиент не может получить Laravel CSRF-токен).

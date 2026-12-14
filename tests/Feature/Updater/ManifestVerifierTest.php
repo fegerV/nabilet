@@ -77,6 +77,40 @@ final class ManifestVerifierTest extends TestCase
         }
     }
 
+    public function test_rotation_accepts_a_manifest_signed_by_previous_key(): void
+    {
+        // Старый ключ подписи, новый ключ подписи.
+        [$oldPrivate, $oldPublic] = $this->keys();
+        [$newPrivate, $newPublic] = $this->keys();
+
+        // В середине ротации доверяем обоим.
+        config(['updates.public_key' => $newPublic, 'updates.public_keys' => [$oldPublic], 'updates.channel' => 'stable']);
+
+        // Манифест, подписанный старым ключом, всё ещё принимается.
+        $oldSigned = $this->sign($this->manifest(str_repeat('a', 64)), $oldPrivate);
+        app(ManifestVerifier::class)->verify($oldSigned);
+
+        // Манифест, подписанный новым ключом, принимается.
+        $newSigned = $this->sign($this->manifest(str_repeat('a', 64)), $newPrivate);
+        app(ManifestVerifier::class)->verify($newSigned);
+    }
+
+    public function test_rotation_rejects_a_key_not_in_trusted_set(): void
+    {
+        [$oldPrivate, $oldPublic] = $this->keys();
+        [$newPrivate, $newPublic] = $this->keys();
+
+        // После завершения ротации старый ключ убран.
+        config(['updates.public_key' => $newPublic, 'updates.public_keys' => [], 'updates.channel' => 'stable']);
+
+        try {
+            app(ManifestVerifier::class)->verify($this->sign($this->manifest(str_repeat('a', 64)), $oldPrivate));
+            $this->fail('Отозванный ключ не должен приниматься.');
+        } catch (AppError $e) {
+            $this->assertSame('UPDATE_SIGNATURE_INVALID', $e->errorCode);
+        }
+    }
+
     public function test_incompatible_platform_and_channel_are_rejected(): void
     {
         [$private, $public] = $this->keys();
@@ -112,6 +146,18 @@ final class ManifestVerifierTest extends TestCase
             '1.16.1', '2026-11-27T00:00:00Z', 'stable', 'release.zip', $sha,
             1000, '8.3.0', '9.0.0', ['openssl', 'json'], [], 0, '',
         );
+    }
+
+    public function test_feed_never_reports_current_for_unsigned_equal_version(): void
+    {
+        config(['updates.feed_url' => 'https://updates.example/manifest.json', 'updates.cache_ttl_seconds' => 0, 'nabilet.version' => '1.16.1']);
+        \Illuminate\Support\Facades\Http::fake([
+            '*' => \Illuminate\Support\Facades\Http::response($this->manifest(str_repeat('a', 64))->toArray()),
+        ]);
+        $result = app(\Nabilet\Modules\Updater\Services\UpdateFeed::class)->check();
+        $this->assertSame('error', $result['check_status']);
+        $this->assertNull($result['available']);
+        $this->assertNotEmpty($result['checked_at']);
     }
 
     /** @return array{0: string, 1: string} PEM приватного и публичного ключа */

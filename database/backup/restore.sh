@@ -132,6 +132,83 @@ else
     warn "No checksum file found. Skipping integrity check."
 fi
 
+# Verify the ACTUAL content, not the extension. Historically `--verify-only`
+# printed "Backup verification completed successfully!" for any non-empty file
+# (a text file named backup.zip passed with exit 0), so the flag could not be
+# used as a gate. The format check below runs for both --verify-only and a real
+# restore, before any destructive operation.
+verify_backup_format() {
+    local file="$1"
+    local magic
+    magic=$(od -An -tx1 -N4 "$file" 2>/dev/null | tr -d ' \n' | tr '[:upper:]' '[:lower:]')
+
+    case "$magic" in
+        1f8b*)
+            if ! gzip -t "$file" >/dev/null 2>&1; then
+                error "GZIP-архив повреждён (gzip -t не прошёл)."
+            fi
+            BACKUP_FORMAT='gzip'
+            ;;
+        28b52ffd*)
+            if ! command -v zstd &> /dev/null; then
+                error "zstd не найден: нельзя проверить сжатый архив."
+            fi
+            if ! zstd -t "$file" >/dev/null 2>&1; then
+                error "Zstandard-архив повреждён."
+            fi
+            BACKUP_FORMAT='zstd'
+            ;;
+        8501*|8502*|8503*|8504*)
+            if ! command -v gpg &> /dev/null; then
+                error "gpg не найден: нельзя проверить зашифрованный архив."
+            fi
+            BACKUP_FORMAT='gpg'
+            ;;
+        504b0304*|504b0506*|504b0708*)
+            if ! command -v unzip &> /dev/null; then
+                error "unzip не найден: нельзя проверить структуру ZIP-архива."
+            fi
+            if ! unzip -tqq "$file" >/dev/null 2>&1; then
+                error "ZIP-архив повреждён или неполон (unzip -t не прошёл)."
+            fi
+            BACKUP_FORMAT='zip'
+            ;;
+        *)
+            # Only a real SQL dump is acceptable as a plain file.
+            local bytes
+            bytes=$(wc -c < "$file" | tr -d '[:space:]')
+            if [[ "$bytes" -le 1024 ]] || ! grep -q 'CREATE TABLE' "$file"; then
+                error "Файл не является резервной копией: нет подписи архива и нет структуры SQL-дампа (CREATE TABLE)."
+            fi
+            BACKUP_FORMAT='sql'
+            ;;
+    esac
+
+    # Расширение обязано соответствовать содержимому: text file named .zip
+    # must fail even when it happens to contain a SQL-looking string.
+    case "$file" in
+        *.enc)
+            error "Зашифрованные копии .enc восстанавливаются из админки (ключ и HMAC проверяет приложение); этот скрипт их не поддерживает."
+            ;;
+        *.zip)
+            [[ "$BACKUP_FORMAT" == 'zip' ]] || error "Файл с расширением .zip не является ZIP-архивом (определено: ${BACKUP_FORMAT})."
+            ;;
+        *.gz)
+            [[ "$BACKUP_FORMAT" == 'gzip' ]] || error "Файл с расширением .gz не является gzip-архивом (определено: ${BACKUP_FORMAT})."
+            ;;
+        *.zst)
+            [[ "$BACKUP_FORMAT" == 'zstd' ]] || error "Файл с расширением .zst не является zstd-архивом (определено: ${BACKUP_FORMAT})."
+            ;;
+        *.gpg)
+            [[ "$BACKUP_FORMAT" == 'gpg' ]] || error "Файл с расширением .gpg не является GPG-архивом (определено: ${BACKUP_FORMAT})."
+            ;;
+    esac
+
+    log "Content format verified: ${BACKUP_FORMAT}"
+}
+
+verify_backup_format "$BACKUP_FILE"
+
 # Determine compression and decompress if needed
 DECOMPRESSED_FILE=""
 case "$BACKUP_FILE" in
@@ -175,9 +252,11 @@ case "$BACKUP_FILE" in
         ;;
 esac
 
-# If verify-only mode, exit after verification
+# If verify-only mode, exit after verification. The wording deliberately
+# separates "format and integrity verified" from "restore executed and checked":
+# --verify-only never connects to the database.
 if [[ "$VERIFY_ONLY" == "true" ]]; then
-    log "Backup verification completed successfully!"
+    log "Backup verification completed successfully! (format and integrity only — no restore performed)"
     exit 0
 fi
 

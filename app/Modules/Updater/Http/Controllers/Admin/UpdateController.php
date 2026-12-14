@@ -8,8 +8,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Nabilet\Core\Errors\ValidationError;
+use Nabilet\Modules\Updater\Domain\ReleaseManifest;
 use Nabilet\Modules\Updater\Models\SystemUpdate;
 use Nabilet\Modules\Updater\Services\ArchiveDownloader;
+use Nabilet\Modules\Updater\Services\ManifestVerifier;
 use Nabilet\Modules\Updater\Services\UpdateOrchestrator;
 use Nabilet\Modules\Updater\Services\UpdateStorage;
 
@@ -26,12 +28,13 @@ final class UpdateController extends Controller
         private readonly UpdateOrchestrator $orchestrator,
         private readonly UpdateStorage $storage,
         private readonly ArchiveDownloader $downloader,
+        private readonly ManifestVerifier $verifier,
     ) {
     }
 
-    public function check(): JsonResponse
+    public function check(Request $request): JsonResponse
     {
-        return response()->json(['data' => $this->orchestrator->check()]);
+        return response()->json(['data' => $this->orchestrator->check($request->boolean('fresh'))]);
     }
 
     /**
@@ -42,12 +45,12 @@ final class UpdateController extends Controller
     {
         $data = $request->validate([
             'file' => ['required', 'file', 'max:65536'],
-            'checksum' => ['required', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/i'],
+            'checksum' => ['required_without:manifest', 'nullable', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/i'],
+            'manifest' => ['nullable', 'file', 'max:64'],
         ]);
 
         /** @var \Illuminate\Http\UploadedFile $file */
         $file = $data['file'];
-        $checksum = strtolower((string) $data['checksum']);
 
         if (strtolower((string) $file->getClientOriginalExtension()) !== 'zip') {
             throw new ValidationError(['file' => ['Нужен ZIP-архив обновления.']]);
@@ -58,7 +61,45 @@ final class UpdateController extends Controller
             throw new ValidationError(['file' => ['Не удалось прочитать загруженный файл.']]);
         }
 
+        $manifest = null;
+        $manifestRaw = '';
+        /** @var \Illuminate\Http\UploadedFile|null $manifestFile */
+        $manifestFile = $data['manifest'] ?? null;
+        if ($manifestFile !== null) {
+            if (strtolower((string) $manifestFile->getClientOriginalExtension()) !== 'json') {
+                throw new ValidationError(['manifest' => ['Манифест должен быть JSON-файлом.']]);
+            }
+            $manifestRaw = (string) file_get_contents((string) $manifestFile->getRealPath());
+            $decoded = json_decode($manifestRaw, true);
+            if (! is_array($decoded)) {
+                throw new ValidationError(['manifest' => ['Манифест не является корректным JSON.']]);
+            }
+            try {
+                $manifest = ReleaseManifest::fromArray($decoded);
+            } catch (\InvalidArgumentException $e) {
+                throw new ValidationError(['manifest' => [$e->getMessage()]]);
+            }
+            // Подпись и совместимость проверяются до сохранения файла.
+            $this->verifier->verify($manifest);
+            if (! $manifest->appliesTo((string) config('nabilet.version', '0.0.0'))) {
+                throw new ValidationError(['manifest' => ['Релиз не применим к установленной версии.']]);
+            }
+        }
+
+        $checksum = $manifest?->sha256 ?? strtolower((string) ($data['checksum'] ?? ''));
+        if ($manifest !== null && isset($data['checksum'])
+            && ! hash_equals($checksum, strtolower((string) $data['checksum']))) {
+            throw new ValidationError(['checksum' => ['SHA-256 не совпадает с манифестом.']]);
+        }
+
         $this->downloader->verifyHash($real, $checksum);
+        if ($manifest !== null) {
+            $size = (int) filesize($real);
+            if ($size !== $manifest->sizeBytes) {
+                throw new ValidationError(['file' => ['Размер архива не совпадает с манифестом.']]);
+            }
+        }
+
         $this->storage->ensureDirectories(0);
 
         $name = $checksum . '.zip';
@@ -70,10 +111,20 @@ final class UpdateController extends Controller
             throw new ValidationError(['file' => ['Не удалось сохранить загруженный архив.']]);
         }
 
+        if ($manifest !== null) {
+            $stored = $this->storage->uploads() . '/' . $checksum . '.manifest.json';
+            if (file_put_contents($stored, $manifestRaw) === false) {
+                throw new ValidationError(['manifest' => ['Не удалось сохранить манифест.']]);
+            }
+        }
+
         return response()->json(['data' => [
             'file' => $name,
             'checksum' => $checksum,
             'size' => (int) filesize($target),
+            'version' => $manifest?->version,
+            'commit_sha' => $manifest?->commit,
+            'signed' => $manifest !== null,
         ]]);
     }
 

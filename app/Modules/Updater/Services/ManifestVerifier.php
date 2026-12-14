@@ -46,16 +46,25 @@ final class ManifestVerifier
             );
         }
 
-        $key = $this->publicKey();
         $signature = base64_decode($manifest->signature, true);
         if ($signature === false || $signature === '') {
             throw new AppError('Некорректная подпись манифеста.', 'UPDATE_SIGNATURE_INVALID', 422);
         }
 
-        $result = openssl_verify($manifest->canonical(), $signature, $key, OPENSSL_ALGO_SHA256);
-        if ($result !== 1) {
-            throw new AppError('Подпись манифеста не прошла проверку.', 'UPDATE_SIGNATURE_INVALID', 422);
+        // Ротация: принимать подпись, если её подтверждает хотя бы один из
+        // доверенных ключей (текущий + предыдущие). Это позволяет безопасно
+        // сменить ключ подписи без необходимости мгновенно обновлять все сайты.
+        foreach ($this->publicKeys() as $pem) {
+            $key = openssl_pkey_get_public($pem);
+            if ($key === false) {
+                continue;
+            }
+            if (openssl_verify($manifest->canonical(), $signature, $key, OPENSSL_ALGO_SHA256) === 1) {
+                return;
+            }
         }
+
+        throw new AppError('Подпись манифеста не прошла проверку.', 'UPDATE_SIGNATURE_INVALID', 422);
     }
 
     public function verifyPlatform(ReleaseManifest $manifest): void
@@ -80,11 +89,25 @@ final class ManifestVerifier
         }
     }
 
-    /** @return \OpenSSLAsymmetricKey */
-    private function publicKey(): \OpenSSLAsymmetricKey
+    /**
+     * Полный набор доверенных публичных ключей: из `public_keys` + `public_key`.
+     * Каждый возвращается как готовый PEM. Пустой набор → ключ не настроен.
+     *
+     * @return list<string>
+     */
+    private function publicKeys(): array
     {
-        $raw = trim((string) config('updates.public_key', ''));
-        if ($raw === '') {
+        $keys = array_values(array_filter(
+            array_map('strval', (array) config('updates.public_keys', [])),
+            static fn (string $k): bool => trim($k) !== '',
+        ));
+
+        $primary = trim((string) config('updates.public_key', ''));
+        if ($primary !== '') {
+            array_unshift($keys, $primary);
+        }
+
+        if ($keys === []) {
             throw new AppError(
                 'Ключ проверки обновлений не настроен. Доступна только ручная загрузка архива.',
                 'UPDATE_KEY_NOT_CONFIGURED',
@@ -92,26 +115,43 @@ final class ManifestVerifier
             );
         }
 
+        $pem = [];
+        foreach ($keys as $raw) {
+            $key = $this->toPem($raw);
+            if ($key !== null) {
+                $pem[] = $key;
+            }
+        }
+
+        if ($pem === []) {
+            throw new AppError('Некорректный ключ проверки обновлений.', 'UPDATE_KEY_INVALID', 503);
+        }
+
+        return $pem;
+    }
+
+    /**
+     * Нормализует любой из трёх форматов (литерал "\n", base64 DER, PEM) в PEM.
+     * Возвращает null для явно некорректного входа.
+     */
+    private function toPem(string $raw): ?string
+    {
         // .env не любит переводы строк: разрешаем и "\n" как литерал, и base64
         // DER, и уже готовый PEM — любая из трёх форм приводит к одному PEM.
         $raw = str_replace('\\n', "\n", $raw);
         if (str_contains($raw, 'BEGIN PUBLIC KEY')) {
-            $pem = $raw;
-        } else {
-            $decoded = base64_decode($raw, true);
-            if ($decoded === false || $decoded === '') {
-                throw new AppError('Некорректный ключ проверки обновлений.', 'UPDATE_KEY_INVALID', 503);
-            }
-            $pem = str_contains($decoded, 'BEGIN PUBLIC KEY')
-                ? $decoded
-                : "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($decoded), 64, "\n") . "-----END PUBLIC KEY-----\n";
+            return $raw;
         }
 
-        $key = openssl_pkey_get_public($pem);
-        if ($key === false) {
-            throw new AppError('Некорректный ключ проверки обновлений.', 'UPDATE_KEY_INVALID', 503);
+        $decoded = base64_decode($raw, true);
+        if ($decoded === false || $decoded === '') {
+            return null;
         }
 
-        return $key;
+        if (str_contains($decoded, 'BEGIN PUBLIC KEY')) {
+            return $decoded;
+        }
+
+        return "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($decoded), 64, "\n") . "-----END PUBLIC KEY-----\n";
     }
 }

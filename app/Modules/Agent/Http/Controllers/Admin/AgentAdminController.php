@@ -21,6 +21,7 @@ use Nabilet\Modules\Agent\Models\AgentAction;
 use Nabilet\Modules\Agent\Services\AgentActionService;
 use Nabilet\Modules\Agent\Support\AgentCapabilities;
 use Nabilet\Modules\Agent\Support\AgentScope;
+use Nabilet\Modules\Agent\Support\AgentSettings;
 use Nabilet\Modules\Core\Users\Support\StaffRole;
 use Nabilet\Modules\Core\Users\Models\User;
 
@@ -153,6 +154,47 @@ final class AgentAdminController extends Controller
         ]]);
     }
 
+    /**
+     * Состояние диагностического MCP-режима и данные вкладки
+     * «Подключение через API-токен».
+     */
+    public function connectionExtras(Request $request): JsonResponse
+    {
+        $enabled = AgentSettings::diagnosticMcpEnabled();
+        $enabledAt = DB::table('agent_settings')
+            ->where('key', AgentSettings::DIAGNOSTIC_MCP_ENABLED_AT)
+            ->value('value');
+
+        return response()->json(['data' => [
+            'diagnostic_mcp' => [
+                'enabled' => $enabled,
+                'enabled_at' => $enabledAt,
+                'auto_disable_after_minutes' => 60,
+                'endpoint' => url('/mcp-test'),
+                'tools' => ['ping', 'get_server_time', 'get_mcp_protocol_version'],
+            ],
+            'rest_api' => [
+                'endpoint' => url('/api/v1/agent'),
+                'openapi_url' => url('/api/v1/agent/openapi.json'),
+                'auth' => 'Authorization: Bearer <персональный токен>',
+                'rate_limit' => (string) config('agent.rest_api_rate_limit', 60) . ' запросов/мин на токен',
+            ],
+        ]]);
+    }
+
+    public function setDiagnostic(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'enabled' => ['required', 'boolean'],
+        ]);
+
+        AgentSettings::set(AgentSettings::DIAGNOSTIC_MCP_ENABLED, (bool) $validated['enabled']);
+
+        return response()->json(['data' => [
+            'enabled' => AgentSettings::diagnosticMcpEnabled(),
+        ]]);
+    }
+
     public function issueToken(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -202,11 +244,16 @@ final class AgentAdminController extends Controller
      */
     private function guardSystemRead(?\Illuminate\Contracts\Auth\Authenticatable $actor, array $abilities, User $owner): void
     {
-        if (! in_array(AgentCapabilities::SYSTEM_READ, $abilities, true)) {
+        $platformOnly = [
+            AgentCapabilities::SYSTEM_READ,
+            AgentCapabilities::TESTS_READ,
+            AgentCapabilities::TESTS_RUN,
+        ];
+        if (array_intersect($platformOnly, $abilities) === []) {
             return;
         }
         if (! StaffRole::isPlatformAdmin($actor) || ! StaffRole::isPlatformAdmin($owner)) {
-            throw AuthError::forbidden('agent:system:read');
+            throw AuthError::forbidden(implode(', ', array_intersect($platformOnly, $abilities)));
         }
     }
 

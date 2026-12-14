@@ -343,6 +343,26 @@ class YandexDiskBackupService
      */
     public function createFilesBackup(bool $deleteLocal = true, bool $encrypt = false)
     {
+        $local = $this->buildFilesArchive($encrypt);
+        $remoteDir = $this->remoteBackupsDir();
+
+        return $this->uploadToYandexDisk($local['path'], "{$remoteDir}/{$local['name']}", $deleteLocal)
+            + ['config_included' => $local['config_included']];
+    }
+
+    /**
+     * Файловый бэкап БЕЗ выгрузки на Диск: локальный архив.
+     *
+     * @return array{path: string, name: string, config_included: bool}
+     */
+    public function createFilesBackupLocal(bool $encrypt = false): array
+    {
+        return $this->buildFilesArchive($encrypt);
+    }
+
+    /** @return array{path: string, name: string, config_included: bool} */
+    private function buildFilesArchive(bool $encrypt): array
+    {
         $timestamp = date('Y-m-d_H-i-s');
         $workDir = storage_path("app/backups/files_{$timestamp}");
 
@@ -353,22 +373,22 @@ class YandexDiskBackupService
         try {
             $this->copyDirectory(storage_path('app/public'), "{$workDir}/storage_public");
             $configIncluded = $this->copyConfig($workDir, $encrypt);
+            $this->writeManifest($workDir, 'files', $configIncluded);
 
             $archivePath = "{$workDir}.zip";
             $this->createZip($workDir, $archivePath);
 
-            $uploadPath = $archivePath;
-            $remoteName = "files_{$timestamp}.zip";
+            $path = $archivePath;
+            $name = "files_{$timestamp}.zip";
             if ($encrypt) {
-                $uploadPath = $this->encryptor()->encryptFile($archivePath);
+                $path = $this->encryptor()->encryptFile($archivePath);
                 @unlink($archivePath);
-                $remoteName .= '.enc';
+                $name .= '.enc';
             }
 
-            $remoteDir = $this->remoteBackupsDir();
+            $this->assertArchiveUsable($path, 'files');
 
-            return $this->uploadToYandexDisk($uploadPath, "{$remoteDir}/{$remoteName}", $deleteLocal)
-                + ['config_included' => $configIncluded];
+            return ['path' => $path, 'name' => $name, 'config_included' => $configIncluded];
         } finally {
             $this->deleteDirectory($workDir);
         }
@@ -383,16 +403,20 @@ class YandexDiskBackupService
         $envPath = base_path('.env');
 
         if (! $encrypt || ! is_file($envPath)) {
-            file_put_contents(
+            if (file_put_contents(
                 "{$workDir}/CONFIG-NOT-INCLUDED.txt",
                 "Файл .env не включён: задайте NABILET_BACKUP_ENCRYPTION_KEY, "
                 ."чтобы копировать конфигурацию с секретами в зашифрованном архиве.\n",
-            );
+            ) === false) {
+                throw new \RuntimeException('Cannot write backup configuration notice');
+            }
 
             return false;
         }
 
-        copy($envPath, "{$workDir}/env.txt");
+        if (! copy($envPath, "{$workDir}/env.txt")) {
+            throw new \RuntimeException('Cannot copy configuration into the backup archive');
+        }
 
         return true;
     }
@@ -441,7 +465,11 @@ class YandexDiskBackupService
 
         // Бэкап файлов (storage, public uploads) и конфигурации.
         $this->copyDirectory(storage_path('app/public'), "{$backupDir}/storage_public");
-        $this->copyConfig($backupDir, $encrypt);
+        $configIncluded = $this->copyConfig($backupDir, $encrypt);
+
+        // Манифест: версия формата, тип, установка, включённые/исключённые
+        // компоненты и контрольные суммы ключевого содержимого.
+        $this->writeManifest($backupDir, 'full', $configIncluded);
 
         // Архивируем
         $archivePath = "{$backupDir}.zip";
@@ -459,7 +487,44 @@ class YandexDiskBackupService
             $name .= '.enc';
         }
 
+        $this->assertArchiveUsable($path, 'full');
+
         return ['path' => $path, 'name' => $name];
+    }
+
+    /**
+     * Записать `manifest.json` во временный каталог архива.
+     */
+    private function writeManifest(string $dir, string $type, bool $configIncluded): void
+    {
+        $checksums = [];
+        $db = "{$dir}/database.sql";
+        if ($type !== 'files' && is_file($db)) {
+            $checksums['database.sql'] = hash_file('sha256', $db) ?: 'unknown';
+        }
+        $public = "{$dir}/storage_public";
+        if (is_dir($public)) {
+            $files = 0;
+            $bytes = 0;
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($public, \FilesystemIterator::SKIP_DOTS));
+            foreach ($iterator as $item) {
+                if ($item->isFile()) {
+                    $files++;
+                    $bytes += $item->getSize();
+                }
+            }
+            $checksums['storage_public'] = ['files' => $files, 'bytes' => $bytes];
+        }
+
+        $manifest = BackupManifest::build($type);
+        $manifest = new BackupManifest($type, $manifest->createdAt, $manifest->extra + [
+            'config_included' => $configIncluded,
+            'checksums' => $checksums,
+        ]);
+
+        if (file_put_contents("{$dir}/manifest.json", $manifest->toJson() . "\n") === false) {
+            throw new \RuntimeException('Cannot write the backup manifest');
+        }
     }
 
     /**
@@ -559,6 +624,110 @@ class YandexDiskBackupService
         }
 
         return $result;
+    }
+
+    /**
+     * Скачать копию с Яндекс.Диска в локальное хранилище `storage/app/backups`.
+     *
+     * Не удаляет удалённую копию и не перезаписывает существующий локальный файл
+     * без необходимости. Проверяет размер ответа и контрольную сумму при
+     * наличии известных данных о файле.
+     *
+     * @return array{local: string, name: string, size: int, sha256: string}
+     */
+    public function downloadFromYandexDisk(string $remotePath): array
+    {
+        $token = (string) ($this->oauthToken ?? '');
+        if ($token === '') {
+            throw new \RuntimeException('YANDEX_DISK_OAUTH_TOKEN is not configured; cannot download a remote backup.');
+        }
+
+        // 1. Получить временную ссылку на скачивание.
+        $url = 'https://cloud-api.yandex.net/v1/disk/resources/download?' . http_build_query(['path' => $remotePath]);
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ["Authorization: OAuth {$token}"]);
+        $response = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $errno = curl_errno($ch);
+        curl_close($ch);
+
+        if ($errno !== 0 || $httpCode !== 200 || ! is_string($response)) {
+            throw new \RuntimeException("Failed to get a download link from Yandex Disk (HTTP {$httpCode}).");
+        }
+        $meta = json_decode($response, true);
+        $href = (string) ($meta['href'] ?? '');
+        if ($href === '') {
+            throw new \RuntimeException('Yandex Disk did not return a download link.');
+        }
+
+        $name = basename($remotePath);
+        if ($name === '' || preg_match('/^[A-Za-z0-9._-]+$/', $name) !== 1) {
+            throw new \RuntimeException('Invalid remote backup name: '.$remotePath);
+        }
+
+        $dir = storage_path('app/backups');
+        if (! is_dir($dir) && ! mkdir($dir, 0755, true) && ! is_dir($dir)) {
+            throw new \RuntimeException("Cannot create the backup directory: {$dir}");
+        }
+
+        $target = $dir . '/' . $name;
+        $tmp = $target . '.tmp';
+
+        // 2. Скачать по ссылке потоково в .tmp: память не зависит от размера
+        //    архива, а хэш считается на лету. Целевой файл не трогаем до
+        //    успешного завершения.
+        $fh = fopen($tmp, 'wb');
+        if ($fh === false) {
+            throw new \RuntimeException("Cannot open the temporary download file: {$tmp}");
+        }
+
+        $hash = hash_init('sha256');
+        $bytes = 0;
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $href);
+        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 600);
+        curl_setopt($ch, CURLOPT_WRITEFUNCTION, static function ($ch, string $data) use ($fh, $hash, &$bytes): int {
+            $length = strlen($data);
+            $written = fwrite($fh, $data);
+            if ($written === false || $written < $length) {
+                return 0; // прервать загрузку
+            }
+            hash_update($hash, $data);
+            $bytes += $length;
+
+            return $length;
+        });
+        $ok = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $errno = curl_errno($ch);
+        curl_close($ch);
+        fclose($fh);
+
+        if ($ok === false || $errno !== 0 || $httpCode !== 200) {
+            @unlink($tmp);
+
+            throw new \RuntimeException("Failed to download the remote backup (HTTP {$httpCode}).");
+        }
+
+        $sha256 = hash_final($hash);
+
+        // Перезаписываем, только если файл отсутствует или отличается (по
+        // размеру/хэшу). Иначе оставляем уже лежащую локальную копию.
+        if (is_file($target) && filesize($target) === $bytes && hash_file('sha256', $target) === $sha256) {
+            @unlink($tmp);
+        } elseif (! rename($tmp, $target)) {
+            @unlink($tmp);
+
+            throw new \RuntimeException('Failed to save the downloaded backup locally.');
+        }
+
+        return ['local' => $target, 'name' => $name, 'size' => $bytes, 'sha256' => $sha256];
     }
 
     /**
@@ -710,50 +879,123 @@ class YandexDiskBackupService
     {
         if (!is_dir($source)) return;
         
-        if (!is_dir($dest)) {
-            mkdir($dest, 0755, true);
+        if (!is_dir($dest) && !mkdir($dest, 0755, true) && !is_dir($dest)) {
+            throw new \RuntimeException("Cannot create the backup directory: {$dest}");
         }
 
         $files = scandir($source);
+        if ($files === false) {
+            throw new \RuntimeException("Cannot read the source directory: {$source}");
+        }
         foreach ($files as $file) {
             if ($file === '.' || $file === '..') continue;
-            
+
             $srcPath = "{$source}/{$file}";
             $destPath = "{$dest}/{$file}";
 
             if (is_dir($srcPath)) {
                 $this->copyDirectory($srcPath, $destPath);
-            } else {
-                copy($srcPath, $destPath);
+            } elseif (! copy($srcPath, $destPath)) {
+                // Частичная копия не должна получить статус успешной.
+                throw new \RuntimeException("Cannot copy file into the backup: {$srcPath}");
             }
         }
     }
 
     /**
-     * Создание ZIP архива
+     * Создание ZIP архива.
+     *
+     * Результат КАЖДОГО addFile и закрытия архива проверяется: partially created
+     * архив удаляется, чтобы такую копию нельзя было объявить успешной (и Later
+     * попытаться восстановить из неё).
      */
     private function createZip($source, $destination)
     {
         $zip = new \ZipArchive();
-        if (!$zip->open($destination, \ZipArchive::CREATE)) {
+        if ($zip->open($destination, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
             throw new \RuntimeException('Failed to create ZIP archive');
         }
 
         $source = realpath($source);
+        if ($source === false) {
+            $zip->close();
+            @unlink($destination);
+            throw new \RuntimeException('Failed to resolve the backup source directory');
+        }
+
         $files = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($source),
             \RecursiveIteratorIterator::LEAVES_ONLY
         );
 
-        foreach ($files as $file) {
-            if (!$file->isDir()) {
+        try {
+            foreach ($files as $file) {
+                if ($file->isDir()) {
+                    continue;
+                }
                 $filePath = $file->getRealPath();
-                $relativePath = substr($filePath, strlen($source) + 1);
-                $zip->addFile($filePath, $relativePath);
+                $relativePath = substr((string) $filePath, strlen($source) + 1);
+                if ($filePath === false || ! $zip->addFile($filePath, $relativePath)) {
+                    throw new \RuntimeException('Failed to add file to the backup archive: ' . $relativePath);
+                }
             }
+            if (! $zip->close()) {
+                throw new \RuntimeException('Failed to finalize the backup archive');
+            }
+        } catch (\Throwable $e) {
+            @$zip->close();
+            @unlink($destination);
+            throw $e;
         }
 
-        $zip->close();
+        clearstatcache(true, $destination);
+        if (! is_file($destination) || filesize($destination) <= 0) {
+            @unlink($destination);
+            throw new \RuntimeException('Backup archive is empty');
+        }
+    }
+
+    /**
+     * Проверка только что созданной копии: ZIP открывается и содержит ожидаемые
+     * компоненты. Полная проверка RestoreVerifier выполняется при восстановлении.
+     */
+    private function assertArchiveUsable(string $path, string $type): void
+    {
+        $plain = $path;
+        $tmp = null;
+        try {
+            if (str_ends_with($path, '.enc')) {
+                if (! $this->encryptor()->verifyIntegrity($path)) {
+                    throw new \RuntimeException('Encrypted backup failed its integrity check');
+                }
+                $tmp = tempnam(sys_get_temp_dir(), 'nabilet-backup-check-');
+                if ($tmp === false) {
+                    throw new \RuntimeException('Cannot create a temporary verification file');
+                }
+                $this->encryptor()->decryptToFile($path, $tmp);
+                $plain = $tmp;
+            }
+
+            $zip = new \ZipArchive();
+            if ($zip->open($plain) !== true || $zip->numFiles === 0) {
+                throw new \RuntimeException('Created backup archive is not a usable ZIP');
+            }
+            $hasManifest = $zip->locateName(BackupManifest::FILE) !== false;
+            if ($type === 'full') {
+                $sql = $zip->getFromName('database.sql');
+                if (! is_string($sql) || trim($sql) === '') {
+                    throw new \RuntimeException('Created full backup has no database.sql');
+                }
+            }
+            $zip->close();
+            if (! $hasManifest) {
+                throw new \RuntimeException('Created backup archive has no manifest');
+            }
+        } finally {
+            if ($tmp !== null && is_file($tmp)) {
+                @unlink($tmp);
+            }
+        }
     }
 
     /**
