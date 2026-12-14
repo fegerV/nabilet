@@ -35,7 +35,7 @@ export async function buy(page: Page, url: string, f: Fixture) {
     localStorage.removeItem('nabilet_admin_user')
   })
   await page.goto(`${url}/`)
-  await page.getByText(f.title, { exact: true }).first().click()
+  await page.getByRole('link', { name: `Открыть событие ${f.title}`, exact: true }).click()
   const seat = page.getByRole('button', { name: new RegExp(`ряд ${f.row}, место ${f.number},`) })
   await expect(seat).toHaveAttribute('aria-label', /свободно/)
   await seat.click()

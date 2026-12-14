@@ -353,7 +353,9 @@ final class OAuthFlowTest extends TestCase
     {
         config(['nabilet.platform_admins' => [], 'nabilet.single_tenant_admin' => false]);
         [$client, $verifier, $challenge] = $this->newClient();
-        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:tests:read mcp:tests:run');
+        // Запрос содержит и базовый scope: обычный админ получает его, а
+        // платформенные `mcp:tests:*` сервер обязан отбросить.
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:read mcp:tests:read mcp:tests:run');
         $this->login($nonce);
         $location = $this->approve($nonce, $params);
         parse_str((string) parse_url($location, PHP_URL_QUERY), $query);

@@ -171,7 +171,12 @@ final class TestRunStore
             if (is_array($node)) {
                 $out = [];
                 foreach ($node as $key => $child) {
-                    $out[$key] = $walk($child);
+                    // Значение секретного КЛЮЧА не маскируется по формату: в
+                    // `['token' => 'super-secret']` нет ни адреса, ни телефона,
+                    // и scrubText оставляет строку как есть.
+                    $out[$key] = is_string($key) && preg_match('/token|secret|password|api_key|private_key/i', $key) === 1
+                        ? '[redacted]'
+                        : $walk($child);
                 }
 
                 return $out;
@@ -186,7 +191,10 @@ final class TestRunStore
     /** Сколько запусков создано за последние `$seconds` секунд. */
     public static function countCreatedWithin(int $seconds): int
     {
-        $since = now()->subSeconds(max(1, $seconds))->toIso8601String();
+        if ($seconds <= 0) {
+            return 0;
+        }
+        $since = now()->subSeconds($seconds)->toIso8601String();
         $count = 0;
         foreach (self::all(200) as $run) {
             if ((string) ($run['created_at'] ?? '') >= $since) {
