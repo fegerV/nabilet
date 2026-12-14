@@ -444,6 +444,10 @@ jobs:
   phpunit:
     name: PHP test suite
     runs-on: ubuntu-latest
+    # The suite normally finishes in a few minutes. A hard job cap keeps a
+    # single blocked test from burning the runner's whole 6-hour ceiling and
+    # hiding which test hung (see the --debug/--log-events-text step below).
+    timeout-minutes: 45
 
     services:
       mysql:
@@ -531,14 +535,22 @@ jobs:
         # JUnit-лог всегда пишется рядом: если свит упал, следующий шаг
         # публикует его артефактом — по нему видно, какой тест и почему,
         # не открывая лог джобы.
-        run: php vendor/bin/phpunit --log-junit phpunit-junit.xml
+        #
+        # `--debug` печатает имя КАЖДОГО теста до его запуска, а
+        # `--log-events-text` пишет тот же поток в файл. Если прогон повиснет,
+        # последняя строка назовёт зависший тест без повторного запуска.
+        # `timeout` (coreutils) превращает бесконечное зависание в ошибку
+        # шага: без него прогон занял живые 6 часов до лимита GitHub.
+        run: timeout 1800 php vendor/bin/phpunit --debug --log-events-text phpunit-events.log --log-junit phpunit-junit.xml
 
-      - name: Publish the JUnit log on failure
+      - name: Publish the test diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: phpunit-junit
-          path: phpunit-junit.xml
+          name: phpunit-diagnostics
+          path: |
+            phpunit-junit.xml
+            phpunit-events.log
           if-no-files-found: ignore
 
       # Лог джобы закрыт правами (read-only clone не авторизован), поэтому

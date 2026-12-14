@@ -100,6 +100,8 @@ final class RestoreEndToEndTest extends TestCase
         $this->writeMedia($media);
         $shaBefore = hash_file('sha256', $this->mediaPath());
 
+        try {
+        $this->commitFixtures();
         $backup = app(YandexDiskBackupService::class)->createFullBackupLocal(false);
         $this->createdBackups[] = $backup['name'];
 
@@ -126,16 +128,21 @@ final class RestoreEndToEndTest extends TestCase
             ->where('trigger_schema', DB::connection()->getDatabaseName())
             ->pluck('trigger_name')->all();
         $this->assertContains('trg_schema_version_lifecycle_guard', $triggers, 'триггер схемы зала должен пережить накат');
+        } finally {
+            $this->resetDatabaseForNextTest();
+        }
     }
 
     public function test_database_only_backup_keeps_current_files_and_files_only_backup_keeps_current_database(): void
     {
+        try {
         [$organizationId, $eventId, , $inventoryItemId] = $this->seedSellableSeat(available: 1);
         $order = $this->paidOrder($organizationId, $inventoryItemId, 'buyer-e2e-2@example.test');
         app(TicketService::class)->issueTicketsForOrder($order->fresh());
         $original = str_repeat('KEEP-FILES-', 64);
         $this->writeMedia($original);
 
+        $this->commitFixtures();
         $dbBackup = app(YandexDiskBackupService::class)->createFullBackupLocal(false);
         $this->createdBackups[] = $dbBackup['name'];
         // db-режим использует database.sql из полного архива — это тот же путь,
@@ -153,15 +160,20 @@ final class RestoreEndToEndTest extends TestCase
         $this->assertFalse($result['restored_database']);
         $this->assertSame('MUTATED AFTER FILES BACKUP', DB::table('events')->where('id', $eventId)->value('title'));
         $this->assertSame($original, (string) file_get_contents($this->mediaPath()));
+        } finally {
+            $this->resetDatabaseForNextTest();
+        }
     }
 
     public function test_wrong_key_and_corrupt_archive_are_rejected_without_writing(): void
     {
+        try {
         [$organizationId, , , $inventoryItemId] = $this->seedSellableSeat(available: 1);
         $this->paidOrder($organizationId, $inventoryItemId, 'buyer-e2e-3@example.test');
         $media = str_repeat('PROTECTED-', 64);
         $this->writeMedia($media);
 
+        $this->commitFixtures();
         Config::set('nabilet.backup.encryption_key', 'enc-test-key-0123456789abcdef');
         $backup = app(YandexDiskBackupService::class)->createFullBackupLocal(true);
         $this->createdBackups[] = $backup['name'];
@@ -200,6 +212,38 @@ final class RestoreEndToEndTest extends TestCase
         } catch (\Throwable) {
             $this->assertSame($media, (string) file_get_contents($this->mediaPath()));
         }
+        } finally {
+            $this->resetDatabaseForNextTest();
+        }
+    }
+
+    /**
+     * Commit the fixture rows before the dump/restore.
+     *
+     * `mysqldump` cannot see rows that are still inside an open transaction,
+     * and the external `mysql` restore issues DDL that waits for the metadata
+     * lock the open RefreshDatabase transaction holds. MySQL's default
+     * lock_wait_timeout is effectively unlimited, so that wait froze PHPUnit
+     * for hours on CI (where the mysql client exists) while it stayed invisible
+     * locally (where the client is absent and the test skipped).
+     */
+    private function commitFixtures(): void
+    {
+        while (DB::transactionLevel() > 0) {
+            DB::commit();
+        }
+    }
+
+    /**
+     * Rebuild a clean schema after a test that committed its work.
+     *
+     * Committing disables RefreshDatabase's rollback, so without a rebuild the
+     * next test would inherit the restored data.
+     */
+    private function resetDatabaseForNextTest(): void
+    {
+        $this->commitFixtures();
+        $this->artisan('migrate:fresh', ['--force' => true]);
     }
 
     private function paidOrder(int $organizationId, int $inventoryItemId, string $email): object
