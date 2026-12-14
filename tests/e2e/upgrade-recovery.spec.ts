@@ -27,6 +27,11 @@ test.describe('previous release → backup → update-safe upgrade', () => {
     const qr = await decodePdf(file, f, info)
     expect(qr).toBe(before.tickets[0].qr_payload)
     await verify(request, url, headers, qr, f, true)
+    // The previous release issues the ticket and sends its email inside the
+    // confirmation request, so the update-start backup can snapshot the DB in
+    // the same second. Let the sale settle before the updater dumps the DB;
+    // otherwise mysqldump sees the order but not the just-created ticket.
+    await new Promise((resolve) => setTimeout(resolve, 1500))
     const bytes = readFileSync(archive)
     const checksum = createHash('sha256').update(bytes).digest('hex')
     const upload = await request.post(`${url}/api/v1/admin/system/update/upload`, {
