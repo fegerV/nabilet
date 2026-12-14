@@ -79,6 +79,10 @@ class StatusCheckConstraintsTest extends TestCase
 
     public function test_the_database_rejects_an_inventory_status_outside_the_dictionary(): void
     {
+        if (! $this->mysqlSupportsCheckConstraints()) {
+            $this->markTestSkipped('MySQL < 8.0.16 does not enforce CHECK constraints (degraded mode, AUD-019).');
+        }
+
         [, , , $inventoryItemId] = $this->seedSellableSeat(available: 5);
 
         $this->expectException(QueryException::class);
@@ -92,6 +96,10 @@ class StatusCheckConstraintsTest extends TestCase
      */
     public function test_the_database_rejects_an_event_status_the_backend_never_had(): void
     {
+        if (! $this->mysqlSupportsCheckConstraints()) {
+            $this->markTestSkipped('MySQL < 8.0.16 does not enforce CHECK constraints (degraded mode, AUD-019).');
+        }
+
         $this->expectException(QueryException::class);
 
         $this->seedEvent('finished');
@@ -110,6 +118,10 @@ class StatusCheckConstraintsTest extends TestCase
      */
     public function test_the_database_rejects_sold_out_as_an_event_status(): void
     {
+        if (! $this->mysqlSupportsCheckConstraints()) {
+            $this->markTestSkipped('MySQL < 8.0.16 does not enforce CHECK constraints (degraded mode, AUD-019).');
+        }
+
         $this->expectException(QueryException::class);
 
         $this->seedEvent('sold_out');

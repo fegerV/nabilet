@@ -217,6 +217,10 @@ class PaymentProviderVocabularyTest extends TestCase
     #[DataProvider('providerStatusProvider')]
     public function test_get_payment_maps_into_the_payment_vocabulary(string $remoteStatus): void
     {
+        if (! $this->mysqlSupportsCheckConstraints()) {
+            $this->markTestSkipped('MySQL < 8.0.16 has no information_schema.CHECK_CONSTRAINTS (degraded mode, AUD-019).');
+        }
+
         Http::fake([
             '*/payments/yk-map-*' => Http::response([
                 'id' => 'yk-map-1',

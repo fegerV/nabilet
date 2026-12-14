@@ -38,4 +38,27 @@ abstract class TestCase extends BaseTestCase
 
         config(['nabilet.storefront.shell_path' => base_path('tests/Fixtures/storefront-shell.html')]);
     }
+
+    /**
+     * MySQL 8.0.16+ (и MariaDB 10.2+) исполняют CHECK-ограничения; на
+     * MySQL 5.7 они парсятся, но не применяются (degraded-режим AUD-019).
+     * Тесты, проверяющие отказ СУБД на CHECK, должны пропускаться на 5.7.
+     */
+    protected function mysqlSupportsCheckConstraints(): bool
+    {
+        try {
+            $row = \Illuminate\Support\Facades\DB::selectOne('SELECT VERSION() AS v');
+        } catch (\Throwable $e) {
+            return false;
+        }
+
+        $version = (string) ($row->v ?? '');
+        $numeric = preg_replace('/[^0-9.].*/', '', $version);
+
+        if (stripos($version, 'mariadb') !== false) {
+            return version_compare($numeric, '10.2.0', '>=');
+        }
+
+        return version_compare($numeric, '8.0.16', '>=');
+    }
 }

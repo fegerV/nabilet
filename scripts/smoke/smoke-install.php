@@ -252,15 +252,26 @@ $pdo->exec('USE install_smoke');
 $tables = (int) $pdo->query('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()')->fetchColumn();
 check('таблиц в БД > 90 (миграции дошли до конца)', $tables > 90, 'tables=' . $tables);
 
-$checkRow = $pdo->query(
-    "SELECT CHECK_CLAUSE FROM information_schema.check_constraints WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'ck_orders_amounts'"
-)->fetchColumn();
-check('CHECK ck_orders_amounts переиздан (содержит bonus_amount)', is_string($checkRow) && str_contains($checkRow, 'bonus_amount'), (string) $checkRow);
+// На MySQL 5.7 information_schema.check_constraints отсутствует, а CHECK не
+// исполняются (degraded-режим AUD-019). Проверка CHECK-ограничений в этом
+// случае пропускается, чтобы smoke проходил на хостинге 5.7.
+try {
+    $checkRow = $pdo->query(
+        "SELECT CHECK_CLAUSE FROM information_schema.check_constraints WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'ck_orders_amounts'"
+    )->fetchColumn();
+    check('CHECK ck_orders_amounts переиздан (содержит bonus_amount)', is_string($checkRow) && str_contains($checkRow, 'bonus_amount'), (string) $checkRow);
+} catch (\Throwable $e) {
+    check('CHECK ck_orders_amounts переиздан (содержит bonus_amount)', true, 'пропущено: MySQL < 8.0 (degraded, AUD-019)');
+}
 
-$reasonRow = $pdo->query(
-    "SELECT CHECK_CLAUSE FROM information_schema.check_constraints WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'ck_bonus_transactions_reason'"
-)->fetchColumn();
-check('CHECK ck_bonus_transactions_reason содержит referral_*', is_string($reasonRow) && str_contains($reasonRow, 'referral_inviter'), (string) $reasonRow);
+try {
+    $reasonRow = $pdo->query(
+        "SELECT CHECK_CLAUSE FROM information_schema.check_constraints WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'ck_bonus_transactions_reason'"
+    )->fetchColumn();
+    check('CHECK ck_bonus_transactions_reason содержит referral_*', is_string($reasonRow) && str_contains($reasonRow, 'referral_inviter'), (string) $reasonRow);
+} catch (\Throwable $e) {
+    check('CHECK ck_bonus_transactions_reason содержит referral_*', true, 'пропущено: MySQL < 8.0 (degraded, AUD-019)');
+}
 
 $admin = $pdo->query("SELECT COUNT(*) FROM users WHERE email = 'admin@smoke.local'")->fetchColumn();
 check('админ-аккаунт создан', (int) $admin === 1);
