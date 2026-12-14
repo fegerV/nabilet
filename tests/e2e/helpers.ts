@@ -46,9 +46,18 @@ export async function buy(page: Page, url: string, f: Fixture) {
   await page.getByRole('textbox', { name: 'E-mail', exact: true }).fill('buyer@example.test')
   await page.getByRole('textbox', { name: 'E-mail ещё раз', exact: true }).fill('buyer@example.test')
   await page.getByLabel('Согласен с офертой и правилами посещения').check()
+  const payment = page.waitForResponse(r => r.request().method() === 'POST'
+    && new URL(r.url()).pathname.endsWith('/api/v1/payments')).catch(() => null)
   const demo = page.waitForResponse(r => r.url().includes('/api/v1/payments/demo-pay'))
   await page.getByRole('button', { name: /^Оплатить/ }).click()
-  expect((await demo).ok()).toBeTruthy()
+  // Surface the real HTTP status and body instead of a bare `.ok()` failure:
+  // an opaque assertion hid why the demo simulator refused the payment.
+  const demoResponse = await demo
+  if (!demoResponse.ok()) {
+    const paymentResponse = await payment
+    const paymentBody = paymentResponse ? (await paymentResponse.text()).slice(0, 1500) : 'нет ответа /payments'
+    throw new Error(`demo-pay failed: ${demoResponse.status()} ${demoResponse.statusText()} body=${(await demoResponse.text()).slice(0, 2000)}; /payments=${paymentResponse?.status() ?? 'n/a'} ${paymentBody}`)
+  }
   const done = page.getByRole('heading', { name: 'Оплата прошла', exact: true })
   await expect(done).toBeVisible()
   await done.locator('..').getByRole('link', { name: 'Мои билеты', exact: true }).click()
