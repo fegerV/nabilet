@@ -17,6 +17,7 @@ use Nabilet\Modules\OAuth\Support\OAuthAuthorizationService;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
 use Nabilet\Modules\OAuth\Support\OAuthScopeService;
+use Nabilet\Core\Support\Sha256Hex;
 use Nabilet\Modules\OAuth\Support\OAuthTokenService;
 
 /**
@@ -54,7 +55,15 @@ final class OAuthTokenController extends Controller
                 'grant_type' => $grant, 'error' => 'invalid_client',
             ], $request);
 
-            return $this->error('invalid_client', 'Unknown client.');
+            return $this->error('invalid_client', 'Unknown client.', 401);
+        }
+
+        if (! $this->verifyClientSecret($request, $client)) {
+            OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
+                'grant_type' => $grant, 'error' => 'invalid_client',
+            ], $request);
+
+            return $this->error('invalid_client', 'Client authentication failed.', 401);
         }
 
         $resource = trim((string) $request->input('resource', ''));
@@ -204,6 +213,40 @@ final class OAuthTokenController extends Controller
         ], $request);
 
         return $this->noStore($issued);
+    }
+
+    /** Проверка секрета клиента для client_secret_post / client_secret_basic. */
+    private function verifyClientSecret(Request $request, \Nabilet\Modules\OAuth\Models\OAuthClient $client): bool
+    {
+        $method = (string) $client->token_endpoint_auth_method;
+        if ($method === 'none') {
+            return true;
+        }
+
+        $secret = '';
+        if ($method === 'client_secret_post') {
+            $secret = trim((string) $request->input('client_secret', ''));
+        } elseif ($method === 'client_secret_basic') {
+            $header = (string) $request->header('Authorization', '');
+            if (str_starts_with($header, 'Basic ')) {
+                $decoded = base64_decode(substr($header, 6), true);
+                if (is_string($decoded) && str_contains($decoded, ':')) {
+                    [$user, $pass] = explode(':', $decoded, 2);
+                    if (hash_equals((string) $user, (string) $client->client_id)) {
+                        $secret = (string) $pass;
+                    }
+                }
+            }
+        } else {
+            // Неподдерживаемый метод аутентификации — отклоняем.
+            return false;
+        }
+
+        if ($secret === '' || $client->client_secret_hash === null) {
+            return false;
+        }
+
+        return hash_equals((string) $client->client_secret_hash, Sha256Hex::of($secret));
     }
 
     private function error(string $error, string $description, int $status = 400): JsonResponse

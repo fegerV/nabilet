@@ -385,6 +385,28 @@ final class OAuthFlowTest extends TestCase
         $this->mcp($token, 'tools/list', [])->assertOk();
     }
 
+    public function test_authorization_request_status_is_exchanged_after_token_exchange(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+
+        $nonceHash = \Nabilet\Core\Support\Sha256Hex::of($nonce);
+        $before = \Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest::query()
+            ->where('nonce_hash', $nonceHash)->first();
+        $this->assertNotNull($before);
+        $this->assertSame(\Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest::STATUS_CODE_ISSUED, $before->status);
+
+        $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk();
+
+        $after = \Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest::query()
+            ->where('nonce_hash', $nonceHash)->first();
+        $this->assertNotNull($after);
+        $this->assertSame(\Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest::STATUS_EXCHANGED, $after->status);
+    }
+
     /** @return array{0: array<string, mixed>, 1: string, 2: string} */
     private function newClient(): array
     {
