@@ -7,6 +7,7 @@ namespace Nabilet\Modules\Updater\Services;
 use Illuminate\Contracts\Foundation\MaintenanceMode;
 use Illuminate\Foundation\Http\MaintenanceModeBypassCookie;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Nabilet\Core\Errors\AppError;
 
 /** Read-only probes of the actual web runtime; never follows a redirect with credentials. */
@@ -22,9 +23,16 @@ final class UpdateHttpVerifier
         $headers = ['Cache-Control' => 'no-cache'];
         $maintenance = app(MaintenanceMode::class);
         if ($maintenance->active()) {
-            $secret = (string) ($maintenance->data()['secret'] ?? '');
+            $data = $maintenance->data();
+            $secret = (string) ($data['secret'] ?? '');
             if ($secret === '') {
-                throw new AppError('Не настроен безопасный доступ проверки в режиме обслуживания.', 'UPDATE_HTTP_PROBE_UNAVAILABLE', 503);
+                // Updaters up to 1.17.2 activate maintenance without a bypass
+                // secret; the old updater's probe did not need one. Add a secret
+                // to the active payload instead of failing the update: the site
+                // stays in maintenance, and only this updater can enter it.
+                $secret = Str::random(40);
+                $data['secret'] = $secret;
+                $maintenance->activate($data);
             }
             $headers['Cookie'] = 'laravel_maintenance=' . rawurlencode((string) MaintenanceModeBypassCookie::create($secret)->getValue());
         }
