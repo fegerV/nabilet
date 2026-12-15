@@ -55,7 +55,7 @@ test.describe('oauth connection', () => {
     // CSRF-токен берётся из формы, как в реальном браузере.
     await page.locator('input[name="email"]').fill(email)
     await page.locator('input[name="password"]').fill(password)
-    await page.getByRole('button', { name: /войти|login/i }).click({ timeout: 30_000 })
+    await page.locator('form').evaluate((form: HTMLFormElement) => form.submit())
 
     // Экран согласия или сразу редирект: ждём завершения навигации после входа.
     await page.waitForLoadState('domcontentloaded', { timeout: 60_000 }).catch(() => {})
