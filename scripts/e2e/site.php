@@ -81,26 +81,26 @@ if ($action === 'seed') {
         throw new RuntimeException('Full backup ZIP is missing or unreadable');
     }
     $dump = $zip->getFromName('database.sql');
-    if (! is_string($dump) || ! str_contains($dump, 'INSERT INTO `tickets`') || ! str_contains($dump, 'INSERT INTO `orders`')) {
+    // `tickets` is a VIEW over order_items (rows with ticket_number), so a
+    // mysqldump never contains INSERT INTO `tickets` -- only the view DDL. The
+    // sold ticket's physical row lives in order_items, so check that base table
+    // together with its order.
+    $hasTickets = is_string($dump) && str_contains($dump, 'INSERT INTO `order_items`');
+    $hasOrders = is_string($dump) && str_contains($dump, 'INSERT INTO `orders`');
+    if (! $hasTickets || ! $hasOrders) {
         $withData = [];
         if (is_string($dump) && preg_match_all('/INSERT INTO `([^`]+)`/', $dump, $m) > 0) {
             $withData = array_values(array_unique($m[1]));
         }
 
         throw new RuntimeException(sprintf(
-            'Full backup does not contain sold tickets and orders (db=%s, live tickets=%d orders=%d, dump_bytes=%d, has_tickets=%d has_orders=%d, ticket_type=%s, has_create_tickets=%d, has_create_orders=%d, file=%s, tables_with_data=%s)',
+            'Full backup does not contain the sold order and ticket rows (db=%s, live tickets=%d orders=%d, dump_bytes=%d, has_order_items=%d has_orders=%d, file=%s, tables_with_data=%s)',
             (string) DB::connection()->getDatabaseName(),
             DB::table('tickets')->count(),
             DB::table('orders')->count(),
             is_string($dump) ? strlen($dump) : -1,
-            is_string($dump) && str_contains($dump, 'INSERT INTO `tickets`') ? 1 : 0,
-            is_string($dump) && str_contains($dump, 'INSERT INTO `orders`') ? 1 : 0,
-            (string) DB::table('information_schema.tables')
-                ->where('table_schema', DB::connection()->getDatabaseName())
-                ->where('table_name', 'tickets')
-                ->value('table_type'),
-            is_string($dump) && str_contains($dump, 'CREATE TABLE `tickets`') ? 1 : 0,
-            is_string($dump) && str_contains($dump, 'CREATE TABLE `orders`') ? 1 : 0,
+            $hasTickets ? 1 : 0,
+            $hasOrders ? 1 : 0,
             basename($file),
             implode(',', $withData),
         ));
