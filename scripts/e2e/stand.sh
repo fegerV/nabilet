@@ -63,6 +63,7 @@ for kind in current previous; do
   done
   test "$ready" = 1
   php scripts/smoke/smoke-install.php > "$RUNNER_TEMP/$kind-install.log" 2>&1
+  sed -i '/^TRUSTED_PROXIES=/d' "$E2E_SITE_ROOT/.env"
   cat >> "$E2E_SITE_ROOT/.env" <<'ENV'
 
 APP_ENV=testing
