@@ -16,7 +16,10 @@ $base = __DIR__;
 $path = rawurldecode((string) (parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/'));
 
 // 1. Dotfiles (FilesMatch "^\.")
-if ($path !== '/' && (str_starts_with($path, '.') || str_contains($path, '/.'))) {
+// /.well-known/* is explicitly allowed by the shipped .htaccess (OAuth
+// discovery, maintenance probes); every other dot-segment is a 403.
+$isWellKnown = preg_match('#^/\.well-known/oauth-(protected-resource|authorization-server)(/.*)?$#', $path) === 1;
+if (! $isWellKnown && $path !== '/' && (str_starts_with($path, '.') || str_contains($path, '/.'))) {
     http_response_code(403);
     exit('Forbidden');
 }
