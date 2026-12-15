@@ -57,11 +57,13 @@ class YandexDiskBackupService
      */
     public static function buildDumpCommand(string $credentialsFile, string $database, string $backupPath): string
     {
-        // Флагов таймаута здесь нет намеренно: `--connect-timeout` на клиенте
-        // mysqldump в CI превращал рабочий дамп в «connection error» (выход 7),
-        // а от зависания дамп защищён `--single-transaction` — он не берёт
-        // табличные блокировки. Ожидание metadata lock — риск НАКАТА, и его
-        // предел стоит там (`buildRestoreCommand()`).
+        // Флагов таймаута здесь нет намеренно. Добавленный «на всякий случай»
+        // `--connect-timeout` сломал рабочий дамп в CI: коммит с ним дал
+        // `mysqldump exited with 7` в трёх сценариях RestoreEndToEndTest, а
+        // предыдущий коммит с тем же job был зелёным. От зависания дамп защищён
+        // `--single-transaction` — он не берёт табличных блокировок. Ожидание
+        // metadata lock — риск НАКАТА, и его предел стоит там
+        // (`buildRestoreCommand()`).
         return sprintf(
             'mysqldump --defaults-extra-file=%s --single-transaction --routines --triggers %s > %s',
             escapeshellarg($credentialsFile),
