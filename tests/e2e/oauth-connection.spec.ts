@@ -57,8 +57,12 @@ test.describe('oauth connection', () => {
     await page.locator('input[name="password"]').fill(password)
     await page.getByRole('button', { name: /войти|login/i }).click()
 
-    // Экран согласия или сразу редирект.
+    // Экран согласия или сразу редирект (ожидаем появления одного из двух состояний).
     const approve = page.getByRole('button', { name: /разрешить|approve|allow/i })
+    await Promise.race([
+      page.waitForURL(new RegExp(redirectUri.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), { timeout: 30_000 }),
+      approve.waitFor({ state: 'visible', timeout: 30_000 }),
+    ]).catch(() => {})
     if (await approve.isVisible().catch(() => false)) {
       await approve.click()
     }
