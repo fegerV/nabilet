@@ -54,7 +54,9 @@ test.describe('oauth connection', () => {
     const loginRes = await request.post(`${baseUrl}/oauth/authorize/login`, {
       form: { _token: loginCsrf, nonce: loginNonce, email, password },
     })
-    expect(loginRes.ok()).toBeTruthy()
+    if (!loginRes.ok()) {
+      throw new Error(`login failed: ${loginRes.status()} ${await loginRes.text()}`)
+    }
     const consentHtml = await loginRes.text()
     expect(consentHtml).toContain('Разрешить')
     const consentCsrf = extract(consentHtml, '_token')
