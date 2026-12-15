@@ -100,24 +100,40 @@ jobs:
             echo "::warning::Манифест будет без подписи: доступна только ручная загрузка архива."
           fi
 
-      - name: Build ZIP, SHA-256 and manifest
+      - name: Build ZIPs, SHA-256 and manifests
         shell: bash
         run: |
           set -e
           mkdir -p release-artifacts
+          # Two archives from the SAME commit and the SAME tree: the install ZIP
+          # (root release.json, cron.php, README-INSTALL.txt) and the update-safe
+          # ZIP (config/release.json, no cron.php/README) that older updaters
+          # accept. Distinct names make it impossible to publish the wrong one.
           php scripts/build-hosting-zip.php \
             --version=${{ steps.version.outputs.value }} \
             --output-dir=release-artifacts
+          mv release-artifacts/manifest.json release-artifacts/manifest-host.json
+          php scripts/build-hosting-zip.php \
+            --version=${{ steps.version.outputs.value }} \
+            --update-safe \
+            --output-dir=release-artifacts
+          mv release-artifacts/manifest.json release-artifacts/manifest-update.json
+          # manifest.json stays the hosting manifest: it is the file the feed and
+          # the smoke/browser jobs consume.
+          cp release-artifacts/manifest-host.json release-artifacts/manifest.json
+          ls -lh release-artifacts
 
-      - name: Verify the built archive before any publication
+      - name: Verify the built archives before any publication
         shell: bash
         run: |
           set -e
-          ls -lh release-artifacts
-          php tools/verify-release-artifact.php \
-            --manifest=release-artifacts/manifest.json \
-            --expected-version=${{ steps.version.outputs.value }} \
-            --expected-commit="$GITHUB_SHA"
+          for M in manifest-host.json manifest-update.json; do
+            echo "Verifying $M"
+            php tools/verify-release-artifact.php \
+              --manifest="release-artifacts/$M" \
+              --expected-version=${{ steps.version.outputs.value }} \
+              --expected-commit="$GITHUB_SHA"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
@@ -166,7 +182,7 @@ jobs:
             --expected-version=${{ needs.package.outputs.version }} \
             --expected-commit="$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/site"
-          unzip -q "$RUNNER_TEMP/release-artifact"/*.zip -d "$RUNNER_TEMP/site"
+          unzip -q "$RUNNER_TEMP/release-artifact/nabilet-hosting-"*.zip -d "$RUNNER_TEMP/site"
           test -f "$RUNNER_TEMP/site/public_html/index.php"
           test -f "$RUNNER_TEMP/site/vendor/autoload.php"
           test ! -e "$RUNNER_TEMP/site/.env"
@@ -273,7 +289,7 @@ jobs:
             --expected-version=${{ needs.package.outputs.version }} \
             --expected-commit="$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/site"
-          unzip -q "$RUNNER_TEMP/release-artifact"/*.zip -d "$RUNNER_TEMP/site"
+          unzip -q "$RUNNER_TEMP/release-artifact/nabilet-hosting-"*.zip -d "$RUNNER_TEMP/site"
           cp scripts/smoke/router-smoke.php "$RUNNER_TEMP/site/public_html/router-smoke.php"
           php scripts/smoke/db-setup-smoke.php
           mysql -h 127.0.0.1 -P 3307 -uroot -prootpass -e "SET GLOBAL log_bin_trust_function_creators = 1;"
@@ -356,17 +372,20 @@ jobs:
             exit 1
           fi
 
-      - name: Final verification of the ZIP to be published
+      - name: Final verification of the ZIPs to be published
         shell: bash
         env:
           VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -e
-          php tools/verify-release-artifact.php \
-            --manifest="$RUNNER_TEMP/release-artifact/manifest.json" \
-            --expected-version="$VERSION" \
-            --expected-commit="$GITHUB_SHA" \
-            --public-key="$PUBLIC_KEY" $CHECK_SIGNATURE
+          for M in manifest-host.json manifest-update.json; do
+            echo "Verifying $M (signature required)"
+            php tools/verify-release-artifact.php \
+              --manifest="$RUNNER_TEMP/release-artifact/$M" \
+              --expected-version="$VERSION" \
+              --expected-commit="$GITHUB_SHA" \
+              --public-key="$PUBLIC_KEY" $CHECK_SIGNATURE
+          done
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

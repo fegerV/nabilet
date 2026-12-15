@@ -84,6 +84,24 @@
 - Скачивание: только HTTPS, allowlist хоста, без редиректов на другой хост, таймаут
   15 с, лимит 64 МБ. Текущий архив ~16,6 МБ, закладываем минимум 3× на диске.
 
+### Два архива из одного коммита
+
+Установочный и update-safe архив различаются составом корневых файлов
+(`cron.php`/`README-INSTALL.txt` и расположением `release.json`), поэтому имена
+различаются с первого взгляда:
+
+```bash
+php scripts/build-hosting-zip.php --version=1.17.7 --output-dir=releases
+php scripts/build-hosting-zip.php --version=1.17.7 --update-safe --output-dir=releases
+```
+
+Первая команда даёт `nabilet-hosting-v1.17.7-<stamp>.zip` и `manifest.json`,
+вторая — `nabilet-update-safe-v1.17.7-<stamp>.zip` и свой `manifest.json`
+(он публикуется как `manifest-update.json`). Оба манифеста содержат `commit_sha`
+и подпись; сборка без `NABILET_UPDATE_PRIVATE_KEY`/`NABILET_UPDATE_PRIVATE_KEY_PEM`
+пишет `signature: ""`, и такой релиз публиковать нельзя — установка с настроенным
+публичным ключом его отклонит.
+
 ## 4. Состояния обновления
 
 Хранится в таблице `system_updates` + дублируется в `storage/framework/updates/<id>.json`
