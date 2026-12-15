@@ -35,6 +35,7 @@ final class ReleaseExtractor
     /** В docroot обновляем только код входа и собранные ассеты. */
     private const PUBLIC_HTML_FILES = [
         'index.php', '.htaccess', '.user.ini', 'robots.txt', 'favicon.svg', 'installer-tailwind.js',
+        'maintenance.php', 'emergency-restore.php',
     ];
     private const PUBLIC_HTML_DIRS = ['assets'];
 

@@ -70,6 +70,7 @@ SESSION_SECURE_COOKIE=true
 PAYMENT_DEMO_MODE=true
 MAIL_MAILER=log
 QUEUE_CONNECTION=database
+TRUSTED_PROXIES=127.0.0.1
 ENV
   # The pinned 1.17.2 installer does not write a QR signing key; without one
   # ticket issuance fails 500 QR_SECRET_NOT_CONFIGURED. Give both stands a
