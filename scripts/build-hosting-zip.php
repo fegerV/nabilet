@@ -477,7 +477,12 @@ try {
         nabilet_build_assert_safe($file, $devPackages);
     }
 
-    $zipPath = $outputDir . '/nabilet-hosting-v' . $version . '-' . gmdate('Ymd-His') . '.zip';
+    // Имена двух архивов обязаны различаться без открытия ZIP: установочный и
+    // update-safe содержат разный набор корневых файлов (cron.php/README и
+    // расположение release.json), и перепутать их при публикации слишком легко,
+    // если оба называются `nabilet-hosting-...`.
+    $prefix = $options['update-safe'] ? 'nabilet-update-safe' : 'nabilet-hosting';
+    $zipPath = $outputDir . '/' . $prefix . '-v' . $version . '-' . gmdate('Ymd-His') . '.zip';
     $zip = new ZipArchive();
     if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
         throw new RuntimeException("Не удалось создать ZIP: {$zipPath}");
