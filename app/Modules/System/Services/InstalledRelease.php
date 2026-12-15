@@ -20,6 +20,13 @@ final class InstalledRelease
 {
     public const FILE = 'release.json';
 
+    /**
+     * Update-safe archives carry the identity under config/ instead of the
+     * root: updaters up to 1.17.2 reject unknown root files and would refuse
+     * the whole archive. Both locations are valid.
+     */
+    public const FALLBACK_FILE = 'config/release.json';
+
     /** @return array{version: string, commit: string, build_date: string, channel: string} */
     public function identity(?string $root = null): array
     {
@@ -37,6 +44,9 @@ final class InstalledRelease
     public function read(string $dir): ?array
     {
         $path = $dir . '/' . self::FILE;
+        if (! is_file($path)) {
+            $path = $dir . '/' . self::FALLBACK_FILE;
+        }
         if (! is_file($path)) {
             return null;
         }

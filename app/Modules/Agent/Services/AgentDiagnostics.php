@@ -383,7 +383,7 @@ final class AgentDiagnostics
             'commit_sha' => $release['commit'],
             'build_date' => $release['build_date'],
             'channel' => $release['channel'],
-            'release_json_present' => is_file(base_path(InstalledRelease::FILE)),
+            'release_json_present' => is_file(base_path(InstalledRelease::FILE)) || is_file(base_path(InstalledRelease::FALLBACK_FILE)),
             'identified' => $release['commit'] !== '',
             'note' => $release['commit'] === ''
                 ? 'Коммит не определён (легас-архив без release.json) — версия сама по себе не доказывает сборку.'
