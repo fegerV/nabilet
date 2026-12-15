@@ -153,7 +153,7 @@ final class OAuthAuthorizeController extends Controller
             'transaction_id' => self::transactionId($nonce),
         ], $request);
 
-        return redirect('/oauth/authorize?nonce=' . urlencode($nonce));
+        return redirect(rtrim((string) config('app.url', ''), '/') . '/oauth/authorize?nonce=' . urlencode($nonce));
     }
 
     public function decide(Request $request): \Illuminate\Http\Response|RedirectResponse

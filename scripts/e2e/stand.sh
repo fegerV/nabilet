@@ -63,6 +63,7 @@ for kind in current previous; do
   done
   test "$ready" = 1
   php scripts/smoke/smoke-install.php > "$RUNNER_TEMP/$kind-install.log" 2>&1
+  sed -i '/^TRUSTED_PROXIES=/d' "$E2E_SITE_ROOT/.env"
   cat >> "$E2E_SITE_ROOT/.env" <<'ENV'
 
 APP_ENV=testing
@@ -70,6 +71,7 @@ SESSION_SECURE_COOKIE=true
 PAYMENT_DEMO_MODE=true
 MAIL_MAILER=log
 QUEUE_CONNECTION=database
+TRUSTED_PROXIES=127.0.0.1
 ENV
   # The pinned 1.17.2 installer does not write a QR signing key; without one
   # ticket issuance fails 500 QR_SECRET_NOT_CONFIGURED. Give both stands a

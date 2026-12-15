@@ -1,3 +1,10 @@
+## [1.17.9] - 2026-12-15
+
+### Fixed
+
+- Restored OAuth E2E coverage and trusted proxy handling for ChatGPT MCP connection.
+- Aligned release metadata and updater files.
+
 ## [1.17.8] - 2026-12-15
 
 ### Fixed

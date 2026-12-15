@@ -80,6 +80,12 @@ jobs:
           php scripts/build-hosting-zip.php --version="$E2E_PREVIOUS_RELEASE" --output-dir="$RUNNER_TEMP/previous"
       - name: Prepare clean MySQL and both shared-hosting installations
         run: bash scripts/e2e/stand.sh
+      - name: OAuth E2E spec must be present and not bypassed
+        run: |
+          set -e
+          test -f tests/e2e/oauth-connection.spec.ts
+          grep -q "@oauth" tests/e2e/oauth-connection.spec.ts
+          ! grep -q "test.skip(true" tests/e2e/oauth-connection.spec.ts
       - name: Required browser scenarios (no grep, skips or retries)
         run: npm run e2e
       - name: Redact disposable credentials from diagnostic logs

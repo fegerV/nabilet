@@ -32,7 +32,12 @@ final class InstalledRelease
     {
         $dir = rtrim($root ?? base_path(), '/\\');
 
-        return $this->read($dir) ?? [
+        $read = $this->read($dir);
+        if ($read !== null) {
+            return $read;
+        }
+
+        return [
             'version' => (string) config('nabilet.version', '0.0.0'),
             'commit' => '',
             'build_date' => '',
@@ -43,10 +48,23 @@ final class InstalledRelease
     /** @return array{version: string, commit: string, build_date: string, channel: string}|null */
     public function read(string $dir): ?array
     {
-        $path = $dir . '/' . self::FILE;
-        if (! is_file($path)) {
-            $path = $dir . '/' . self::FALLBACK_FILE;
+        // После обновления поверх полной установки могут остаться ОБА файла:
+        // корневой от старой версии и config/ от новой. Чтобы устаревший
+        // корневой release.json не перекрывал свежий, при наличии config/
+        // используем именно его. Иначе — корневой (полная установка).
+        foreach ([self::FALLBACK_FILE, self::FILE] as $relative) {
+            $parsed = $this->parseFile($dir . '/' . $relative);
+            if ($parsed !== null) {
+                return $parsed;
+            }
         }
+
+        return null;
+    }
+
+    /** @return array{version: string, commit: string, build_date: string, channel: string}|null */
+    private function parseFile(string $path): ?array
+    {
         if (! is_file($path)) {
             return null;
         }

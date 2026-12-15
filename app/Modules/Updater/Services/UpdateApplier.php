@@ -31,7 +31,7 @@ final class UpdateApplier
         'artisan', 'composer.json', 'composer.lock', '.env.example', 'CHANGELOG.md', 'release.json',
     ];
 
-    private const PUBLIC_FILES = ['index.php', 'robots.txt', 'favicon.svg', 'installer-tailwind.js', 'maintenance.php'];
+    private const PUBLIC_FILES = ['index.php', 'robots.txt', 'favicon.svg', 'installer-tailwind.js', 'maintenance.php', 'emergency-restore.php'];
 
     public function __construct(
         private readonly UpdateStorage $storage,
