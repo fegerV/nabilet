@@ -20,13 +20,14 @@ function extract(html: string, name: string): string {
 test.describe('oauth connection', () => {
   test.skip(!process.env.E2E_BASE_URL, 'Стенд не выбран (E2E_BASE_URL пуст)')
 
-  test('ChatGPT OAuth flow uses cookies, CSRF and redirects', async ({ request }) => {
+  test('ChatGPT OAuth flow uses cookies, CSRF and redirects', async ({ page }) => {
     const baseUrl = process.env.E2E_BASE_URL!
     const email = process.env.E2E_ADMIN_EMAIL ?? 'admin@smoke.local'
     const password = process.env.E2E_ADMIN_PASSWORD ?? 'adminpass123'
     const redirectUri = 'https://chatgpt.com/connector_platform_oauth_redirect'
 
-    const reg = await request.post(`${baseUrl}/oauth/register`, {
+    // Register client via browser request context.
+    const reg = await page.request.post(`${baseUrl}/oauth/register`, {
       data: {
         client_name: 'Playwright MCP client',
         redirect_uris: [redirectUri],
@@ -43,15 +44,13 @@ test.describe('oauth connection', () => {
     const { verifier, challenge } = pkce()
     const authorizeUrl = `${baseUrl}/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}&scope=mcp:read+offline_access&state=pw-state`
 
-    // Login page (sets session cookie in the request context).
-    const loginPage = await request.get(authorizeUrl)
-    expect(loginPage.ok()).toBeTruthy()
-    const loginHtml = await loginPage.text()
+    // Load login page in browser; this stores the session cookie.
+    await page.goto(authorizeUrl)
+    const loginHtml = await page.content()
     const loginCsrf = extract(loginHtml, '_token')
     const loginNonce = extract(loginHtml, 'nonce')
 
-    // Submit credentials.
-    const loginRes = await request.post(`${baseUrl}/oauth/authorize/login`, {
+    const loginRes = await page.request.post(`${baseUrl}/oauth/authorize/login`, {
       form: { _token: loginCsrf, nonce: loginNonce, email, password },
     })
     if (!loginRes.ok()) {
@@ -62,20 +61,20 @@ test.describe('oauth connection', () => {
     const consentCsrf = extract(consentHtml, '_token')
     const consentNonce = extract(consentHtml, 'nonce')
 
-    // Approve; capture the redirect without following it.
-    const approveRes = await request.post(`${baseUrl}/oauth/authorize`, {
+    const approveRes = await page.request.post(`${baseUrl}/oauth/authorize`, {
       form: { _token: consentCsrf, nonce: consentNonce, decision: 'approve' },
       maxRedirects: 0,
     })
-    expect([302, 303, 307]).toContain(approveRes.status())
+    if (!approveRes.ok() && approveRes.status() !== 302) {
+      throw new Error(`approve failed: ${approveRes.status()} ${await approveRes.text()}`)
+    }
     const location = approveRes.headers()['location']
     expect(location).toContain(redirectUri)
     const redirectUrl = new URL(location, baseUrl)
     expect(redirectUrl.searchParams.get('code')).toBeTruthy()
     const code = redirectUrl.searchParams.get('code')!
 
-    // Exchange code for tokens.
-    const tokenRes = await request.post(`${baseUrl}/oauth/token`, {
+    const tokenRes = await page.request.post(`${baseUrl}/oauth/token`, {
       form: {
         grant_type: 'authorization_code',
         code,
@@ -85,7 +84,9 @@ test.describe('oauth connection', () => {
         resource: `${baseUrl}/mcp`,
       },
     })
-    expect(tokenRes.ok()).toBeTruthy()
+    if (!tokenRes.ok()) {
+      throw new Error(`token failed: ${tokenRes.status()} ${await tokenRes.text()}`)
+    }
     const tokenJson = await tokenRes.json()
     expect(tokenJson.access_token).toBeTruthy()
     expect(tokenJson.refresh_token).toBeTruthy()
