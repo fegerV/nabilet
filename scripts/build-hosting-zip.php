@@ -436,16 +436,25 @@ try {
     // Build identity travels inside the archive. The updater swaps this file and
     // the web runtime reports it from /api/v1/health, so a completed update can
     // be verified against the signed manifest instead of trusting config alone.
-    if (file_put_contents(
-        $stage . '/release.json',
-        json_encode([
-            'version' => $version,
-            'commit_sha' => $commit,
-            'build_date' => $releasedAt,
-            'channel' => 'stable',
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n",
-    ) === false) {
-        throw new RuntimeException('Не удалось записать release.json.');
+    //
+    // Update-safe archives must NOT carry release.json at the root: updaters
+    // up to 1.17.2 accept only their fixed root-file list and reject the whole
+    // archive ("файл вне разрешённых каталогов"), which blocks upgrading to
+    // this release. InstalledRelease treats the file as optional and falls back
+    // to config('nabilet.version'), so the update still reports 1.17.7.
+    $includeReleaseJson = ! $options['update-safe'];
+    if ($includeReleaseJson) {
+        if (file_put_contents(
+            $stage . '/release.json',
+            json_encode([
+                'version' => $version,
+                'commit_sha' => $commit,
+                'build_date' => $releasedAt,
+                'channel' => 'stable',
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n",
+        ) === false) {
+            throw new RuntimeException('Не удалось записать release.json.');
+        }
     }
 
     $files = nabilet_build_files($stage);
@@ -458,8 +467,10 @@ try {
         'composer.lock',
         'artisan',
         'scripts/updater-recover.php',
-        'release.json',
     ];
+    if ($includeReleaseJson) {
+        $required[] = 'release.json';
+    }
     foreach ($required as $entry) {
         if (! in_array($entry, $files, true)) {
             throw new RuntimeException("В архиве отсутствует обязательный файл: {$entry}");
