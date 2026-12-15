@@ -21,8 +21,8 @@ export const BASE_URL: string = (import.meta.env.VITE_API_BASE_URL as string | u
  * токеном сотрудника, а PDF — без него, то есть две части одного экрана ходили
  * с разными правами. Правило одно и живёт здесь.
  */
-export function buyerHeaders(accept: string, path = ''): Record<string, string> {
-  const { token } = activeToken()
+export function buyerHeaders(accept: string, path = '', preferred?: TokenAudience): Record<string, string> {
+  const { token } = activeToken(preferred)
   const headers: Record<string, string> = { Accept: accept }
   if (token) headers.Authorization = `Bearer ${token}`
   // Контракт D5: для `/cart` токен СОЗДАЁТСЯ при необходимости, остальным
@@ -328,7 +328,10 @@ export async function request<T = unknown>(path: string, options: ApiOptions = {
   const { audience } = activeToken(options.as)
   // Контракт D5 (X-Cart-Token) и выбор токена — в `buyerHeaders()`: скачивание
   // PDF идёт мимо этого метода, и общая функция не даёт правилам разойтись.
-  const headers = buyerHeaders('application/json', path)
+  // `options.as` передаётся как есть: `logoutCustomer()` и `GET /me` кабинета
+  // обязаны работать под покупательским токеном, даже если в браузере открыта
+  // админка.
+  const headers = buyerHeaders('application/json', path, options.as)
   headers['Content-Type'] = 'application/json'
 
   Object.assign(headers, options.headers ?? {})

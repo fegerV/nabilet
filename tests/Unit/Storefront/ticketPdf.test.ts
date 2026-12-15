@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { setCustomerToken, setToken, setCartToken } from '@/lib/api'
+import { request, setCustomerToken, setToken, setCartToken } from '@/lib/api'
 import { downloadTicketPdf, fetchMyTickets } from '@/lib/tickets'
 
 /**
@@ -83,5 +83,29 @@ describe('downloadTicketPdf', () => {
     const headers = await capturedHeaders(fetchMock)
     expect(headers.Authorization).toBeUndefined()
     expect(headers['X-Cart-Token']).toBeUndefined()
+  })
+})
+
+describe('explicit audience', () => {
+  // Вынос выбора токена в `buyerHeaders()` не должен был потерять `options.as`.
+  // Потеря незаметна в браузере без админки и опасна в браузере с ней:
+  // `logoutCustomer()` погасил бы сессию СОТРУДНИКА, а `GET /me` вернул бы его
+  // профиль вместо профиля покупателя.
+  it('keeps as: customer even when a staff token is present', async () => {
+    setToken('staff-token')
+    setCustomerToken('customer-token')
+
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => ({ data: { id: 'buyer' } }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await request('/me', { as: 'customer' })
+
+    const headers = await capturedHeaders(fetchMock as never)
+    expect(headers.Authorization).toBe('Bearer customer-token')
   })
 })
