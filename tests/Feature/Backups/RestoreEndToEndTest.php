@@ -100,6 +100,8 @@ final class RestoreEndToEndTest extends TestCase
         $this->writeMedia($media);
         $shaBefore = hash_file('sha256', $this->mediaPath());
 
+        try {
+        $this->commitFixtures();
         $backup = app(YandexDiskBackupService::class)->createFullBackupLocal(false);
         $this->createdBackups[] = $backup['name'];
 
@@ -122,22 +124,35 @@ final class RestoreEndToEndTest extends TestCase
         $this->assertSame($shaBefore, hash_file('sha256', $this->mediaPath()));
         $this->assertSame($eventId, (int) DB::table('order_items')->where('order_id', $order->id)->value('event_id'));
 
-        $triggers = DB::table('information_schema.triggers')
-            ->where('trigger_schema', DB::connection()->getDatabaseName())
-            ->pluck('trigger_name')->all();
+        // information_schema returns the column as TRIGGER_NAME; pluck('trigger_name')
+        // read an undefined lowercase property, so select an explicit alias.
+        $triggerRows = DB::select(
+            'SELECT TRIGGER_NAME AS trigger_name FROM information_schema.triggers WHERE trigger_schema = ?',
+            [DB::connection()->getDatabaseName()],
+        );
+        $triggers = array_map(static fn ($row): string => (string) $row->trigger_name, $triggerRows);
         $this->assertContains('trg_schema_version_lifecycle_guard', $triggers, 'триггер схемы зала должен пережить накат');
+        } finally {
+            $this->resetDatabaseForNextTest();
+        }
     }
 
     public function test_database_only_backup_keeps_current_files_and_files_only_backup_keeps_current_database(): void
     {
+        try {
         [$organizationId, $eventId, , $inventoryItemId] = $this->seedSellableSeat(available: 1);
         $order = $this->paidOrder($organizationId, $inventoryItemId, 'buyer-e2e-2@example.test');
         app(TicketService::class)->issueTicketsForOrder($order->fresh());
         $original = str_repeat('KEEP-FILES-', 64);
         $this->writeMedia($original);
 
+        $this->commitFixtures();
         $dbBackup = app(YandexDiskBackupService::class)->createFullBackupLocal(false);
         $this->createdBackups[] = $dbBackup['name'];
+        // The files-only backup must capture $original, so take it BEFORE the
+        // database-only restore changes the media on disk.
+        $filesBackup = app(YandexDiskBackupService::class)->createFilesBackupLocal(false);
+        $this->createdBackups[] = $filesBackup['name'];
         // db-режим использует database.sql из полного архива — это тот же путь,
         // что и для отдельного db_*.sql.
         file_put_contents($this->mediaPath(), 'CHANGED AFTER DB BACKUP');
@@ -145,23 +160,26 @@ final class RestoreEndToEndTest extends TestCase
         $this->assertSame('CHANGED AFTER DB BACKUP', (string) file_get_contents($this->mediaPath()));
         $this->assertSame('Тестовое событие', DB::table('events')->where('id', $eventId)->value('title'));
 
-        $filesBackup = app(YandexDiskBackupService::class)->createFilesBackupLocal(false);
-        $this->createdBackups[] = $filesBackup['name'];
         DB::table('events')->where('id', $eventId)->update(['title' => 'MUTATED AFTER FILES BACKUP']);
         file_put_contents($this->mediaPath(), 'CHANGED AGAIN');
         $result = app(BackupRestoreService::class)->restore($filesBackup['name'], 'files');
         $this->assertFalse($result['restored_database']);
         $this->assertSame('MUTATED AFTER FILES BACKUP', DB::table('events')->where('id', $eventId)->value('title'));
         $this->assertSame($original, (string) file_get_contents($this->mediaPath()));
+        } finally {
+            $this->resetDatabaseForNextTest();
+        }
     }
 
     public function test_wrong_key_and_corrupt_archive_are_rejected_without_writing(): void
     {
+        try {
         [$organizationId, , , $inventoryItemId] = $this->seedSellableSeat(available: 1);
         $this->paidOrder($organizationId, $inventoryItemId, 'buyer-e2e-3@example.test');
         $media = str_repeat('PROTECTED-', 64);
         $this->writeMedia($media);
 
+        $this->commitFixtures();
         Config::set('nabilet.backup.encryption_key', 'enc-test-key-0123456789abcdef');
         $backup = app(YandexDiskBackupService::class)->createFullBackupLocal(true);
         $this->createdBackups[] = $backup['name'];
@@ -186,12 +204,13 @@ final class RestoreEndToEndTest extends TestCase
         $zip->addFromString('database.sql', "CREATE TABLE orders (id INT);\n");
         $zip->addFromString('storage_public/corrupt.txt', 'MEDIA');
         $zip->close();
+        // Truncation removes the ZIP central directory, so the archive is
+        // genuinely unreadable. A single flipped byte at size/2 can land in
+        // padding and leave every entry valid, which made the old corruption
+        // test pass and then applied the archive over the live media.
         $size = (int) filesize($zipPath);
         $fh = fopen($zipPath, 'r+b');
-        fseek($fh, intdiv($size, 2));
-        $byte = fread($fh, 1);
-        fseek($fh, -1, SEEK_CUR);
-        fwrite($fh, $byte === "\x00" ? "\x01" : "\x00");
+        ftruncate($fh, intdiv($size, 2));
         fclose($fh);
 
         try {
@@ -200,6 +219,38 @@ final class RestoreEndToEndTest extends TestCase
         } catch (\Throwable) {
             $this->assertSame($media, (string) file_get_contents($this->mediaPath()));
         }
+        } finally {
+            $this->resetDatabaseForNextTest();
+        }
+    }
+
+    /**
+     * Commit the fixture rows before the dump/restore.
+     *
+     * `mysqldump` cannot see rows that are still inside an open transaction,
+     * and the external `mysql` restore issues DDL that waits for the metadata
+     * lock the open RefreshDatabase transaction holds. MySQL's default
+     * lock_wait_timeout is effectively unlimited, so that wait froze PHPUnit
+     * for hours on CI (where the mysql client exists) while it stayed invisible
+     * locally (where the client is absent and the test skipped).
+     */
+    private function commitFixtures(): void
+    {
+        while (DB::transactionLevel() > 0) {
+            DB::commit();
+        }
+    }
+
+    /**
+     * Rebuild a clean schema after a test that committed its work.
+     *
+     * Committing disables RefreshDatabase's rollback, so without a rebuild the
+     * next test would inherit the restored data.
+     */
+    private function resetDatabaseForNextTest(): void
+    {
+        $this->commitFixtures();
+        $this->artisan('migrate:fresh', ['--force' => true]);
     }
 
     private function paidOrder(int $organizationId, int $inventoryItemId, string $email): object

@@ -363,6 +363,16 @@ final class RedactSensitiveData implements ProcessorInterface
 
         $value = $this->stripTraceArguments($value);
 
+        // Присваивания вида `DB_PASSWORD=hunter2` — это тоже секрет, но не
+        // адрес и не телефон, поэтому маскирование по формату значения его не
+        // ловит. Имя ключа здесь надёжнее значения: `PASSWORD`/`SECRET`/`TOKEN`
+        // в имени верхнего регистра означают переменную окружения, а не текст.
+        $value = preg_replace(
+            '/([A-Z][A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*)=\S+/',
+            '$1=' . self::MASK,
+            $value
+        ) ?? $value;
+
         // Домен оставляем: он полезен для диагностики («письмо ушло не на тот
         // домен»), а личность раскрывает именно локальная часть.
         $value = preg_replace_callback(

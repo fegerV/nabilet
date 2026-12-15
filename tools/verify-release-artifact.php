@@ -78,7 +78,7 @@ try {
     }
     $required = [
         'public_html/index.php', 'public_html/maintenance.php', 'public_html/emergency-restore.php', 'public/index.php', 'vendor/autoload.php', 'dist/index.html',
-        'artisan', 'composer.lock', '.env.example', 'scripts/updater-recover.php', 'release.json',
+        'artisan', 'composer.lock', '.env.example', 'scripts/updater-recover.php',
     ];
     // Dev-пакеты определяем по самому архиву: termwind — это prod-зависимость
     // laravel/framework, поэтому жёсткий список имён дал бы ложное срабатывание.
@@ -134,7 +134,13 @@ try {
     if (preg_match("/'version'\s*=>\s*'([^']+)'/", $config, $mm) !== 1 || $mm[1] !== $m['version']) {
         $errors[] = 'версия внутри архива не совпадает с манифестом';
     }
-    $identity = json_decode((string) $zip->getFromName('release.json'), true);
+    // Full archive: release.json at the root. Update-safe archive: under config/
+    // (old updaters reject unknown root files). Either location is valid.
+    $identityRaw = $zip->getFromName('release.json');
+    if ($identityRaw === false) {
+        $identityRaw = $zip->getFromName('config/release.json');
+    }
+    $identity = json_decode((string) $identityRaw, true);
     if (! is_array($identity)) {
         $errors[] = 'release.json внутри архива не читается';
     } else {

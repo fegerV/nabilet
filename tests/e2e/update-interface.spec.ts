@@ -30,7 +30,7 @@ test.describe('update interface contract', () => {
         current_version: '1.17.6', feed_configured: true, executor_ready: true,
         check_status: unavailable ? 'error' : 'available',
         reason: unavailable ? 'Invalid signature' : null,
-        available: unavailable ? null : { version: '1.18.0', channel: 'stable', released_at: '2026-12-08T00:00:00Z', size_bytes: 1000 },
+        available: unavailable ? null : { version: '1.18.0', channel: 'stable', released_at: '2026-12-08T00:00:00Z', size_bytes: 1000, changelog: 'Изменения 1.18.0', from_versions: ['1.17.6', '1.17.7'] },
       }
       if (path.endsWith('/update/status')) data = { status: running ? 'preparing' : 'idle', step: 'download', update_id: running ? 1 : null }
       if (path.endsWith('/update/history')) data = []

@@ -119,6 +119,15 @@ final class NotificationStatusVocabularyTest extends TestCase
                 continue;
             }
 
+            // Владелец другого словаря: состояния запуска проверок QA
+            // (`queued|running|done|failed|cancelled`). Совпадает только слово
+            // `queued`, и это не копия словаря уведомлений. Пропускается ровно
+            // этот файл, а не весь модуль: копию словаря уведомлений внутри QA
+            // тест обязан ловить.
+            if ($relative === 'app/Modules/QA/Support/TestRunStore.php') {
+                continue;
+            }
+
             $tokens = token_get_all((string) file_get_contents($path));
 
             foreach ($tokens as $i => $token) {

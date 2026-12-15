@@ -208,6 +208,28 @@ class YooKassaProvider implements PaymentProviderInterface
 
     public function refund(array $refundData): array
     {
+        // Demo-режим: платежа в ЮKassa нет (см. createPayment()), поэтому
+        // возврат тоже симулируется локально. Без этой ветки админский возврат
+        // демо-заказа уходил в API с пустыми ключами и падал 401
+        // invalid_credentials, хотя деньги никто не платил.
+        // only demo_ ids: a site can enable demo mode while still holding real
+        // payments, and those must reach the provider (not be simulated).
+        if ($this->isDemoMode() && str_starts_with($refundData['payment_id'], 'demo_')) {
+            $refundId = 'demo_refund_' . (string) Str::ulid()->toBase32();
+
+            Log::info('YooKassa demo refund simulated', [
+                'payment_id' => $refundData['payment_id'],
+                'amount' => $refundData['amount'],
+            ]);
+
+            return [
+                'refund_id' => $refundId,
+                'status' => $this->mapStatus('succeeded'),
+                'amount' => (int) $refundData['amount'],
+                'provider_data' => ['id' => $refundId, 'status' => 'succeeded', 'demo' => true],
+            ];
+        }
+
         $response = Http::withHeaders([
             'Content-Type' => ContentType::JSON,
             // Ключ идемпотентности обязан быть стабильным между повторами одного

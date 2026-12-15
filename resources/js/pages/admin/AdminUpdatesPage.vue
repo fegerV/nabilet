@@ -544,7 +544,7 @@ onUnmounted(stopPolling)
             <p class="text-xs text-subtle">Размер архива</p>
             <p class="mt-1 text-sm font-medium text-content">{{ humanSize(check.available.size_bytes) }}</p>
             <p class="mt-1 text-xs text-subtle">
-              Совместимо с: {{ check.available.from_versions.join(', ') || 'не указано' }}
+              Совместимо с: {{ (check.available.from_versions ?? []).join(', ') || 'не указано' }}
             </p>
           </div>
           <div class="rounded-xl border border-line px-4 py-3">

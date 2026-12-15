@@ -69,6 +69,9 @@ APP_TIMEZONE={APP_TIMEZONE}
 NABILET_LOCALE={NABILET_LOCALE}
 NABILET_REGION={NABILET_REGION}
 NABILET_CURRENCY={NABILET_CURRENCY}
+# Ключ подписи QR-билетов. Мастер генерирует его при первой установке и
+# сохраняет при переустановке: смена сделала бы ранее выпущенные QR невалидными.
+TICKET_QR_SECRET={TICKET_QR_SECRET}
 
 LOG_CHANNEL={LOG_CHANNEL}
 LOG_LEVEL={LOG_LEVEL}
@@ -942,9 +945,24 @@ ENV;
             ? $provided
             : 'base64:' . base64_encode(random_bytes(32));
 
-        $envContent = $this->buildEnvContent($data, $appKey);
-
         $envPath = base_path('.env');
+
+        // QR-билеты подписываются отдельным ключом (QrSignerFactory). Без него
+        // выпуск билета падает 500 QR_SECRET_NOT_CONFIGURED, поэтому свежая
+        // установка обязана его получить. При переустановке сохраняем прежний:
+        // иначе уже выданные QR-коды перестанут проверяться.
+        $qrSecret = trim((string) ($data['ticket_qr_secret'] ?? ''));
+        if ($qrSecret === '') {
+            $existingEnv = is_file($envPath) ? (string) @file_get_contents($envPath) : '';
+            if (preg_match('/^TICKET_QR_SECRET=(.+)$/m', $existingEnv, $m) === 1) {
+                $qrSecret = trim($m[1], " \t\"'");
+            }
+        }
+        $data['ticket_qr_secret'] = $qrSecret !== ''
+            ? $qrSecret
+            : 'base64:' . base64_encode(random_bytes(32));
+
+        $envContent = $this->buildEnvContent($data, $appKey);
 
         if (!File::put($envPath, $envContent)) {
             throw new \RuntimeException('Не удалось записать файл .env. Проверьте права на запись в корень проекта.');
@@ -982,6 +1000,7 @@ ENV;
             '{APP_NAME}' => $this->envValue((string) $data['app_name']),
             '{APP_ENV}' => 'production',
             '{APP_KEY}' => $appKey,
+            '{TICKET_QR_SECRET}' => $this->envValue((string) ($data['ticket_qr_secret'] ?? '')),
             '{APP_DEBUG}' => 'false',
             '{APP_URL}' => $this->envValue((string) $data['app_url']),
             '{NABILET_SEED_SURGUT}' => ! empty($data['seed_surgut']) ? 'true' : 'false',

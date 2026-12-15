@@ -9,7 +9,34 @@
  * но даём переопределить через VITE_API_BASE_URL для dev-режима.
  */
 
-const BASE_URL: string = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api/v1'
+export const BASE_URL: string = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api/v1'
+
+/**
+ * Заголовки запроса «от лица покупателя» — единственное место выбора токена.
+ *
+ * Вызывающие, которым нужен не JSON-ответ (скачивание PDF билета), не проходят
+ * через `request()`, и раньше собирали заголовки по памяти: брали
+ * `getCustomerToken()` и теряли токен сотрудника, который `request()` считает
+ * приоритетным. В браузере с открытой админкой список билетов запрашивался с
+ * токеном сотрудника, а PDF — без него, то есть две части одного экрана ходили
+ * с разными правами. Правило одно и живёт здесь.
+ */
+export function buyerHeaders(accept: string, path = '', preferred?: TokenAudience): Record<string, string> {
+  const { token } = activeToken(preferred)
+  const headers: Record<string, string> = { Accept: accept }
+  if (token) headers.Authorization = `Bearer ${token}`
+  // Контракт D5: для `/cart` токен СОЗДАЁТСЯ при необходимости, остальным
+  // маршрутам он отдаётся только если уже есть (см. `request()`). Без него
+  // `POST /payments` отвечал 404 «чужой заказ»: у гостевого заказа
+  // `user_id = NULL`, и заголовок — единственное доказательство права на него.
+  if (path.startsWith('/cart') || path.startsWith('/embed/carts')) {
+    headers['X-Cart-Token'] = ensureCartToken()
+  } else {
+    const guestToken = getCartToken()
+    if (guestToken) headers['X-Cart-Token'] = guestToken
+  }
+  return headers
+}
 
 /**
  * Ошибка API в §66-конверте.
@@ -298,28 +325,14 @@ function handleUnauthorized(status: number, code: string | null, audience: Token
 
 /** Универсальная выборка: возвращает объект { data, meta? } уже развёрнутым. */
 export async function request<T = unknown>(path: string, options: ApiOptions = {}): Promise<T> {
-  const { token, audience } = activeToken(options.as)
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    'Content-Type': 'application/json',
-  }
-  if (token) headers.Authorization = `Bearer ${token}`
-  // Контракт D5: все обращения к корзине — с гостевым токеном покупателя.
-  // Для `/cart` токен ещё и СОЗДАЁТСЯ при необходимости: первый запрос нового
-  // покупателя должен получить свою корзину, а не 422.
-  //
-  // Остальным маршрутам токен отдаём, только если он уже есть. Это нужно
-  // `POST /payments`: сервер доказывает право на гостевой заказ именно этим
-  // заголовком (`PaymentController::mayPay()` — у гостевого заказа
-  // `user_id = NULL`, проверить владельца больше нечем), и без него оплата
-  // отвечала 404 «чужой заказ». Плодить токены на запросах админки при этом
-  // не нужно — поэтому `getCartToken()`, а не `ensureCartToken()`.
-  if (path.startsWith('/cart') || path.startsWith('/embed/carts')) {
-    headers['X-Cart-Token'] = ensureCartToken()
-  } else {
-    const guestToken = getCartToken()
-    if (guestToken) headers['X-Cart-Token'] = guestToken
-  }
+  const { audience } = activeToken(options.as)
+  // Контракт D5 (X-Cart-Token) и выбор токена — в `buyerHeaders()`: скачивание
+  // PDF идёт мимо этого метода, и общая функция не даёт правилам разойтись.
+  // `options.as` передаётся как есть: `logoutCustomer()` и `GET /me` кабинета
+  // обязаны работать под покупательским токеном, даже если в браузере открыта
+  // админка.
+  const headers = buyerHeaders('application/json', path, options.as)
+  headers['Content-Type'] = 'application/json'
 
   Object.assign(headers, options.headers ?? {})
 

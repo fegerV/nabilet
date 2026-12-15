@@ -183,6 +183,7 @@ const APPLICATION_ONLY_TABLES = [
     'oauth_consents',         // 1.17.0: согласия владельцев
     'oauth_audit',            // 1.17.0: журнал OAuth без секретов
     'oauth_settings',         // 1.17.2: админские переключатели OAuth
+    'oauth_authorization_requests', // 1.17.6: серверные OAuth-транзакции согласия
 ];
 
 const INVENTED_FIELDS = [

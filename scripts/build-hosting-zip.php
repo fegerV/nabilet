@@ -436,8 +436,15 @@ try {
     // Build identity travels inside the archive. The updater swaps this file and
     // the web runtime reports it from /api/v1/health, so a completed update can
     // be verified against the signed manifest instead of trusting config alone.
+    //
+    // Older updaters (up to 1.17.2) accept only their fixed root-file list,
+    // so a root release.json makes them reject the whole update-safe archive
+    // ("файл вне разрешённых каталогов") and blocks upgrading to this release.
+    // Inside `config/` the same file is allowed by every updater; 1.17.7 reads
+    // both locations (InstalledRelease). Full archives keep the root path.
+    $releaseJsonEntry = $options['update-safe'] ? 'config/release.json' : 'release.json';
     if (file_put_contents(
-        $stage . '/release.json',
+        $stage . '/' . $releaseJsonEntry,
         json_encode([
             'version' => $version,
             'commit_sha' => $commit,
@@ -458,7 +465,7 @@ try {
         'composer.lock',
         'artisan',
         'scripts/updater-recover.php',
-        'release.json',
+        $releaseJsonEntry,
     ];
     foreach ($required as $entry) {
         if (! in_array($entry, $files, true)) {
@@ -470,7 +477,12 @@ try {
         nabilet_build_assert_safe($file, $devPackages);
     }
 
-    $zipPath = $outputDir . '/nabilet-hosting-v' . $version . '-' . gmdate('Ymd-His') . '.zip';
+    // Имена двух архивов обязаны различаться без открытия ZIP: установочный и
+    // update-safe содержат разный набор корневых файлов (cron.php/README и
+    // расположение release.json), и перепутать их при публикации слишком легко,
+    // если оба называются `nabilet-hosting-...`.
+    $prefix = $options['update-safe'] ? 'nabilet-update-safe' : 'nabilet-hosting';
+    $zipPath = $outputDir . '/' . $prefix . '-v' . $version . '-' . gmdate('Ymd-His') . '.zip';
     $zip = new ZipArchive();
     if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
         throw new RuntimeException("Не удалось создать ZIP: {$zipPath}");

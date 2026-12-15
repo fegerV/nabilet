@@ -340,6 +340,10 @@ class BonusAccrualTest extends TestCase
 
     public function test_the_database_rejects_a_reason_outside_the_vocabulary(): void
     {
+        if (! $this->mysqlSupportsCheckConstraints()) {
+            $this->markTestSkipped('MySQL < 8.0.16 does not enforce CHECK constraints (degraded mode, AUD-019).');
+        }
+
         $userId = $this->seedUser();
 
         // Словарь заперт `ck_bonus_transactions_reason`, и строка с чужой
@@ -363,6 +367,10 @@ class BonusAccrualTest extends TestCase
 
     public function test_the_database_rejects_a_negative_balance(): void
     {
+        if (! $this->mysqlSupportsCheckConstraints()) {
+            $this->markTestSkipped('MySQL < 8.0.16 does not enforce CHECK constraints (degraded mode, AUD-019).');
+        }
+
         $userId = $this->seedUser();
 
         $this->expectException(QueryException::class);
@@ -452,6 +460,10 @@ class BonusAccrualTest extends TestCase
 
     public function test_the_orders_check_still_guards_amounts_including_bonuses(): void
     {
+        if (! $this->mysqlSupportsCheckConstraints()) {
+            $this->markTestSkipped('MySQL < 8.0.16 does not enforce CHECK constraints (degraded mode, AUD-019).');
+        }
+
         Bus::fake();
 
         $userId = $this->seedUser();

@@ -137,6 +137,10 @@ class FollowNotificationIdempotencyTest extends TestCase
 
     public function test_status_only_accepts_the_notifications_vocabulary(): void
     {
+        if (! $this->mysqlSupportsCheckConstraints()) {
+            $this->markTestSkipped('MySQL < 8.0.16 does not enforce CHECK constraints (degraded mode, AUD-019).');
+        }
+
         [$follow, $sessionId] = $this->seedFollowWithSession();
 
         // Словарь заперт `ck_follow_notifications_status`, и строка с чужим

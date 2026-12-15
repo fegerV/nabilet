@@ -46,13 +46,22 @@ php scripts/generate-update-keys.php --out-dir=/secure/path
   (никогда не коммитить и не класть в архив).
 - `update-public.pem` → `NABILET_UPDATE_PUBLIC_KEY` на сайте (окружение хоста).
 
-Проверить готовый артефакт можно без Laravel:
+Проверить готовый артефакт можно без Laravel. Проверяются именно файлы из job
+`package` (`release-artifacts/`, подписаны секретом CI), а не каталог `releases/`
+— в нём архивы не хранятся (см. `releases/README.md`):
 
 ```bash
 php tools/verify-release-signature.php \
-  --manifest=releases/manifest.json \
+  --manifest=release-artifacts/manifest-host.json \
   --public-key=/secure/path/update-public.pem \
-  --artifact=releases/nabilet-hosting-vX.Y.Z.zip
+  --artifact=release-artifacts/nabilet-hosting-vX.Y.Z-<stamp>.zip
+
+php tools/verify-release-artifact.php \
+  --manifest=release-artifacts/manifest-update.json \
+  --expected-version=X.Y.Z \
+  --expected-commit="$GITHUB_SHA" \
+  --public-key=/secure/path/update-public.pem \
+  --check-signature
 ```
 
 Без ключа `signature` пустая: ручная загрузка ZIP по SHA-256 работает, лента

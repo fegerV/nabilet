@@ -101,7 +101,9 @@ final class LocalBackupTest extends TestCase
         }
         $zip = new \ZipArchive();
         $zip->open($path, \ZipArchive::CREATE);
-        $zip->addFromString('db_test.sql', 'SELECT 1;');
+        // Тип `full` требует непустой `database.sql` и каталог файлов.
+        $zip->addFromString('database.sql', 'SELECT 1;');
+        $zip->addFromString('storage_public/.gitkeep', '');
         $zip->close();
         $this->createdFiles[] = $path;
 
@@ -121,7 +123,9 @@ final class LocalBackupTest extends TestCase
         $this->assertFalse($preflight->hasFreshLocalFullBackup(), 'Удалённый full-архив не должен считаться свежим');
         $zip = new \ZipArchive();
         $zip->open($path, \ZipArchive::CREATE);
-        $zip->addFromString('db_test.sql', 'SELECT 1;');
+        // Тип `full` требует непустой `database.sql` и каталог файлов.
+        $zip->addFromString('database.sql', 'SELECT 1;');
+        $zip->addFromString('storage_public/.gitkeep', '');
         $zip->close();
         $this->assertTrue($preflight->hasFreshLocalFullBackup(), 'Проверенный ZIP с дампом должен считаться свежим');
     }

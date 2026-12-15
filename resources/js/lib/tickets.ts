@@ -7,7 +7,7 @@
  * Без токена (чистый вход) сервер возвращает пустой список — гость видит
  * пустой экран, а не ошибку авторизации.
  */
-import { get, send } from './api'
+import { get, send, buyerHeaders, getCartToken, setCartToken, BASE_URL } from './api'
 import type { TicketCard, TicketStatus, TicketTemplateConfig } from './types'
 
 /** Форма ответа GET /my-tickets (совпадает с TicketCardResource на бэкенде). */
@@ -84,4 +84,25 @@ export async function resendTicket(orderId: number | string, email?: string): Pr
     ...(trimmed !== '' ? { email: trimmed } : {}),
   })
   return res.data.email
+}
+
+/** Download the issued PDF using the same buyer capability as My tickets. */
+export async function downloadTicketPdf(id: string): Promise<void> {
+  // Заголовки — из `buyerHeaders()`: то же правило выбора токена (сотрудник,
+  // затем покупатель) и тот же гостевой `X-Cart-Token`, что у списка билетов.
+  const response = await fetch(`${BASE_URL}/my-tickets/${encodeURIComponent(id)}/pdf`, {
+    headers: buyerHeaders('application/pdf', '/my-tickets'),
+  })
+  // Сервер мог выдать новый гостевой токен — сохраняем, как это делает `request()`.
+  const echoed = response.headers.get('X-Cart-Token')
+  if (echoed && echoed !== getCartToken()) setCartToken(echoed)
+  if (response.status !== 200 || !response.headers.get('Content-Type')?.includes('application/pdf')) {
+    throw new Error('Не удалось подготовить PDF. Попробуйте позже.')
+  }
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `ticket-${id}.pdf`
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

@@ -469,6 +469,30 @@ final class BackupRestoreService
     }
 
     /**
+     * Команда наката дампа.
+     *
+     * `lock_wait_timeout` и `innodb_lock_wait_timeout` — предохранители от
+     * «вечного» восстановления. Дамп содержит DDL, а DDL ждёт metadata lock,
+     * удерживаемый другой сессией; `lock_wait_timeout` по умолчанию равен году,
+     * поэтому такая сессия висела бы молча (именно так CI-прогон PHPUnit провёл
+     * шесть часов, пока внешний `mysql` ждал блокировку открытой тестовой
+     * транзакции). Пять минут — потолок, после которого восстановление честно
+     * падает с ошибкой и оставляет установку в режиме обслуживания, а не в
+     * подвешенном состоянии. Пароль, как и в дампе, передаётся файлом, а не
+     * аргументом.
+     */
+    public static function buildRestoreCommand(string $credentialsFile, string $database, string $sqlPath): string
+    {
+        return sprintf(
+            'mysql --defaults-extra-file=%s --init-command=%s %s < %s',
+            escapeshellarg($credentialsFile),
+            escapeshellarg('SET SESSION lock_wait_timeout=300, innodb_lock_wait_timeout=300'),
+            escapeshellarg($database),
+            escapeshellarg($sqlPath),
+        );
+    }
+
+    /**
      * Накатить дамп БД. Возвращает true, если в архиве был конфиг.
      */
     private function restoreDatabase(string $path): bool
@@ -490,12 +514,7 @@ final class BackupRestoreService
         $credentialsFile = $this->writeCredentialsFile($dbHost, $dbPort, $dbUser, $dbPassword);
 
         try {
-            $command = sprintf(
-                'mysql --defaults-extra-file=%s %s < %s',
-                escapeshellarg($credentialsFile),
-                escapeshellarg($dbName),
-                escapeshellarg($source['path']),
-            );
+            $command = self::buildRestoreCommand($credentialsFile, $dbName, $source['path']);
             exec($command, $output, $exitCode);
         } finally {
             if (is_file($credentialsFile)) {
@@ -617,6 +636,15 @@ final class BackupRestoreService
                 if ($data === false || file_put_contents($target, $data) === false) {
                     $zip->close();
                     throw new \RuntimeException('Не удалось восстановить файл: '.$relative);
+                }
+                // A ZIP keeps a CRC per entry but PHP does not verify it on
+                // read, so a corrupted byte inside the payload would be written
+                // as if it were the backup. Compare it before replacing media.
+                $stat = $zip->statIndex($i);
+                $expectedCrc = (int) ($stat['crc'] ?? 0);
+                if ($expectedCrc !== 0 && (int) sprintf('%u', crc32((string) $data)) !== $expectedCrc) {
+                    $zip->close();
+                    throw new \RuntimeException('Контрольная сумма файла не совпала: '.$relative);
                 }
                 $extracted++;
                 if ($onProgress !== null) {

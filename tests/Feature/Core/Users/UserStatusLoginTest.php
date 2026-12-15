@@ -127,6 +127,10 @@ class UserStatusLoginTest extends TestCase
      */
     public function test_the_database_rejects_a_status_outside_the_dictionary(): void
     {
+        if (! $this->mysqlSupportsCheckConstraints()) {
+            $this->markTestSkipped('MySQL < 8.0.16 does not enforce CHECK constraints (degraded mode, AUD-019).');
+        }
+
         $id = $this->registerBuyer();
 
         $this->expectException(QueryException::class);
