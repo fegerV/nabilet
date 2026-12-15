@@ -66,6 +66,7 @@ for kind in current previous; do
   cat >> "$E2E_SITE_ROOT/.env" <<'ENV'
 
 APP_ENV=testing
+SESSION_SECURE_COOKIE=true
 PAYMENT_DEMO_MODE=true
 MAIL_MAILER=log
 QUEUE_CONNECTION=database

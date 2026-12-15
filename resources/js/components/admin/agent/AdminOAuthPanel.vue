@@ -66,6 +66,7 @@ interface Diagnostics {
 interface Instructions {
   endpoints: Record<string, string>
   client_config: Record<string, unknown>
+  modes: Record<string, { title: string; mcp_url: string; instructions: string; [key: string]: unknown }>
   chatgpt: string
   codex: string
   bearer: string
@@ -413,6 +414,14 @@ onMounted(load)
 
     <template v-else-if="tab === 'instructions' && instructions">
       <section class="space-y-4 rounded-xl border border-line bg-surface p-4 text-sm">
+        <div v-for="(mode, key) in instructions.modes" :key="key" class="rounded-lg bg-surface-2 p-3">
+          <div class="flex items-center justify-between gap-3">
+            <h4 class="font-semibold text-content">{{ mode.title }}</h4>
+            <NButton variant="ghost" size="sm" @click="copy(mode.mcp_url)">Скопировать MCP URL</NButton>
+          </div>
+          <p class="mt-1 break-all font-mono text-xs text-brand-300">{{ mode.mcp_url }}</p>
+          <p class="mt-1 text-subtle">{{ mode.instructions }}</p>
+        </div>
         <div v-for="item in [
           { title: 'ChatGPT', text: instructions.chatgpt },
           { title: 'Codex', text: instructions.codex },

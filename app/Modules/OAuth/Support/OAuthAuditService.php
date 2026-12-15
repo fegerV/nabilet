@@ -28,14 +28,22 @@ final class OAuthAuditService
             $safe[$key] = is_scalar($value) ? mb_substr((string) $value, 0, 512) : $value;
         }
 
-        OAuthAudit::query()->create([
-            'user_id' => $userId,
-            'client_id_hash' => $clientIdHash,
-            'event' => mb_substr($event, 0, 48),
-            'details' => $safe,
-            'ip' => $request === null ? null : mb_substr((string) $request->ip(), 0, 64),
-            'user_agent' => $request === null ? null : mb_substr((string) $request->userAgent(), 0, 512),
-            'created_at' => now(),
-        ]);
+        try {
+            OAuthAudit::query()->create([
+                'user_id' => $userId,
+                'client_id_hash' => $clientIdHash,
+                'event' => mb_substr($event, 0, 48),
+                'details' => $safe,
+                'ip' => $request === null ? null : mb_substr((string) $request->ip(), 0, 64),
+                'user_agent' => $request === null ? null : mb_substr((string) $request->userAgent(), 0, 512),
+                'created_at' => now(),
+            ]);
+        } catch (\Throwable $e) {
+            // Сбой журналирования не должен ломать авторизацию.
+            \Illuminate\Support\Facades\Log::warning('OAuth audit write failed', [
+                'event' => $event,
+                'error' => get_class($e),
+            ]);
+        }
     }
 }

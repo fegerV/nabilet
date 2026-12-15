@@ -292,6 +292,29 @@ final class OAuthAdminController extends Controller
                 'revoke' => Route::has('oauth.revoke'),
                 'pkce_s256' => true,
                 'iss_parameter' => true,
+                'app_url' => (string) config('app.url') !== '',
+                'https' => str_starts_with((string) config('app.url'), 'https://'),
+                'cookies_secure' => (bool) config('session.secure'),
+                'session_configured' => (string) config('session.driver') !== '',
+                'migrations' => \Illuminate\Support\Facades\Schema::hasTable('oauth_authorization_requests'),
+                'curl' => extension_loaded('curl'),
+                'cimd' => \Nabilet\Modules\OAuth\Support\OAuthSettings::enabled(\Nabilet\Modules\OAuth\Support\OAuthSettings::CIMD),
+            ],
+            'self_check' => [
+                'app_url' => (string) config('app.url'),
+                'https' => str_starts_with((string) config('app.url'), 'https://'),
+                'dns' => (function (): bool {
+                    $host = (string) parse_url((string) config('app.url'), PHP_URL_HOST);
+                    if ($host === '') {
+                        return false;
+                    }
+                    if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+                        return true;
+                    }
+                    return checkdnsrr($host, 'A') || checkdnsrr($host, 'AAAA');
+                })(),
+                'curl' => extension_loaded('curl'),
+                'cimd' => \Nabilet\Modules\OAuth\Support\OAuthSettings::enabled(\Nabilet\Modules\OAuth\Support\OAuthSettings::CIMD),
             ],
             'stats' => [
                 'clients' => OAuthClient::query()->count(),
@@ -327,6 +350,32 @@ final class OAuthAdminController extends Controller
         return response()->json(['data' => [
             'endpoints' => $endpoints,
             'client_config' => $clientConfig,
+            'modes' => [
+                'chatgpt_oauth' => [
+                    'title' => 'ChatGPT OAuth 2.1 (CIMD/DCR)',
+                    'mcp_url' => $endpoints['resource'],
+                    'issuer' => $endpoints['issuer'],
+                    'resource' => $endpoints['resource'],
+                    'authorization_endpoint' => $endpoints['authorization_endpoint'],
+                    'token_endpoint' => $endpoints['token_endpoint'],
+                    'registration_endpoint' => $endpoints['registration_endpoint'],
+                    'scopes' => OAuthScope::all(),
+                    'pkce' => 'S256',
+                    'client_auth' => 'none',
+                    'instructions' => 'Add a connector with URL ' . $endpoints['resource']
+                        . '. OAuth discovery, PKCE S256, resource and iss are published automatically.',
+                ],
+                'diagnostic_mcp' => [
+                    'title' => 'Диагностический MCP (без токенов)',
+                    'mcp_url' => (string) (config('app.url') . '/mcp-test'),
+                    'instructions' => 'Доступен только при включённом режиме в админке; автоотключение через 60 минут.',
+                ],
+                'bearer_pat' => [
+                    'title' => 'Bearer PAT',
+                    'mcp_url' => $endpoints['resource'],
+                    'instructions' => 'Existing Sanctum tokens keep working: Authorization: Bearer <agent:read token>.',
+                ],
+            ],
             'chatgpt' => 'Add a connector with URL ' . $endpoints['resource']
                 . '. OAuth discovery, PKCE S256, resource and iss are published automatically.',
             'codex' => 'Use the MCP URL ' . $endpoints['resource']

@@ -44,7 +44,7 @@ final class OAuthAuthorizationService
             'redirect_uri' => $redirectUri,
             'resource' => $resource,
             'state' => $state,
-            'request_nonce_hash' => $requestNonce === null ? null : self::hash($requestNonce),
+            'request_nonce_hash' => $requestNonce,
             'expires_at' => now()->addSeconds((int) config('oauth.authorization_code_ttl_seconds', 60)),
             'created_at' => now(),
         ]);
@@ -155,13 +155,62 @@ final class OAuthAuthorizationService
      */
     public static function authenticateRequest(OAuthAuthorizationRequest $request, int $userId, ?string $sessionId): void
     {
-        $request->forceFill([
-            'user_id' => $userId,
-            'session_id' => $sessionId,
-            'status' => OAuthAuthorizationRequest::STATUS_AUTHENTICATED,
-            'authenticated_at' => now(),
-            'updated_at' => now(),
-        ])->save();
+        DB::transaction(function () use ($request, $userId, $sessionId): void {
+            /** @var OAuthAuthorizationRequest|null $locked */
+            $locked = OAuthAuthorizationRequest::query()
+                ->where('id', $request->id)
+                ->lockForUpdate()
+                ->first();
+            if ($locked === null) {
+                return;
+            }
+            // Просроченная транзакция не воскрешается.
+            if ($locked->expires_at !== null && $locked->expires_at->lt(now())) {
+                if ($locked->status !== OAuthAuthorizationRequest::STATUS_EXPIRED) {
+                    $locked->forceFill([
+                        'status' => OAuthAuthorizationRequest::STATUS_EXPIRED,
+                        'updated_at' => now(),
+                    ])->save();
+                }
+
+                return;
+            }
+            // Завершённые транзакции нельзя переводить обратно в authenticated.
+            if (in_array($locked->status, [
+                OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
+                OAuthAuthorizationRequest::STATUS_EXCHANGED,
+                OAuthAuthorizationRequest::STATUS_DENIED,
+                OAuthAuthorizationRequest::STATUS_EXPIRED,
+            ], true)) {
+                return;
+            }
+            // Защита от подмены аккаунта: если пользователь уже зафиксирован,
+            // он должен совпадать.
+            if ($locked->user_id !== null && (int) $locked->user_id !== $userId) {
+                return;
+            }
+            // Идемпотентность для повторного логина того же пользователя.
+            if ($locked->status === OAuthAuthorizationRequest::STATUS_AUTHENTICATED) {
+                $locked->forceFill([
+                    'session_id' => $sessionId,
+                    'updated_at' => now(),
+                ])->save();
+
+                return;
+            }
+            if ($locked->status !== OAuthAuthorizationRequest::STATUS_PENDING
+                && $locked->status !== OAuthAuthorizationRequest::STATUS_APPROVED) {
+                return;
+            }
+
+            $locked->forceFill([
+                'user_id' => $userId,
+                'session_id' => $sessionId,
+                'status' => OAuthAuthorizationRequest::STATUS_AUTHENTICATED,
+                'authenticated_at' => now(),
+                'updated_at' => now(),
+            ])->save();
+        });
     }
 
     /**
@@ -188,15 +237,33 @@ final class OAuthAuthorizationService
             if ($locked === null) {
                 return null;
             }
+            // TTL проверяется внутри блокировки.
+            if ($locked->expires_at !== null && $locked->expires_at->lte(now())) {
+                if ($locked->status !== OAuthAuthorizationRequest::STATUS_EXPIRED) {
+                    $locked->forceFill([
+                        'status' => OAuthAuthorizationRequest::STATUS_EXPIRED,
+                        'updated_at' => now(),
+                    ])->save();
+                }
+
+                return null;
+            }
             if ($locked->status === OAuthAuthorizationRequest::STATUS_CODE_ISSUED
                 || $locked->status === OAuthAuthorizationRequest::STATUS_EXCHANGED) {
                 return ['already' => $locked];
+            }
+            if (in_array($locked->status, [
+                OAuthAuthorizationRequest::STATUS_DENIED,
+                OAuthAuthorizationRequest::STATUS_EXPIRED,
+            ], true)) {
+                return null;
             }
             // Допустимые исходные статусы: authenticated (после логина) и pending
             // (согласие уже есть — код выпускается сразу, без экрана согласия).
             if (! in_array($locked->status, [
                 OAuthAuthorizationRequest::STATUS_PENDING,
                 OAuthAuthorizationRequest::STATUS_AUTHENTICATED,
+                OAuthAuthorizationRequest::STATUS_APPROVED,
             ], true)) {
                 return null;
             }
@@ -232,19 +299,50 @@ final class OAuthAuthorizationService
 
     public static function denyRequest(OAuthAuthorizationRequest $request): void
     {
-        $request->forceFill([
-            'status' => OAuthAuthorizationRequest::STATUS_DENIED,
-            'updated_at' => now(),
-        ])->save();
+        DB::transaction(function () use ($request): void {
+            /** @var OAuthAuthorizationRequest|null $locked */
+            $locked = OAuthAuthorizationRequest::query()
+                ->where('id', $request->id)
+                ->lockForUpdate()
+                ->first();
+            if ($locked === null) {
+                return;
+            }
+            if (in_array($locked->status, [
+                OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
+                OAuthAuthorizationRequest::STATUS_EXCHANGED,
+                OAuthAuthorizationRequest::STATUS_DENIED,
+                OAuthAuthorizationRequest::STATUS_EXPIRED,
+            ], true)) {
+                return;
+            }
+            $locked->forceFill([
+                'status' => OAuthAuthorizationRequest::STATUS_DENIED,
+                'updated_at' => now(),
+            ])->save();
+        });
     }
 
     public static function markExchanged(OAuthAuthorizationRequest $request): void
     {
-        $request->forceFill([
-            'status' => OAuthAuthorizationRequest::STATUS_EXCHANGED,
-            'exchanged_at' => now(),
-            'updated_at' => now(),
-        ])->save();
+        DB::transaction(function () use ($request): void {
+            /** @var OAuthAuthorizationRequest|null $locked */
+            $locked = OAuthAuthorizationRequest::query()
+                ->where('id', $request->id)
+                ->lockForUpdate()
+                ->first();
+            if ($locked === null) {
+                return;
+            }
+            if ($locked->status !== OAuthAuthorizationRequest::STATUS_CODE_ISSUED) {
+                return;
+            }
+            $locked->forceFill([
+                'status' => OAuthAuthorizationRequest::STATUS_EXCHANGED,
+                'exchanged_at' => now(),
+                'updated_at' => now(),
+            ])->save();
+        });
     }
 
     /** Просроченные pending-транзакции → expired (вызывается при каждом authorize). */

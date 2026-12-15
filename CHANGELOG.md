@@ -1,3 +1,9 @@
+## [1.17.8] - 2026-12-15
+
+### Fixed
+
+- Stabilization of ChatGPT MCP connection.
+
 # Changelog
 
 Все значимые изменения NABILET Core оформляются в этом файле.

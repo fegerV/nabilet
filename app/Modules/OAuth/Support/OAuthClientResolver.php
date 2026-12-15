@@ -248,6 +248,23 @@ final class OAuthClientResolver
             }
         }
 
+        // Совместимость заявленных методов аутентификации клиента с теми,
+        // что поддерживает сервер (для CIMD-клиентов обязателен `none`).
+        $methodsSupported = $document['token_endpoint_auth_methods_supported'] ?? null;
+        if (is_array($methodsSupported) && ! in_array('none', $methodsSupported, true)) {
+            self::audit($clientId, 'cimd.invalid_document', 'auth_method_incompatible');
+
+            return null;
+        }
+        if (isset($document['token_endpoint_auth_method'])
+            && is_string($document['token_endpoint_auth_method'])
+            && $document['token_endpoint_auth_method'] !== 'none'
+            && ! (is_array($methodsSupported) && in_array('none', $methodsSupported, true))) {
+            self::audit($clientId, 'cimd.invalid_document', 'auth_method_incompatible');
+
+            return null;
+        }
+
         self::audit($clientId, 'cimd.loaded', 'ok');
 
         return $document;

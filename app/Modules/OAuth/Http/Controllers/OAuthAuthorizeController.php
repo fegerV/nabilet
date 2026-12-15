@@ -286,7 +286,7 @@ final class OAuthAuthorizeController extends Controller
             'code_challenge' => $challenge,
             'resource' => (string) OAuthIssuer::resource(),
             'scopes' => $scopes,
-            'state' => $request->query('state') === null ? null : mb_substr((string) $request->query('state'), 0, 512),
+            'state' => $request->query('state') === null ? null : (string) $request->query('state'),
         ];
     }
 
