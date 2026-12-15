@@ -303,7 +303,16 @@ final class OAuthAdminController extends Controller
             'self_check' => [
                 'app_url' => (string) config('app.url'),
                 'https' => str_starts_with((string) config('app.url'), 'https://'),
-                'dns' => true,
+                'dns' => (function (): bool {
+                    $host = (string) parse_url((string) config('app.url'), PHP_URL_HOST);
+                    if ($host === '') {
+                        return false;
+                    }
+                    if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+                        return true;
+                    }
+                    return checkdnsrr($host, 'A') || checkdnsrr($host, 'AAAA');
+                })(),
                 'curl' => extension_loaded('curl'),
                 'cimd' => \Nabilet\Modules\OAuth\Support\OAuthSettings::enabled(\Nabilet\Modules\OAuth\Support\OAuthSettings::CIMD),
             ],
@@ -350,7 +359,7 @@ final class OAuthAdminController extends Controller
                     'authorization_endpoint' => $endpoints['authorization_endpoint'],
                     'token_endpoint' => $endpoints['token_endpoint'],
                     'registration_endpoint' => $endpoints['registration_endpoint'],
-                    'scopes' => array_keys(OAuthScope::all()),
+                    'scopes' => OAuthScope::all(),
                     'pkce' => 'S256',
                     'client_auth' => 'none',
                     'instructions' => 'Add a connector with URL ' . $endpoints['resource']

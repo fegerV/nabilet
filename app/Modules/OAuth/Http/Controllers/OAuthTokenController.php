@@ -49,6 +49,16 @@ final class OAuthTokenController extends Controller
         }
 
         $clientId = trim((string) $request->input('client_id', ''));
+        if ($clientId === '') {
+            $header = (string) $request->header('Authorization', '');
+            if (str_starts_with($header, 'Basic ')) {
+                $decoded = base64_decode(substr($header, 6), true);
+                if (is_string($decoded) && str_contains($decoded, ':')) {
+                    [$user] = explode(':', $decoded, 2);
+                    $clientId = trim((string) $user);
+                }
+            }
+        }
         $client = OAuthClientResolver::resolve($clientId);
         if ($client === null) {
             OAuthAuditService::record('token.exchange_failed', null, OAuthClientResolver::hash($clientId), [

@@ -179,7 +179,7 @@ jobs:
         run: |
           set -e
           php tools/verify-release-artifact.php \
-            --manifest="$RUNNER_TEMP/release-artifact/manifest.json" \
+            --manifest="$RUNNER_TEMP/release-artifact/manifest-host.json" \
             --expected-version=${{ needs.package.outputs.version }} \
             --expected-commit="$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/site"
@@ -286,7 +286,7 @@ jobs:
         run: |
           set -e
           php tools/verify-release-artifact.php \
-            --manifest="$RUNNER_TEMP/release-artifact/manifest.json" \
+            --manifest="$RUNNER_TEMP/release-artifact/manifest-host.json" \
             --expected-version=${{ needs.package.outputs.version }} \
             --expected-commit="$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/site"

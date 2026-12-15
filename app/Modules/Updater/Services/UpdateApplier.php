@@ -29,7 +29,6 @@ final class UpdateApplier
 
     private const ROOT_FILES = [
         'artisan', 'composer.json', 'composer.lock', '.env.example', 'CHANGELOG.md', 'release.json',
-        'config/release.json',
     ];
 
     private const PUBLIC_FILES = ['index.php', 'robots.txt', 'favicon.svg', 'installer-tailwind.js', 'maintenance.php'];
@@ -63,15 +62,6 @@ final class UpdateApplier
 
             foreach (self::ROOT_FILES as $file) {
                 $this->swapFile($updateId, $file, $base . '/' . $file, $backup . '/' . $file, $staging . '/' . $file);
-            }
-
-            // release.json в update-safe архивах лежит в config/, а не в корне.
-            if (in_array('config/release.json', self::ROOT_FILES)
-                && is_file($staging . '/config/release.json')) {
-                $this->swapFile($updateId, 'config/release.json',
-                    $base . '/config/release.json',
-                    $backup . '/config/release.json',
-                    $staging . '/config/release.json');
             }
 
             $this->ensureDir($base . '/bootstrap/cache');

@@ -42,7 +42,7 @@ final class OAuthAuditService
             // Сбой журналирования не должен ломать авторизацию.
             \Illuminate\Support\Facades\Log::warning('OAuth audit write failed', [
                 'event' => $event,
-                'error' => $e->getMessage(),
+                'error' => get_class($e),
             ]);
         }
     }
