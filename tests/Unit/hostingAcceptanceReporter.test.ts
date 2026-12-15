@@ -24,6 +24,7 @@ describe('mandatory hosting acceptance result', () => {
     const reporter = new RequiredReporter()
     result(reporter, '@purchase')
     result(reporter, '@upgrade')
+    result(reporter, '@oauth')
     expect(reporter.onEnd({ status: 'passed' } as FullResult)).toBeUndefined()
   })
 })
