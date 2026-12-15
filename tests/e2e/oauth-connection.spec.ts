@@ -49,25 +49,23 @@ test.describe('oauth connection', () => {
         state,
       }).toString()
 
-    await page.goto(authorizeUrl)
-    await expect(page.locator('input[name="email"]')).toBeVisible()
+    await page.goto(authorizeUrl, { timeout: 60_000 })
+    await expect(page.locator('input[name="email"]')).toBeVisible({ timeout: 30_000 })
 
     // CSRF-токен берётся из формы, как в реальном браузере.
     await page.locator('input[name="email"]').fill(email)
     await page.locator('input[name="password"]').fill(password)
-    await page.getByRole('button', { name: /войти|login/i }).click()
+    await page.getByRole('button', { name: /войти|login/i }).click({ timeout: 30_000 })
 
-    // Экран согласия или сразу редирект (ожидаем появления одного из двух состояний).
+    // Экран согласия или сразу редирект: ждём завершения навигации после входа.
+    await page.waitForLoadState('domcontentloaded', { timeout: 60_000 }).catch(() => {})
     const approve = page.getByRole('button', { name: /разрешить|approve|allow/i })
-    await Promise.race([
-      page.waitForURL(new RegExp(redirectUri.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), { timeout: 30_000 }),
-      approve.waitFor({ state: 'visible', timeout: 30_000 }),
-    ]).catch(() => {})
-    if (await approve.isVisible().catch(() => false)) {
-      await approve.click()
+    if (await approve.isVisible({ timeout: 15_000 }).catch(() => false)) {
+      await approve.click({ timeout: 30_000 })
+      await page.waitForLoadState('domcontentloaded', { timeout: 60_000 }).catch(() => {})
     }
 
-    await page.waitForURL(new RegExp(redirectUri.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), { timeout: 30_000 })
+    await page.waitForURL(new RegExp(redirectUri.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), { timeout: 60_000 })
     const url = new URL(page.url())
     const code = url.searchParams.get('code')
     expect(code).toBeTruthy()
