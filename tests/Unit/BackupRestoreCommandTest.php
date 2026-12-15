@@ -19,22 +19,26 @@ use Nabilet\Tests\Support\TestCase;
  * и job PHPUnit съел шесть часов вместо минут — снаружи это выглядело как
  * «повис тест».
  *
- * Проверка структурная (как и для дампа): команда обязана нести
- * `lock_wait_timeout`, `innodb_lock_wait_timeout` и `--connect-timeout`, а
- * пароль не должен появляться ни флагом `-p`, ни аргументом. Тест не требует
- * Composer, MySQL и файловой системы — он идёт в `php tests/run.php`.
+ * Проверка структурная (как и для дампа): команда наката обязана нести
+ * `lock_wait_timeout` и `innodb_lock_wait_timeout`, а пароль не должен
+ * появляться ни флагом `-p`, ни аргументом. Тест не требует Composer, MySQL и
+ * файловой системы — он идёт в `php tests/run.php`.
+ *
+ * Отдельно закреплено, чего в командах быть НЕ должно: клиентских флагов
+ * `--connect-timeout`. Добавленные «на всякий случай», они сломали рабочий дамп
+ * в CI (`mysqldump exited with 7`), а от зависания дамп защищён
+ * `--single-transaction`. Предел ожидания — свойство НАКАТА, и он один.
  */
 final class BackupRestoreCommandTest extends TestCase
 {
     private const SECRET = 's3cr3t-pa$$word';
 
-    public function testTheRestoreCommandBoundsLockWaitsAndConnectsWithATimeout(): void
+    public function testTheRestoreCommandBoundsLockWaits(): void
     {
         $command = BackupRestoreService::buildRestoreCommand('/tmp/nabilet_restore_creds', 'nabilet', '/tmp/dump.sql');
 
         $this->assertStringContainsString('--defaults-extra-file=', $command);
         $this->assertStringContainsString(escapeshellarg('/tmp/nabilet_restore_creds'), $command);
-        $this->assertStringContainsString('--connect-timeout=10', $command);
         $this->assertStringContainsString('lock_wait_timeout=300', $command);
         $this->assertStringContainsString('innodb_lock_wait_timeout=300', $command);
         $this->assertStringContainsString(escapeshellarg('nabilet') . ' <', $command);
@@ -63,11 +67,14 @@ final class BackupRestoreCommandTest extends TestCase
         $this->assertStringContainsString('< ' . escapeshellarg('/tmp/dump.sql'), $command);
     }
 
-    public function testTheDumpCommandAlsoBoundsTheConnectionAttempt(): void
+    public function testNeitherCommandPassesClientConnectionFlags(): void
     {
-        $command = YandexDiskBackupService::buildDumpCommand('/tmp/creds', 'nabilet', '/tmp/out.sql');
+        $dump = YandexDiskBackupService::buildDumpCommand('/tmp/creds', 'nabilet', '/tmp/out.sql');
+        $restore = BackupRestoreService::buildRestoreCommand('/tmp/creds', 'nabilet', '/tmp/dump.sql');
 
-        $this->assertStringContainsString('--connect-timeout=10', $command);
-        $this->assertStringContainsString('--single-transaction', $command);
+        // Регрессия из CI: этот флаг превращал рабочий дамп в exit 7.
+        $this->assertFalse(str_contains($dump, '--connect-timeout'));
+        $this->assertFalse(str_contains($restore, '--connect-timeout'));
+        $this->assertStringContainsString('--single-transaction', $dump);
     }
 }

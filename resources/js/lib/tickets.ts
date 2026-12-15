@@ -7,7 +7,7 @@
  * Без токена (чистый вход) сервер возвращает пустой список — гость видит
  * пустой экран, а не ошибку авторизации.
  */
-import { get, send, getCustomerToken, getCartToken } from './api'
+import { get, send, buyerHeaders, getCartToken, setCartToken, BASE_URL } from './api'
 import type { TicketCard, TicketStatus, TicketTemplateConfig } from './types'
 
 /** Форма ответа GET /my-tickets (совпадает с TicketCardResource на бэкенде). */
@@ -88,13 +88,14 @@ export async function resendTicket(orderId: number | string, email?: string): Pr
 
 /** Download the issued PDF using the same buyer capability as My tickets. */
 export async function downloadTicketPdf(id: string): Promise<void> {
-  const headers: Record<string, string> = { Accept: 'application/pdf' }
-  const token = getCustomerToken()
-  const cart = getCartToken()
-  if (token) headers.Authorization = `Bearer ${token}`
-  if (cart) headers['X-Cart-Token'] = cart
-  const base = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api/v1'
-  const response = await fetch(`${base}/my-tickets/${encodeURIComponent(id)}/pdf`, { headers })
+  // Заголовки — из `buyerHeaders()`: то же правило выбора токена (сотрудник,
+  // затем покупатель) и тот же гостевой `X-Cart-Token`, что у списка билетов.
+  const response = await fetch(`${BASE_URL}/my-tickets/${encodeURIComponent(id)}/pdf`, {
+    headers: buyerHeaders('application/pdf', '/my-tickets'),
+  })
+  // Сервер мог выдать новый гостевой токен — сохраняем, как это делает `request()`.
+  const echoed = response.headers.get('X-Cart-Token')
+  if (echoed && echoed !== getCartToken()) setCartToken(echoed)
   if (response.status !== 200 || !response.headers.get('Content-Type')?.includes('application/pdf')) {
     throw new Error('Не удалось подготовить PDF. Попробуйте позже.')
   }

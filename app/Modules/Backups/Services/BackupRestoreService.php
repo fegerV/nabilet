@@ -471,19 +471,20 @@ final class BackupRestoreService
     /**
      * Команда наката дампа.
      *
-     * `--connect-timeout` и `lock_wait_timeout` — предохранители от «вечного»
-     * восстановления. Дамп содержит DDL, а DDL ждёт metadata lock, удерживаемый
-     * другой сессией; `lock_wait_timeout` по умолчанию равен году, поэтому такая
-     * сессия висела бы молча (именно так CI-прогон PHPUnit провёл шесть часов,
-     * пока внешний `mysql` ждал блокировку открытой тестовой транзакции).
-     * Пять минут — потолок, после которого восстановление честно падает с
-     * ошибкой и оставляет установку в режиме обслуживания, а не в подвешенном
-     * состоянии. Пароль, как и в дампе, передаётся файлом, а не аргументом.
+     * `lock_wait_timeout` и `innodb_lock_wait_timeout` — предохранители от
+     * «вечного» восстановления. Дамп содержит DDL, а DDL ждёт metadata lock,
+     * удерживаемый другой сессией; `lock_wait_timeout` по умолчанию равен году,
+     * поэтому такая сессия висела бы молча (именно так CI-прогон PHPUnit провёл
+     * шесть часов, пока внешний `mysql` ждал блокировку открытой тестовой
+     * транзакции). Пять минут — потолок, после которого восстановление честно
+     * падает с ошибкой и оставляет установку в режиме обслуживания, а не в
+     * подвешенном состоянии. Пароль, как и в дампе, передаётся файлом, а не
+     * аргументом.
      */
     public static function buildRestoreCommand(string $credentialsFile, string $database, string $sqlPath): string
     {
         return sprintf(
-            'mysql --defaults-extra-file=%s --connect-timeout=10 --init-command=%s %s < %s',
+            'mysql --defaults-extra-file=%s --init-command=%s %s < %s',
             escapeshellarg($credentialsFile),
             escapeshellarg('SET SESSION lock_wait_timeout=300, innodb_lock_wait_timeout=300'),
             escapeshellarg($database),
