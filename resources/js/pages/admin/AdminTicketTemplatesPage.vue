@@ -48,6 +48,12 @@ const templates = ref<TicketTemplate[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
 
+/** Куда вернуться после работы с макетом (передаётся мастером мероприятия). */
+const returnPath = computed<string | null>(() => {
+  const raw = route.query.return
+  return typeof raw === 'string' && raw.startsWith('/admin/') ? raw : null
+})
+
 const selectedId = computed<number | null>(() => {
   const raw = route.query.template
   if (typeof raw !== 'string' || raw === '' || raw === 'new') return null
@@ -282,6 +288,7 @@ async function duplicateFromList(template: TicketTemplate): Promise<void> {
         </p>
       </div>
       <div class="flex flex-wrap gap-2">
+        <NButton v-if="returnPath" variant="ghost" @click="router.push(returnPath)">← Вернуться в мастер</NButton>
         <NButton v-if="builderOpen" variant="secondary" @click="closeTemplate">← К списку</NButton>
         <NButton v-else variant="accent" @click="createTemplate">+ Создать шаблон</NButton>
       </div>

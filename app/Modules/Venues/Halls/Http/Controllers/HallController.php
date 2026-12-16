@@ -270,7 +270,7 @@ class HallController extends Controller
      */
     private function mayManageVenue(Venue $venue): bool
     {
-        $user = request()->user();
+        $user = auth('api')->user();
 
         if ($user === null || ! \Nabilet\Modules\Core\Users\Support\StaffRole::isStaff($user)) {
             return false;

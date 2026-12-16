@@ -19,7 +19,7 @@
 # ("Your lock file does not contain a compatible set of packages", exit code 2) and
 # the image never built. composer.json still says `^8.3` — that is what a bare
 # `composer update` on 8.3 would resolve against; the lock is what pins the floor.
-FROM php:8.4-fpm-alpine AS base
+FROM mirror.gcr.io/library/php:8.4-fpm-alpine AS base
 
 # Runtime libraries first: `lib*` packages are kept, `-dev` ones exist only to
 # compile the extensions and are removed afterwards so the image stays small.
@@ -73,7 +73,7 @@ COPY docker/php/opcache.ini /usr/local/etc/php/conf.d/zz-nabilet-opcache.ini
 # different PHP.
 FROM base AS build
 
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+COPY --from=mirror.gcr.io/library/composer:2 /usr/bin/composer /usr/bin/composer
 ENV COMPOSER_ALLOW_SUPERUSER=1 \
     COMPOSER_NO_INTERACTION=1
 

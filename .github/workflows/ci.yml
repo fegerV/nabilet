@@ -234,23 +234,13 @@ jobs:
       # a missing extension the code needs at boot, an `install` against a lock
       # that cannot resolve. hadolint reads the file; this runs it.
       #
-      # `docker/build-push-action` with `push: false` keeps the result in the
-      # runner's local daemon and lets BuildKit cache the dependency layer, so
-      # a red build here is a defect in the image rather than a slow network.
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-
+      # Прямой `docker build` использует встроенный BuildKit демона раннера и не
+      # тянет образ buildkit с Docker Hub (именно этот pull падал с ошибкой
+      # авторизации в `docker/setup-buildx-action`). Базовые образы Dockerfile
+      # берутся с зеркала mirror.gcr.io, поэтому анонимный pull Docker Hub не
+      # участвует вовсе.
       - name: Build the production image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: false
-          load: false
-          # Fail on a lock/install mismatch instead of silently falling back —
-          # the Dockerfile itself already prefers `composer install` when a lock
-          # is present, and one is committed.
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+        run: docker build --tag nabilet:ci .
 
   # ───────────────────────────────────────────────────────────────────────────
   # The authoritative check: does the DDL actually execute on MySQL 8.4?
@@ -269,7 +259,7 @@ jobs:
 
     services:
       mysql:
-        image: mysql:8.4
+        image: mirror.gcr.io/library/mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: rootpass
           MYSQL_DATABASE: nabilet
@@ -455,7 +445,7 @@ jobs:
 
     services:
       mysql:
-        image: mysql:8.4
+        image: mirror.gcr.io/library/mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: rootpass
           MYSQL_DATABASE: nabilet_test_suite

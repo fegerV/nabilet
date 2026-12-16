@@ -139,6 +139,10 @@ class UpdateEventRequest extends FormRequest
                 },
             ],
             'metadata' => ['nullable'],
+            // Оптимистичная блокировка: клиент присылает `updated_at` версии,
+            // которую он редактировал. Если в другой вкладке событие уже
+            // изменили — 409, и правка не затирает чужие изменения.
+            'expected_updated_at' => ['sometimes', 'nullable', 'string'],
         ];
     }
 

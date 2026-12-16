@@ -47,6 +47,9 @@ final class EventDuplicationService
         $includeGallery = (bool) ($options['include_gallery'] ?? true);
         $includeArtists = (bool) ($options['include_artists'] ?? true);
         $includeTemplate = (bool) ($options['include_ticket_template'] ?? true);
+        $newPrimaryDate = isset($options['starts_at']) && is_string($options['starts_at']) && trim($options['starts_at']) !== ''
+            ? trim($options['starts_at'])
+            : null;
 
         return DB::transaction(function () use (
             $source,
@@ -56,6 +59,7 @@ final class EventDuplicationService
             $includeGallery,
             $includeArtists,
             $includeTemplate,
+            $newPrimaryDate,
         ): Event {
             $copy = $this->events->create([
                 'organization_id' => $source->organization_id,
@@ -77,7 +81,7 @@ final class EventDuplicationService
             ]);
 
             if ($includeSessions) {
-                $this->copySessions($source, $copy, $includePrices);
+                $this->copySessions($source, $copy, $includePrices, $newPrimaryDate);
             }
 
             if ($includeTranslations) {
@@ -96,7 +100,7 @@ final class EventDuplicationService
         });
     }
 
-    private function copySessions(Event $source, Event $copy, bool $includePrices): void
+    private function copySessions(Event $source, Event $copy, bool $includePrices, ?string $newPrimaryDate = null): void
     {
         $sourceSessions = app(OrganizationContext::class)->withoutScope(
             fn () => Session::query()
@@ -104,6 +108,25 @@ final class EventDuplicationService
                 ->orderBy('id')
                 ->get()
         );
+
+        // Сдвиг всех дат относительно новой основной даты: сохраняем
+        // интервалы между сеансами (тур, несколько дней).
+        $shift = null;
+        if ($newPrimaryDate !== null) {
+            $sourcePrimary = $sourceSessions->firstWhere('id', $source->primary_session_id)
+                ?? $sourceSessions->first();
+            if ($sourcePrimary !== null && $sourcePrimary->starts_at !== null) {
+                $candidate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $newPrimaryDate) === 1
+                    ? $newPrimaryDate . ' ' . $sourcePrimary->starts_at->format('H:i:s')
+                    : $newPrimaryDate;
+                try {
+                    $target = new \DateTimeImmutable($candidate);
+                    $shift = $target->getTimestamp() - $sourcePrimary->starts_at->getTimestamp();
+                } catch (\Throwable $e) {
+                    $shift = null;
+                }
+            }
+        }
 
         /** @var array<int, array{id: int, source: Session}> $copied */
         $copied = [];
@@ -113,8 +136,8 @@ final class EventDuplicationService
                 'venue_id' => $sourceSession->venue_id,
                 'hall_id' => $sourceSession->hall_id,
                 'schema_version_id' => $sourceSession->schema_version_id,
-                'starts_at' => $sourceSession->starts_at,
-                'ends_at' => $sourceSession->ends_at,
+                'starts_at' => $this->shiftDate($sourceSession->starts_at, $shift),
+                'ends_at' => $this->shiftDate($sourceSession->ends_at, $shift),
                 'timezone' => $sourceSession->timezone,
                 'status' => SessionStateMachine::DRAFT,
                 // Окна продаж не переносим: расписание продаж копии
@@ -148,9 +171,18 @@ final class EventDuplicationService
             'primary_session_id' => $primary['id'],
             'venue_id' => $sourcePrimary->venue_id,
             'schema_version_id' => $sourcePrimary->schema_version_id,
-            'starts_at' => $sourcePrimary->starts_at,
-            'ends_at' => $sourcePrimary->ends_at,
+            'starts_at' => $this->shiftDate($sourcePrimary->starts_at, $shift),
+            'ends_at' => $this->shiftDate($sourcePrimary->ends_at, $shift),
         ])->save();
+    }
+
+    private function shiftDate(?\DateTimeInterface $date, ?int $shift): ?\DateTimeInterface
+    {
+        if ($date === null || $shift === null || $shift === 0) {
+            return $date;
+        }
+
+        return (new \DateTimeImmutable($date->format('Y-m-d H:i:s')))->modify(sprintf('%+d seconds', $shift));
     }
 
     private function copyPrices(int $sourceSessionId, int $newSessionId): void
@@ -177,6 +209,9 @@ final class EventDuplicationService
             $key = $item->seat_id !== null
                 ? 'seat:' . $item->seat_id
                 : 'zone:' . $item->standing_zone_id;
+            // Цена переносится только на позицию, которой есть соответствие в
+            // новой геометрии (то же место или та же стоячая зона). Цены
+            // позиций, которых в новой схеме нет, не применяются.
             if (! isset($prices[$key])) {
                 continue;
             }

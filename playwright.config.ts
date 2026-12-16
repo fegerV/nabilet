@@ -35,8 +35,12 @@ export default defineConfig({
   timeout: 120_000,
   expect: { timeout: 15_000 },
   use: {
-    // A one-day self-signed certificate, only on the explicit loopback CI stand.
-    ignoreHTTPSErrors: process.env.E2E_REQUIRED === '1',
+    // A one-day self-signed certificate, only on the explicit loopback stand.
+    ignoreHTTPSErrors: process.env.E2E_REQUIRED === '1'
+      || process.env.E2E_IGNORE_HTTPS === '1'
+      || /^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(baseURL),
+    // Optional local browser channel (e.g. chrome) when bundled Chromium cannot reach the network.
+    channel: process.env.E2E_BROWSER_CHANNEL || undefined,
     baseURL: baseURL || 'http://127.0.0.1:8080',
     actionTimeout: 20_000,
     navigationTimeout: 30_000,

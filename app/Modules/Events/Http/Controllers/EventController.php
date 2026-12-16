@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\Events\Http\Controllers;
 
+use Nabilet\Core\Errors\ConflictError;
 use Nabilet\Core\Errors\NotFoundError;
 use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Modules\Core\Users\Support\StaffRole;
@@ -58,6 +59,11 @@ class EventController extends Controller
         if (! $this->maySeeUnpublished($request)) {
             unset($filters['status']);
             $filters['statuses'] = EventStatus::publiclyVisible();
+        } else {
+            // Репозиторий читает каталог в bypass, поэтому ветка сотрудника
+            // обязана сама сузить выборку до своей организации: иначе Bearer
+            // сотрудника A отдавал бы черновики организации B.
+            $filters['organization_id'] = app(OrganizationContext::class)->idOrNull() ?? 0;
         }
 
         // Потолок на per_page (аудит производительности 1.5): запрос
@@ -90,7 +96,7 @@ class EventController extends Controller
      */
     private function maySeeUnpublished(Request $request): bool
     {
-        $user = $request->user();
+        $user = auth('api')->user();
 
         return $user !== null && StaffRole::isStaff($user);
     }
@@ -101,7 +107,10 @@ class EventController extends Controller
      */
     private function assertPubliclyVisible(Event $event): void
     {
-        if ($this->maySeeUnpublished(request())) {
+        $user = auth('api')->user();
+        if ($user !== null
+            && StaffRole::isStaff($user)
+            && app(OrganizationContext::class)->allows($event->organization_id)) {
             return;
         }
         // Та же витрина каталога использует EventStatus::publiclyVisible()
@@ -340,6 +349,18 @@ class EventController extends Controller
     {
         $data = $request->validated();
 
+        $expectedUpdatedAt = $data['expected_updated_at'] ?? null;
+        unset($data['expected_updated_at']);
+        if (is_string($expectedUpdatedAt) && $expectedUpdatedAt !== '' && $event->updated_at !== null) {
+            $expected = strtotime($expectedUpdatedAt);
+            if ($expected !== false && $expected !== $event->updated_at->getTimestamp()) {
+                throw new ConflictError(
+                    'Мероприятие уже изменено в другой вкладке. Обновите страницу, чтобы не потерять чужие правки.',
+                    'EVENT_CONFLICT',
+                );
+            }
+        }
+
         // Прежний адрес запоминаем ДО записи: после `update()` взять его негде —
         // `$event` уже перезаписан новым slug.
         $previousSlug = $event->slug;
@@ -423,6 +444,9 @@ class EventController extends Controller
             'include_gallery' => ['sometimes', 'boolean'],
             'include_artists' => ['sometimes', 'boolean'],
             'include_ticket_template' => ['sometimes', 'boolean'],
+            // Новая дата проведения основной сеанса: все остальные сеансы
+            // сдвигаются на ту же величину, сохраняя интервалы между собой.
+            'starts_at' => ['sometimes', 'nullable', 'date'],
         ]);
 
         $copy = $this->duplication->duplicate($event, $options);

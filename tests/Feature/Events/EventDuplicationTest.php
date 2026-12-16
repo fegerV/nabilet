@@ -300,6 +300,71 @@ final class EventDuplicationTest extends TestCase
         $this->assertNotContains(250000, $prices);
     }
 
+    public function test_duplicate_with_new_date_shifts_all_sessions_by_the_same_offset(): void
+    {
+        $organizationId = $this->seedOrganization();
+        $this->actingAsAdmin($organizationId);
+        [$sourceId, $sourceSessionId] = $this->createSourceEvent($organizationId);
+
+        $sourceSession = DB::table('sessions')->where('id', $sourceSessionId)->first();
+        $now = now()->toDateTimeString();
+
+        // Второй сеанс на 3 дня позже в том же зале и с той же геометрией.
+        $secondId = (int) DB::table('sessions')->insertGetId([
+            'public_id' => (string) Str::ulid()->toBase32(),
+            'organization_id' => $organizationId,
+            'event_id' => $sourceId,
+            'venue_id' => $sourceSession->venue_id,
+            'hall_id' => $sourceSession->hall_id,
+            'schema_version_id' => $sourceSession->schema_version_id,
+            'starts_at' => now()->addDays(13)->setTime(19, 0)->toDateTimeString(),
+            'timezone' => 'Asia/Almaty',
+            'status' => 'draft',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        foreach (DB::table('inventory_items')->where('session_id', $sourceSessionId)->get() as $item) {
+            DB::table('inventory_items')->insert([
+                'public_id' => (string) Str::ulid()->toBase32(),
+                'organization_id' => $organizationId,
+                'session_id' => $secondId,
+                'type' => $item->type,
+                'seat_id' => $item->seat_id,
+                'standing_zone_id' => $item->standing_zone_id,
+                'price_amount' => $item->price_amount,
+                'currency' => 'RUB',
+                'capacity' => $item->capacity,
+                'available_quantity' => $item->capacity,
+                'status' => 'available',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        $newDate = now()->addDays(40)->format('Y-m-d');
+        $response = $this->postJson("/api/v1/events/{$sourceId}/duplicate", [
+            'starts_at' => $newDate,
+        ])->assertStatus(201);
+        $copyId = (int) $response->json('data.id');
+
+        $copySessions = DB::table('sessions')->where('event_id', $copyId)->orderBy('starts_at')->get();
+        $this->assertCount(2, $copySessions);
+        $this->assertSame($newDate, substr((string) $copySessions[0]->starts_at, 0, 10));
+        $this->assertSame('19:00:00', substr((string) $copySessions[0]->starts_at, 11, 8));
+        // Интервал между сеансами сохранился.
+        $this->assertSame(
+            $newDate,
+            substr((string) \Illuminate\Support\Carbon::parse($copySessions[1]->starts_at)->subDays(3)->toDateTimeString(), 0, 10)
+        );
+        $copy = DB::table('events')->where('id', $copyId)->first();
+        $this->assertSame($newDate, substr((string) $copy->starts_at, 0, 10));
+        // Расписание продаж не переносится.
+        foreach ($copySessions as $session) {
+            $this->assertNull($session->sales_start_at);
+            $this->assertNull($session->sales_end_at);
+        }
+    }
+
     public function test_anonymous_request_cannot_duplicate(): void
     {
         $organizationId = $this->seedOrganization();
