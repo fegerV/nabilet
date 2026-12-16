@@ -90,7 +90,7 @@ class EventController extends Controller
      */
     private function maySeeUnpublished(Request $request): bool
     {
-        $user = $request->user();
+        $user = auth('api')->user();
 
         return $user !== null && StaffRole::isStaff($user);
     }

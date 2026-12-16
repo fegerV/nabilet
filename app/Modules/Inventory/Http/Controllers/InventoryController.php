@@ -133,7 +133,7 @@ class InventoryController extends Controller
             throw new NotFoundError('Session', (string) $sessionId);
         }
 
-        if (StaffRole::isStaff(request()->user())) {
+        if (StaffRole::isStaff(auth('api')->user())) {
             if (! app(OrganizationContext::class)->allows($session->organization_id)) {
                 throw new NotFoundError('Session', (string) $sessionId);
             }
