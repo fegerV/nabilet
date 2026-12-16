@@ -446,6 +446,10 @@ class EventController extends Controller
      */
     public function launchSales(Request $request, Event $event): JsonResponse
     {
+        $request->validate([
+            'scheduled_at' => 'nullable|date',
+        ]);
+
         $scheduledAt = $request->input('scheduled_at');
         $updated = $this->sales->launch($event, is_string($scheduledAt) ? $scheduledAt : null);
 

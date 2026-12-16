@@ -37,7 +37,7 @@ class EventSalesService
      */
     public function readiness(Event $event): array
     {
-        $event->refresh();
+        app(OrganizationContext::class)->withoutScope(fn () => $event->refresh());
 
         $checks = [];
 
@@ -54,7 +54,7 @@ class EventSalesService
         $checks['has_sessions'] = $sessionCount > 0;
 
         // Опубликованная схема + инвентарь
-        $primarySession = $event->primarySession;
+        $primarySession = app(OrganizationContext::class)->withoutScope(fn () => $event->primarySession);
         $hasSchema = false;
         $hasInventory = false;
         $unpricedItems = 0;
@@ -116,11 +116,35 @@ class EventSalesService
             );
         }
 
+        // Идемпотентность: если продажи уже запущены и новое расписание не
+        // передано, повторный запуск ничего не меняет (защита от двойного
+        // клика и повторного вызова). Перезапись sales_start_at при этом не
+        // происходит.
+        $primarySession = app(OrganizationContext::class)->withoutScope(fn () => $event->primarySession);
+        if ($scheduledAt === null && $primarySession !== null
+            && $primarySession->status === SessionStateMachine::ON_SALE) {
+            return $event->fresh();
+        }
+
+        // Валидация расписания: невалидная строка не должна давать 500.
+        if ($scheduledAt !== null) {
+            try {
+                new \DateTimeImmutable($scheduledAt);
+            } catch (\Throwable $e) {
+                throw new ValidationError(
+                    ['scheduled_at' => ['Некорректная дата/время запуска.']],
+                    'Некорректное расписание запуска продаж.'
+                );
+            }
+        }
+
         // Публикация анонса (идемпотентно)
         $this->publication->publish($event);
 
         return DB::transaction(function () use ($event, $scheduledAt): Event {
-            $locked = Event::query()->lockForUpdate()->findOrFail($event->id);
+            $locked = app(OrganizationContext::class)->withoutScope(
+                fn () => Event::query()->lockForUpdate()->findOrFail($event->id)
+            );
 
             $now = now();
             $salesStart = $scheduledAt !== null ? new \DateTimeImmutable($scheduledAt) : $now;
@@ -138,7 +162,9 @@ class EventSalesService
             );
 
             foreach ($sessions as $session) {
-                $lockedSession = Session::query()->lockForUpdate()->find($session->id);
+                $lockedSession = app(OrganizationContext::class)->withoutScope(
+                    fn () => Session::query()->lockForUpdate()->find($session->id)
+                );
                 if ($lockedSession === null) {
                     continue;
                 }
@@ -158,7 +184,7 @@ class EventSalesService
                 $lockedSession->save();
             }
 
-            return $locked->fresh();
+            return app(OrganizationContext::class)->withoutScope(fn () => $locked->fresh());
         });
     }
 
@@ -168,14 +194,18 @@ class EventSalesService
     public function stop(Event $event): Event
     {
         return DB::transaction(function () use ($event): Event {
-            $locked = Event::query()->lockForUpdate()->findOrFail($event->id);
+            $locked = app(OrganizationContext::class)->withoutScope(
+                fn () => Event::query()->lockForUpdate()->findOrFail($event->id)
+            );
 
             $sessions = app(OrganizationContext::class)->withoutScope(
                 fn () => Session::query()->where('event_id', $locked->id)->get()
             );
 
             foreach ($sessions as $session) {
-                $lockedSession = Session::query()->lockForUpdate()->find($session->id);
+                $lockedSession = app(OrganizationContext::class)->withoutScope(
+                    fn () => Session::query()->lockForUpdate()->find($session->id)
+                );
                 if ($lockedSession === null) {
                     continue;
                 }
@@ -185,7 +215,7 @@ class EventSalesService
                 }
             }
 
-            return $locked->fresh();
+            return app(OrganizationContext::class)->withoutScope(fn () => $locked->fresh());
         });
     }
 
@@ -195,14 +225,18 @@ class EventSalesService
     public function resume(Event $event): Event
     {
         return DB::transaction(function () use ($event): Event {
-            $locked = Event::query()->lockForUpdate()->findOrFail($event->id);
+            $locked = app(OrganizationContext::class)->withoutScope(
+                fn () => Event::query()->lockForUpdate()->findOrFail($event->id)
+            );
 
             $sessions = app(OrganizationContext::class)->withoutScope(
                 fn () => Session::query()->where('event_id', $locked->id)->get()
             );
 
             foreach ($sessions as $session) {
-                $lockedSession = Session::query()->lockForUpdate()->find($session->id);
+                $lockedSession = app(OrganizationContext::class)->withoutScope(
+                    fn () => Session::query()->lockForUpdate()->find($session->id)
+                );
                 if ($lockedSession === null) {
                     continue;
                 }
@@ -212,7 +246,7 @@ class EventSalesService
                 }
             }
 
-            return $locked->fresh();
+            return app(OrganizationContext::class)->withoutScope(fn () => $locked->fresh());
         });
     }
 }
