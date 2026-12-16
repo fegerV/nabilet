@@ -1011,16 +1011,12 @@ const publishedAtText = computed<string | null>(() => {
 
     <!-- Мастер создания мероприятия: пять шагов. Шаги 3–5 выполняются после
          сохранения карточки (цены на сеансе, билет, публикация и продажи). -->
-    <ol class="mb-4 flex flex-wrap items-center gap-2 text-xs">
-      <li v-for="(s, i) in ['Мероприятие', 'Площадка и сеанс', 'Цены', 'Билет', 'Публикация']" :key="s" class="flex items-center gap-2">
-        <span class="flex h-6 w-6 items-center justify-center rounded-full border border-line text-subtle">{{ i + 1 }}</span>
-        <span class="text-muted">{{ s }}</span>
-        <span v-if="i < 4" class="text-subtle">→</span>
-      </li>
-    </ol>
-    <p v-if="!isEdit" class="mb-4 text-xs text-subtle">Черновик сохраняется автоматически.</p>
+    <div class="mb-6 flex flex-wrap items-center gap-2 text-xs">
+      <span v-for="(s, i) in ['Мероприятие','Площадка и сеанс','Цены','Билет','Публикация']" :key="s" class="rounded-full border border-line px-3 py-1 text-muted">{{ i + 1 }}. {{ s }}</span>
+      <span v-if="!isEdit" class="ml-auto text-subtle">Черновик сохраняется автоматически</span>
+    </div>
 
-    <form v-else class="surface-card space-y-6 p-5" @submit.prevent="save()">
+    <form v-if="!loading" class="surface-card space-y-6 p-5" @submit.prevent="save()">
       <!-- ── Основное ── -->
       <section>
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Основное</h2>
