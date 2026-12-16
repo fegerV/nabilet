@@ -134,6 +134,11 @@ return Application::configure(basePath: dirname(__DIR__))
         // `published`, и разметка обещала Google событие в будущем с билетами в
         // наличии. По расписанию, поэтому регистрация обязательна.
         \Nabilet\Modules\Events\Console\SyncEventStatusCommand::class,
+        // Запуск запланированных продаж: scheduled → on_sale, когда наступило
+        // время старта (EventSalesService::launch со scheduled_at). По расписанию,
+        // поэтому регистрация обязательна — неизвестная команда валит весь
+        // `schedule:run`.
+        \Nabilet\Modules\Events\Console\LaunchScheduledSalesCommand::class,
         // Сведение артистов из `event_artists` в канонические записи `artists`
         // (стратегия SEO, B-1). Регистрация обязательна по той же причине, что у
         // команд выше: модульные провайдеры не бутятся, а Laravel не находит

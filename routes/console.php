@@ -25,6 +25,11 @@ use Nabilet\Modules\Backups\Services\BackupScheduleSettings;
 // (именно php83: composer.json требует ^8.3 — см. аудит установщика W-4)
 Schedule::command('seats:clear-expired')->everyMinute();
 
+// Запуск запланированных продаж: когда наступило sales_start_at, сеансы
+// переходят scheduled → on_sale. Без этой задачи запланированный старт не
+// срабатывает, и продажи остаются закрытыми навсегда.
+Schedule::command('sales:launch-scheduled')->everyMinute()->withoutOverlapping();
+
 // Очередь: транзакционная почта и исходящие вебхуки кладутся в неё, чтобы
 // сетевые вызовы не попадали в транзакцию оплаты. На шаред-хостинге нет
 // постоянных воркеров, поэтому очередь разбирается порциями по крону:

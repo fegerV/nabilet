@@ -120,11 +120,19 @@ function onDeleted(): void {
 /** Включить/выключить макет: раньше бейдж был, но переключателя не было. */
 async function toggleActive(template: TicketTemplate): Promise<void> {
   try {
-    await send(`/ticket-templates/${template.id}`, 'PUT', { active: !template.active })
-    template.active = !template.active
+    // PUT /ticket-templates/{id} требует base_updated_at (оптимистическая
+    // блокировка). Раньше переключатель его не присылал и получал 422.
+    const res = await send<Partial<TicketTemplate>>(`/ticket-templates/${template.id}`, 'PUT', {
+      active: !template.active,
+      base_updated_at: template.updated_at,
+    })
+    const payload = (res as unknown as { data?: Partial<TicketTemplate> }).data ?? (res as unknown as Partial<TicketTemplate>)
+    template.active = payload.active ?? !template.active
+    if (payload.updated_at) template.updated_at = payload.updated_at
     ui.notify('mint', template.active ? 'Шаблон включён' : 'Шаблон выключен', template.name)
   } catch (e) {
     ui.notify('rose', 'Не удалось изменить статус', e instanceof ApiError ? e.message : String(e))
+    if (e instanceof ApiError && e.code === 'TICKET_TEMPLATE_CONFLICT') void load()
   }
 }
 

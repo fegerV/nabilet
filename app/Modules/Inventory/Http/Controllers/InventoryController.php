@@ -291,8 +291,8 @@ class InventoryController extends Controller
      * проданные билеты остаются нетронутыми; открытые корзины синхронизируются.
      * Полная семантика — InventoryService::updateRowPrices().
      *
-     * `session_only=true` в теле — цены применяются только к инвентарю этого
-     * сеанса, сетка зала (hall_rows / standing_zones) не перезаписывается.
+     * `session_only=true` по умолчанию: цены применяются только к инвентарю
+     * этого сеанса, сетка зала (hall_rows / standing_zones) не перезаписывается.
      */
     public function updatePrices(UpdateRowPricesRequest $request, string $sessionId): JsonResponse
     {
@@ -301,7 +301,9 @@ class InventoryController extends Controller
         $result = $this->inventoryService->updateRowPrices(
             is_numeric($sessionId) ? (int) $sessionId : $sessionId,
             $validated['rows'],
-            (bool) ($validated['session_only'] ?? false)
+            // API default is session_only=true: a price edit never mutates shared
+            // hall geometry/base prices unless the caller explicitly opts out.
+            (bool) ($validated['session_only'] ?? true)
         );
 
         return response()->json([

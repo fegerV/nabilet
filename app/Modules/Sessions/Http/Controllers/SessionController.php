@@ -10,6 +10,7 @@ use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Core\Support\Paging;
 use Nabilet\Modules\HallSchemas\Domain\SchemaVersionState;
 use Nabilet\Modules\Sessions\Models\Session;
+use Nabilet\Modules\Events\Models\Event;
 use Nabilet\Modules\Sessions\StateMachines\SessionStateMachine;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -288,7 +289,33 @@ class SessionController extends Controller
                 $this->assertInventoryRegenerable($locked);
             }
 
+            // Проверка перехода статуса сеанса через машину состояний.
+            if (isset($data['status']) && $data['status'] !== $locked->status) {
+                if (! SessionStateMachine::make()->can((string) $locked->status, (string) $data['status'])) {
+                    throw new ConflictError(
+                        sprintf('Cannot transition session from "%s" to "%s".', (string) $locked->status, (string) $data['status']),
+                        'SESSION_TRANSITION_NOT_ALLOWED',
+                        ['from' => $locked->status, 'to' => $data['status']]
+                    );
+                }
+            }
+
             $locked->update($data);
+
+            // Обратная синхронизация: если это primary-сеанс мероприятия,
+            // прокидываем ключевые поля в родительское Event.
+            $primaryEvent = Event::query()->where('primary_session_id', $locked->id)->first();
+            if ($primaryEvent !== null) {
+                $syncFields = [];
+                foreach (['starts_at', 'ends_at', 'venue_id', 'schema_version_id', 'sales_start_at', 'sales_end_at'] as $field) {
+                    if (array_key_exists($field, $data)) {
+                        $syncFields[$field] = $locked->{$field};
+                    }
+                }
+                if ($syncFields !== []) {
+                    $primaryEvent->fill($syncFields)->save();
+                }
+            }
 
             if ($schemaChanged) {
                 /** @var HallSchemaVersion $schemaVersion */

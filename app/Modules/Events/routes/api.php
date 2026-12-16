@@ -42,6 +42,20 @@ Route::prefix('events')->group(function () {
         ->middleware(['auth:api', 'admin'])
         ->whereNumber('event');
 
+    // ── Продажи ────────────────────────────────────────────────────────
+    Route::get('/{event}/sales-readiness', [EventController::class, 'salesReadiness'])
+        ->middleware(['auth:api', 'admin'])
+        ->whereNumber('event');
+    Route::post('/{event}/sales/launch', [EventController::class, 'launchSales'])
+        ->middleware(['auth:api', 'admin'])
+        ->whereNumber('event');
+    Route::post('/{event}/sales/stop', [EventController::class, 'stopSales'])
+        ->middleware(['auth:api', 'admin'])
+        ->whereNumber('event');
+    Route::post('/{event}/sales/resume', [EventController::class, 'resumeSales'])
+        ->middleware(['auth:api', 'admin'])
+        ->whereNumber('event');
+
     // ── Дополнительные фото и видео ──────────────────────────────────────
     //
     // До этого раздела в форме мероприятия не было ни одного поля для

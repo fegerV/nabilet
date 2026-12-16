@@ -18,7 +18,7 @@ use Nabilet\Modules\Core\Users\Support\StaffRole;
  *       { "row_id": 12, "price_amount": 250000 },          // сидячие ряды (hall_rows.id)
  *       { "standing_zone_id": 7, "price_amount": 300000 }  // стоячие зоны
  *     ],
- *     "session_only": true                                   // опционально
+ *     "session_only": true                                   // опционально, по умолчанию true
  *   }
  *
  * Допускается и плоский вид {"row_id": ..., "price_amount": ...} — один ряд,
@@ -84,10 +84,9 @@ class UpdateRowPricesRequest extends FormRequest
     {
         return [
             'rows' => ['required', 'array', 'min:1'],
-            // «Только этот сеанс»: по умолчанию false — цены перeоценивают инвентарь
-            // сеанса И сетку зала (hall_rows / standing_zones), поэтому будущие
-            // сеансы наследуют цену. `session_only=true` оставляет базовую сетку
-            // схемы нетронутой — для разовых цен под конкретный концерт.
+            // «Только этот сеанс»: по умолчанию true — цены меняют только
+            // инвентарь сеанса, базовая сетка зала остаётся нетронутой.
+            // session_only=false явно записывает цены и в hall_rows/standing_zones.
             'session_only' => ['sometimes', 'boolean'],
             'rows.*.price_amount' => ['required', 'integer', 'min:0'],
             // `bail` перед `exists:` — колонки BIGINT, а MySQL приводит строку к
@@ -96,6 +95,7 @@ class UpdateRowPricesRequest extends FormRequest
             // пропускает мусор — fail-open. Замеры в `CartController::addItem()`.
             'rows.*.row_id' => ['bail', 'sometimes', 'integer', 'exists:hall_rows,id'],
             'rows.*.standing_zone_id' => ['bail', 'sometimes', 'integer', 'exists:standing_zones,id'],
+            'rows.*.inventory_item_id' => ['bail', 'sometimes', 'integer', 'exists:inventory_items,id'],
         ];
     }
 
@@ -126,8 +126,8 @@ class UpdateRowPricesRequest extends FormRequest
 
         $errors = [];
         foreach ($data['rows'] ?? [] as $i => $row) {
-            if (empty($row['row_id']) && empty($row['standing_zone_id'])) {
-                $errors["rows.$i.row_id"] = ['Укажите row_id или standing_zone_id для каждой записи.'];
+            if (empty($row['row_id']) && empty($row['standing_zone_id']) && empty($row['inventory_item_id'])) {
+                $errors["rows.$i.row_id"] = ['Укажите row_id, standing_zone_id или inventory_item_id для каждой записи.'];
             }
         }
 

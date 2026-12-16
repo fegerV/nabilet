@@ -116,6 +116,14 @@ const publishing = ref(false)
 const cancelling = ref(false)
 const actionNotice = ref<{ tone: 'mint' | 'sun' | 'rose'; text: string } | null>(null)
 
+/** Продажи: готовность и управление. */
+const salesReadiness = ref<{ ready: boolean; checks: Record<string, boolean>; unpriced_items: number } | null>(null)
+const salesLoading = ref(false)
+const launching = ref(false)
+const stopping = ref(false)
+const resuming = ref(false)
+const scheduledAt = ref('')
+
 /* ── Шаблоны билетов ────────────────────────────────────────────────────────
  * `ticket_templates` — модуль Tickets; список нужен, чтобы выбрать макет в
  * форме. Ошибка загрузки НЕ блокирует сохранение карточки: сервер при
@@ -802,7 +810,7 @@ function reportDecision(
       ? {
           tone: 'mint',
           text: changed
-            ? 'Готово к продаже: мероприятие опубликовано, страница попала в афишу и в карту сайта.'
+            ? 'Анонс опубликован: страница попала в афишу и в карту сайта. Запуск продаж — отдельная кнопка ниже.'
             : 'Мероприятие уже опубликовано.',
         }
       : { tone: 'mint', text: 'Мероприятие отменено.' }
@@ -839,7 +847,7 @@ async function changePublication(action: 'publish' | 'cancel'): Promise<void> {
     if (verdict === 'allowed') {
       ui.notify(
         'mint',
-        action === 'publish' ? 'Готово к продаже' : 'Мероприятие отменено',
+        action === 'publish' ? 'Анонс опубликован' : 'Мероприятие отменено',
         form.value.title,
       )
     }
@@ -884,6 +892,68 @@ async function cancelFlow(): Promise<void> {
     return
   }
   await changePublication('cancel')
+}
+
+/** Загрузить готовность к продажам. */
+async function loadSalesReadiness(): Promise<void> {
+  if (!isEdit.value || !eventId.value) return
+  salesLoading.value = true
+  try {
+    const res = await get<{ ready: boolean; checks: Record<string, boolean>; unpriced_items: number }>(`/events/${eventId.value}/sales-readiness`)
+    salesReadiness.value = res.data
+  } catch (e) {
+    salesReadiness.value = null
+    actionNotice.value = { tone: 'rose', text: e instanceof Error ? e.message : String(e) }
+  } finally {
+    salesLoading.value = false
+  }
+}
+
+async function launchSales(): Promise<void> {
+  if (!isEdit.value || !eventId.value || launching.value) return
+  launching.value = true
+  actionNotice.value = null
+  try {
+    const payload: Record<string, unknown> = {}
+    if (scheduledAt.value) payload.scheduled_at = new Date(scheduledAt.value).toISOString()
+    await send<{ data: Record<string, unknown> }>(`/events/${eventId.value}/sales/launch`, 'POST', payload)
+    actionNotice.value = { tone: 'mint', text: scheduledAt.value ? 'Продажи запланированы.' : 'Продажи запущены.' }
+    await loadSalesReadiness()
+  } catch (e) {
+    actionNotice.value = { tone: 'rose', text: e instanceof Error ? e.message : String(e) }
+  } finally {
+    launching.value = false
+  }
+}
+
+async function stopSales(): Promise<void> {
+  if (!isEdit.value || !eventId.value || stopping.value) return
+  stopping.value = true
+  actionNotice.value = null
+  try {
+    await send(`/events/${eventId.value}/sales/stop`, 'POST', {})
+    actionNotice.value = { tone: 'sun', text: 'Продажи остановлены.' }
+    await loadSalesReadiness()
+  } catch (e) {
+    actionNotice.value = { tone: 'rose', text: e instanceof Error ? e.message : String(e) }
+  } finally {
+    stopping.value = false
+  }
+}
+
+async function resumeSales(): Promise<void> {
+  if (!isEdit.value || !eventId.value || resuming.value) return
+  resuming.value = true
+  actionNotice.value = null
+  try {
+    await send(`/events/${eventId.value}/sales/resume`, 'POST', {})
+    actionNotice.value = { tone: 'mint', text: 'Продажи возобновлены.' }
+    await loadSalesReadiness()
+  } catch (e) {
+    actionNotice.value = { tone: 'rose', text: e instanceof Error ? e.message : String(e) }
+  } finally {
+    resuming.value = false
+  }
 }
 
 /** Дата публикации в читаемом виде — единственный владелец: lib/format.ts. */
@@ -1260,7 +1330,7 @@ const publishedAtText = computed<string | null>(() => {
 
         <div class="flex flex-wrap items-center gap-2">
           <NButton v-if="canPublish" variant="primary" :loading="publishing" :disabled="saving" @click="publishFlow">
-            Готова к продаже
+            Опубликовать анонс
           </NButton>
           <NButton v-if="canCancel" variant="ghost" :loading="cancelling" :disabled="saving" @click="cancelFlow">
             Отменить мероприятие
@@ -1272,14 +1342,37 @@ const publishedAtText = computed<string | null>(() => {
 
         <p class="mt-3 text-xs leading-relaxed text-subtle">
           Публикация запускает проверки: без сеанса (дата, зал, цены) страница вышла бы без даты и без кнопки «Купить».
-          «Готова к продаже» сначала сохраняет карточку, потом публикует.
+          Публикация делает анонс видимым; запуск продаж — отдельный шаг ниже.
         </p>
+      </section>
+
+      <section v-if="isEdit" class="surface-card space-y-4 p-5">
+        <header class="flex items-center justify-between gap-3">
+          <h2 class="text-base font-semibold text-content">Продажи</h2>
+          <NButton variant="secondary" size="sm" :loading="salesLoading" @click="loadSalesReadiness">Проверить готовность</NButton>
+        </header>
+        <template v-if="salesReadiness">
+          <ul class="space-y-1 text-sm">
+            <li v-for="(ok, key) in salesReadiness.checks" :key="key" :class="ok ? 'text-mint-400' : 'text-rose-400'">
+              {{ ok ? '✓' : '✗' }} {{ key }}
+            </li>
+          </ul>
+          <p v-if="salesReadiness.unpriced_items > 0" class="text-xs text-sun-400">
+            Неоценённых мест: {{ salesReadiness.unpriced_items }} — продажа заблокирована.
+          </p>
+        </template>
+        <div class="flex flex-wrap items-end gap-2">
+          <NInput v-model="scheduledAt" label="Запланированный старт (необязательно)" type="datetime-local" class="w-64" />
+          <NButton variant="accent" :loading="launching" :disabled="!salesReadiness?.ready" @click="launchSales">Запустить продажи</NButton>
+          <NButton variant="secondary" :loading="stopping" @click="stopSales">Остановить</NButton>
+          <NButton variant="secondary" :loading="resuming" @click="resumeSales">Возобновить</NButton>
+        </div>
       </section>
 
       <aside v-else class="rounded-xl border border-line bg-surface-2 px-4 py-3 text-xs leading-relaxed text-muted">
         Чтобы продавать билеты: создайте <b class="text-content">сеанс</b> (дата, время, зал, схема),
         установите <b class="text-content">цены на ряды</b> и нажмите
-        <b class="text-content">«Готова к продаже»</b> на странице мероприятия. Без опубликованного сеанса покупатели не увидят кассу.
+        <b class="text-content">«Опубликовать анонс»</b>, а затем <b class="text-content">«Запустить продажи»</b> на странице мероприятия. Без опубликованного сеанса покупатели не увидят кассу.
       </aside>
 
       <div class="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">

@@ -565,6 +565,44 @@ class InventoryService
             foreach ($rows as $rowData) {
                 $price = (int) $rowData['price_amount'];
 
+                if (! empty($rowData['inventory_item_id'])) {
+                    $itemId = (int) $rowData['inventory_item_id'];
+
+                    $item = InventoryItem::query()
+                        ->where('session_id', $session->id)
+                        ->whereKey($itemId)
+                        ->first();
+                    if ($item === null) {
+                        throw new NotFoundError('Inventory item', $itemId, [
+                            'reason' => 'позиция не относится к сессии ' . $session->id,
+                        ]);
+                    }
+
+                    $rowsUpdated++;
+
+                    if ((int) $item->available_quantity > 0) {
+                        $affectedItemIds[] = (int) $item->id;
+                        InventoryItem::query()
+                            ->whereKey($item->id)
+                            ->update(['price_amount' => $price, 'updated_at' => $now]);
+                        $itemsUpdated++;
+
+                        if (! $sessionOnly) {
+                            if ($item->seat_id !== null) {
+                                \Nabilet\Modules\Venues\Models\Seat::query()
+                                    ->whereKey($item->seat_id)
+                                    ->update(['price_amount' => $price, 'updated_at' => $now]);
+                            } elseif ($item->standing_zone_id !== null) {
+                                \Nabilet\Modules\Venues\Models\StandingZone::query()
+                                    ->whereKey($item->standing_zone_id)
+                                    ->update(['price_amount' => $price, 'updated_at' => $now]);
+                            }
+                        }
+                    }
+
+                    continue;
+                }
+
                 if (! empty($rowData['standing_zone_id'])) {
                     $zoneId = (int) $rowData['standing_zone_id'];
 
@@ -587,17 +625,20 @@ class InventoryService
                     }
                     $rowsUpdated++;
 
+                    // Переоцениваем свободный остаток частично проданной стоячей
+                    // зоны: цена меняется только у позиций с available_quantity > 0,
+                    // проданные/удержанные единицы не трогаются (защита sold/holds).
                     $touched = InventoryItem::query()
                         ->where('session_id', $session->id)
                         ->where('standing_zone_id', $zoneId)
-                        ->whereColumn('available_quantity', 'capacity')
+                        ->where('available_quantity', '>', 0)
                         ->pluck('id');
                     $affectedItemIds = array_merge($affectedItemIds, $touched->all());
 
                     $itemsUpdated += InventoryItem::query()
                         ->where('session_id', $session->id)
                         ->where('standing_zone_id', $zoneId)
-                        ->whereColumn('available_quantity', 'capacity')
+                        ->where('available_quantity', '>', 0)
                         ->update(['price_amount' => $price, 'updated_at' => $now]);
 
                     continue;

@@ -20,6 +20,32 @@ function extract(html: string, name: string): string {
 test.describe('oauth connection', () => {
   test.skip(!process.env.E2E_BASE_URL, 'Стенд не выбран (E2E_BASE_URL пуст)')
 
+  test('OAuth metadata advertises HTTPS endpoints, public clients and PKCE S256 @oauth', async ({ request }) => {
+    const baseUrl = process.env.E2E_BASE_URL!.replace(/\/+$/, '')
+
+    const asRes = await request.get(`${baseUrl}/.well-known/oauth-authorization-server`)
+    expect(asRes.ok()).toBeTruthy()
+    const as = await asRes.json()
+    expect(as.issuer).toBe(baseUrl)
+    expect(as.authorization_endpoint).toBe(`${baseUrl}/oauth/authorize`)
+    expect(as.token_endpoint).toBe(`${baseUrl}/oauth/token`)
+    expect(as.registration_endpoint).toBe(`${baseUrl}/oauth/register`)
+    expect(as.revocation_endpoint).toBe(`${baseUrl}/oauth/revoke`)
+    expect(as.response_types_supported).toContain('code')
+    expect(as.grant_types_supported).toEqual(expect.arrayContaining(['authorization_code', 'refresh_token']))
+    expect(as.token_endpoint_auth_methods_supported).toEqual(['none'])
+    expect(as.code_challenge_methods_supported).toEqual(['S256'])
+    expect(as.scopes_supported).toEqual(expect.arrayContaining(['mcp:read', 'offline_access']))
+
+    const prRes = await request.get(`${baseUrl}/.well-known/oauth-protected-resource`)
+    expect(prRes.ok()).toBeTruthy()
+    const pr = await prRes.json()
+    expect(pr.resource).toBe(`${baseUrl}/mcp`)
+    expect(pr.authorization_servers).toEqual([baseUrl])
+    expect(pr.bearer_methods_supported).toContain('header')
+    expect(pr.scopes_supported).toEqual(expect.arrayContaining(['mcp:read', 'offline_access']))
+  })
+
   test('ChatGPT OAuth flow uses cookies, CSRF and redirects @oauth', async ({ page }) => {
     const baseUrl = process.env.E2E_BASE_URL!
     const email = process.env.E2E_ADMIN_EMAIL ?? 'admin@smoke.local'

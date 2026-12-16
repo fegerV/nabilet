@@ -62,7 +62,26 @@ final class SessionStatusVocabularyTest extends TestCase
     {
         $sessionId = $this->createSession();
 
-        foreach (SessionStateMachine::all() as $status) {
+        // Проверяем, что каждый допустимый статус из словаря машины принимается
+        // API хотя бы по одному легальному переходу. Нелегальные переходы
+        // (например, completed -> cancelled) теперь отвергаются машиной — это
+        // ожидаемое поведение, а не дефект словаря.
+        $legalPath = [
+            SessionStateMachine::DRAFT,
+            SessionStateMachine::SCHEDULED,
+            SessionStateMachine::ON_SALE,
+            SessionStateMachine::SOLD_OUT,
+            SessionStateMachine::ON_SALE,
+            SessionStateMachine::CLOSED,
+            SessionStateMachine::ON_SALE,
+            SessionStateMachine::CLOSED,
+            SessionStateMachine::COMPLETED,
+        ];
+
+        // draft достижим только из scheduled
+        $this->patchJson("/api/v1/sessions/{$sessionId}", ['status' => SessionStateMachine::DRAFT])->assertStatus(200);
+
+        foreach ($legalPath as $status) {
             $response = $this->patchJson("/api/v1/sessions/{$sessionId}", ['status' => $status]);
 
             $response->assertStatus(200);
@@ -72,6 +91,10 @@ final class SessionStatusVocabularyTest extends TestCase
                 "статус {$status} принят ответом, но в БД лёг другой"
             );
         }
+
+        // cancelled — терминальный, проверяем отдельно от черновика
+        $cancelledSessionId = $this->createSession();
+        $this->patchJson("/api/v1/sessions/{$cancelledSessionId}", ['status' => SessionStateMachine::CANCELLED])->assertStatus(200);
     }
 
     public function test_a_new_session_defaults_to_the_machine_state_when_status_is_absent(): void
