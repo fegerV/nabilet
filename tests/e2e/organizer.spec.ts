@@ -69,15 +69,32 @@ test.describe('organizer flow', () => {
 
     await seedVenueWithSchema(request, url, headers, venueName)
 
-    // Шаг 1: карточка мероприятия.
+    // Шаг 1: минимальные данные создают серверный черновик и постоянный URL.
     await page.goto(`${url}/admin/events`)
     await page.getByRole('button', { name: 'Новое мероприятие', exact: true }).click()
     await expect(page).toHaveURL(/\/admin\/events\/new$/)
     await page.getByLabel(/^Название/).fill(title)
     await page.getByLabel(/^Slug \(URL\)/).fill(slug)
+    const createDraftPromise = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/events',
+    )
     await page.getByRole('button', { name: 'Далее', exact: true }).click()
+    const createDraftResponse = await createDraftPromise
+    expect(createDraftResponse.status()).toBe(201)
+    const createdDraft = (await createDraftResponse.json()).data as {
+      id: number
+      primary_session_id: number | null
+    }
+    const eventId = Number(createdDraft.id)
+    expect(eventId).toBeGreaterThan(0)
+    expect(createdDraft.primary_session_id == null).toBeTruthy()
+    await expect(page).toHaveURL(new RegExp(`/admin/events/${eventId}\\?.*step=2`))
 
-    // Шаг 2: площадка и сеанс.
+    // Восстановление после F5: мероприятие и шаг не теряются.
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Шаг 2 — Площадка и сеанс', exact: true })).toBeVisible()
+
+    // Шаг 2: площадка и автоматический основной сеанс.
     const venueSelect = page.getByLabel('Площадка', { exact: true })
     await expect.poll(async () => await venueSelect.locator('option').count()).toBeGreaterThan(1)
     await venueSelect.selectOption({ label: venueName })
@@ -85,21 +102,14 @@ test.describe('organizer flow', () => {
     await expect.poll(async () => await hallSelect.locator('option').count()).toBeGreaterThan(1)
     await hallSelect.selectOption({ index: 1 })
     await page.getByLabel(/^Дата/).fill(startsDate)
-
-    const createResponsePromise = page.waitForResponse(
-      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/events',
+    const sessionResponsePromise = page.waitForResponse(
+      (r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/v1/events/${eventId}`,
     )
-    await page.getByRole('button', { name: 'Создать концерт', exact: true }).click()
-    const createResponse = await createResponsePromise
-    expect(createResponse.status()).toBe(201)
-    const createdEvent = (await createResponse.json()).data as {
-      id: number
-      primary_session_id: number
-      ticket_template_id: number | null
-    }
-    const eventId = Number(createdEvent.id)
-    const sessionId = Number(createdEvent.primary_session_id)
-    expect(eventId).toBeGreaterThan(0)
+    await page.getByRole('button', { name: 'Создать сеанс и перейти к ценам', exact: true }).click()
+    const sessionResponse = await sessionResponsePromise
+    expect(sessionResponse.ok()).toBeTruthy()
+    const createdSession = (await sessionResponse.json()).data as { primary_session_id: number }
+    const sessionId = Number(createdSession.primary_session_id)
     expect(sessionId).toBeGreaterThan(0)
 
     // Шаг 3: цены на ряды сеанса.
@@ -147,7 +157,7 @@ test.describe('organizer flow', () => {
     const readinessResponse = await readinessResponsePromise
     expect(readinessResponse.ok()).toBeTruthy()
     expect((await readinessResponse.json()).data.ready).toBe(true)
-    await expect(page.getByText('✓ has_inventory')).toBeVisible()
+    await expect(page.getByText('✓ Есть продаваемый инвентарь')).toBeVisible()
     const launchResponsePromise = page.waitForResponse(
       (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/v1/events/${eventId}/sales/launch`,
     )

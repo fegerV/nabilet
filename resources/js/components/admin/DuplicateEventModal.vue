@@ -11,6 +11,7 @@ import { useRouter } from 'vue-router'
 import NModal from '@/components/ui/NModal.vue'
 import NButton from '@/components/ui/NButton.vue'
 import NCheckbox from '@/components/ui/NCheckbox.vue'
+import NInput from '@/components/ui/NInput.vue'
 import { send } from '@/lib/api'
 import { useUiStore } from '@/stores/ui'
 
@@ -33,8 +34,11 @@ const artists = ref(true)
 const ticketTemplate = ref(true)
 const saving = ref(false)
 const error = ref<string | null>(null)
+/** Новая дата основной сеанса (пусто — оставить прежние даты). */
+const startsAt = ref('')
 
 function reset(): void {
+  startsAt.value = ''
   sessions.value = true
   prices.value = true
   translations.value = true
@@ -67,6 +71,7 @@ async function submit(): Promise<void> {
       include_gallery: gallery.value,
       include_artists: artists.value,
       include_ticket_template: ticketTemplate.value,
+      ...(startsAt.value ? { starts_at: startsAt.value } : {}),
     })
     const saved = (res as unknown as { data?: { id: number } }).data ?? res
     const newId = (saved as { id: number }).id
@@ -94,6 +99,12 @@ async function submit(): Promise<void> {
     </div>
 
     <div class="space-y-3">
+      <NInput
+        v-model="startsAt"
+        label="Новая дата проведения"
+        type="date"
+        hint="Необязательно. Время основных сеансов сохранится, остальные сеансы сдвинутся на тот же срок."
+      />
       <NCheckbox v-model="sessions" label="Сеансы и зал" description="Новые сеансы с инвентарём из схемы зала; статус — черновик" />
       <NCheckbox
         v-model="prices"

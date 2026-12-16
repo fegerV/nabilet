@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\Events\Http\Controllers;
 
+use Nabilet\Core\Errors\ConflictError;
 use Nabilet\Core\Errors\NotFoundError;
 use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Modules\Core\Users\Support\StaffRole;
@@ -340,6 +341,18 @@ class EventController extends Controller
     {
         $data = $request->validated();
 
+        $expectedUpdatedAt = $data['expected_updated_at'] ?? null;
+        unset($data['expected_updated_at']);
+        if (is_string($expectedUpdatedAt) && $expectedUpdatedAt !== '' && $event->updated_at !== null) {
+            $expected = strtotime($expectedUpdatedAt);
+            if ($expected !== false && $expected !== $event->updated_at->getTimestamp()) {
+                throw new ConflictError(
+                    'Мероприятие уже изменено в другой вкладке. Обновите страницу, чтобы не потерять чужие правки.',
+                    'EVENT_CONFLICT',
+                );
+            }
+        }
+
         // Прежний адрес запоминаем ДО записи: после `update()` взять его негде —
         // `$event` уже перезаписан новым slug.
         $previousSlug = $event->slug;
@@ -423,6 +436,9 @@ class EventController extends Controller
             'include_gallery' => ['sometimes', 'boolean'],
             'include_artists' => ['sometimes', 'boolean'],
             'include_ticket_template' => ['sometimes', 'boolean'],
+            // Новая дата проведения основной сеанса: все остальные сеансы
+            // сдвигаются на ту же величину, сохраняя интервалы между собой.
+            'starts_at' => ['sometimes', 'nullable', 'date'],
         ]);
 
         $copy = $this->duplication->duplicate($event, $options);

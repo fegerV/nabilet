@@ -53,7 +53,7 @@ services:
         condition: service_started
 
   nginx:
-    image: nginx:1.27-alpine
+    image: mirror.gcr.io/library/nginx:1.27-alpine
     restart: unless-stopped
     ports:
       - "${HTTP_PORT:-8080}:80"
@@ -64,7 +64,7 @@ services:
       - app
 
   mysql:
-    image: mysql:8.4
+    image: mirror.gcr.io/library/mysql:8.4
     restart: unless-stopped
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     environment:
@@ -93,7 +93,7 @@ services:
       start_period: 30s
 
   redis:
-    image: redis:7-alpine
+    image: mirror.gcr.io/library/redis:7-alpine
     restart: unless-stopped
     command: redis-server --appendonly yes
     ports:

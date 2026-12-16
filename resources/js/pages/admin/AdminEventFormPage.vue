@@ -40,7 +40,7 @@ import { useUiStore } from '@/stores/ui'
 import AdminSessionPricesPage from '@/pages/admin/AdminSessionPricesPage.vue'
 import DuplicateEventModal from '@/components/admin/DuplicateEventModal.vue'
 
-import { ApiError, get, request, send, upload } from '@/lib/api'
+import { ApiError, BASE_URL, buyerHeaders, get, request, send, upload } from '@/lib/api'
 import { storageSrc } from '@/lib/mediaLibrary'
 import { dateFull, time, formatDateTimeLong, humanSize } from '@/lib/format'
 import {
@@ -90,13 +90,25 @@ const isEdit = computed(() => route.params.id !== undefined && !Number.isNaN(Num
 const eventId = computed(() => (isEdit.value ? Number(route.params.id) : createdEventId.value))
 
 
-/** Шаг мастера (только при создании): 1 — карточка, 2 — сеанс. */
-const step = ref(1)
+/** Шаг мастера хранится в query (?step=N): F5 возвращает на тот же шаг. */
+function readStepFromRoute(): number {
+  const raw = Number(route.query.step)
+  return Number.isInteger(raw) && raw >= 1 && raw <= 5 ? raw : 1
+}
+const step = ref(readStepFromRoute())
 
 const loading = ref(false)
 const saving = ref(false)
 const error = ref<string | null>(null)
 const fieldErrors = ref<Record<string, string>>({})
+/** updated_at версии с сервера — для оптимистичной блокировки при сохранении. */
+const serverUpdatedAt = ref<string | null>(null)
+const savedSnapshot = ref('')
+const saveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+/** Конфликт версий: автосохранение остановлено до перезагрузки. */
+const autosaveBlocked = ref(false)
+let autosaveTimer: ReturnType<typeof setTimeout> | null = null
+const downloadingPdf = ref(false)
 
 const form = ref({
   title: '',
@@ -152,7 +164,14 @@ const cancelling = ref(false)
 const actionNotice = ref<{ tone: 'mint' | 'sun' | 'rose'; text: string } | null>(null)
 
 /** Продажи: готовность и управление. */
-const salesReadiness = ref<{ ready: boolean; checks: Record<string, boolean>; unpriced_items: number } | null>(null)
+const salesReadiness = ref<{
+  ready: boolean
+  checks: Record<string, boolean>
+  labels?: Record<string, string>
+  steps?: Record<string, number>
+  messages?: Record<string, string>
+  unpriced_items: number
+} | null>(null)
 const salesLoading = ref(false)
 const launching = ref(false)
 const stopping = ref(false)
@@ -391,7 +410,7 @@ async function duplicateTemplateForEvent(): Promise<void> {
     form.value.ticket_template_id = String(newId)
     await loadTemplates()
     ui.notify('mint', 'Макет создан', 'Откройте его в конструкторе и настройте оформление.')
-    router.push(`/admin/ticket-templates?template=${newId}`)
+    router.push(`/admin/ticket-templates?template=${newId}&return=${encodeURIComponent(route.fullPath)}`)
   } catch (err) {
     duplicateError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -438,6 +457,9 @@ async function loadSessions(): Promise<void> {
     const inner = res.data as unknown as { data?: SessionRecord[] } | SessionRecord[]
     sessions.value = Array.isArray(inner) ? inner : (inner.data ?? [])
     sessionCount.value = sessions.value.length
+    if (createdSessionId.value === null && sessions.value.length > 0) {
+      createdSessionId.value = sessions.value[0].id
+    }
   } catch (err) {
     sessionsError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -464,6 +486,7 @@ function openEditSession(session: SessionRecord): void {
 async function onSessionSaved(): Promise<void> {
   actionNotice.value = null
   await loadSessions()
+  await loadSalesReadiness()
 }
 
 /** Площадка сеанса — по названию: администратор читает имена, а не id. */
@@ -550,6 +573,7 @@ async function load(): Promise<void> {
   setPosterFile(null)
   fieldErrors.value = {}
   actionNotice.value = null
+  step.value = readStepFromRoute()
   // Справочник шаблонов нужен обеим веткам, поэтому грузится параллельно и
   // не блокирует показ формы: `templatesLoading` рисует состояние в самом поле.
   void loadTemplates()
@@ -582,6 +606,11 @@ async function load(): Promise<void> {
     // Promise<{ data: D; meta? }>, поэтому D — сам объект события.
     const res = await get<Record<string, unknown>>(`/events/${eventId.value}`)
     resetForm(res.data)
+    serverUpdatedAt.value = res.data.updated_at != null ? String(res.data.updated_at) : null
+    savedSnapshot.value = snapshotForm()
+    created.value = true
+    const primaryId = Number(res.data.primary_session_id ?? 0)
+    if (primaryId > 0) createdSessionId.value = primaryId
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -594,6 +623,11 @@ watch(
   () => load(),
 )
 
+watch(
+  () => route.query.step,
+  () => { step.value = readStepFromRoute() },
+)
+
 onMounted(() => {
   load()
   if (!isEdit.value) restoreDraft()
@@ -601,19 +635,100 @@ onMounted(() => {
 
 watch([form, sessionDraft, createSessionEnabled], saveDraft, { deep: true })
 
+function snapshotForm(): string {
+  return JSON.stringify(form.value)
+}
+
+function scheduleAutosave(): void {
+  if (!eventId.value || autosaveBlocked.value || !savedSnapshot.value) return
+  if (savedSnapshot.value === snapshotForm()) return
+  if (autosaveTimer) clearTimeout(autosaveTimer)
+  autosaveTimer = setTimeout(() => { void save(false, true) }, 1500)
+}
+
+watch(form, () => {
+  if (loading.value) return
+  scheduleAutosave()
+}, { deep: true })
+
 /* ── Шаги мастера ───────────────────────────────────────────────────────── */
-function nextStep(): void {
-  const errs: Record<string, string> = {}
-  if (!form.value.title.trim()) errs.title = 'Укажите название мероприятия.'
-  if (!form.value.slug.trim()) errs.slug = 'Slug обязателен — по нему строится адрес страницы.'
-  else if (!/^[a-z0-9-]+$/.test(form.value.slug.trim())) errs.slug = 'Slug: только латиница, цифры и дефисы.'
-  fieldErrors.value = errs
-  if (Object.keys(errs).length) {
+function showStep(n: number): boolean {
+  return step.value === n
+}
+
+function goToStep(n: number): void {
+  const target = Math.min(5, Math.max(1, n))
+  step.value = target
+  if (route.query.step !== String(target)) {
+    void router.replace({ query: { ...route.query, step: String(target) } })
+  }
+  if (target === 5 && eventId.value) void loadSalesReadiness()
+}
+
+const selectedHallPublicId = computed<string | null>(() => {
+  const hall = halls.value.find((h) => String(h.id) === sessionDraft.value.hall_id)
+  return hall?.public_id ? String(hall.public_id) : null
+})
+
+async function nextStep(): Promise<void> {
+  if (saving.value) return
+  if (!validate()) {
     error.value = 'Проверьте выделенные поля.'
     return
   }
   error.value = null
-  step.value = 2
+  if (!eventId.value) {
+    const ok = await save(false)
+    if (!ok) return
+    clearDraft()
+    ui.notify('mint', 'Черновик создан', 'Теперь выберите площадку, зал и дату сеанса.')
+    await router.replace({ path: `/admin/events/${createdEventId.value}`, query: { step: '2' } })
+    return
+  }
+  if (!(await save(false))) return
+  goToStep(2)
+}
+
+async function createPrimarySession(): Promise<void> {
+  if (!eventId.value || saving.value) return
+  if (createdSessionId.value && sessions.value.length > 0) {
+    goToStep(3)
+    return
+  }
+  saving.value = true
+  error.value = null
+  sessionFormError.value = null
+  try {
+    if (!sessionDraft.value.venue_id) throw new Error('Выберите площадку.')
+    if (!sessionDraft.value.hall_id) throw new Error('Выберите зал.')
+    const session = buildSessionPayload(sessionDraft.value, { includeEvent: false })
+    const payload: Record<string, unknown> = {
+      venue_id: session.venue_id,
+      starts_at: session.starts_at,
+    }
+    if (session.schema_version_id !== undefined) payload.schema_version_id = session.schema_version_id
+    if (session.sales_start_at) payload.sales_start_at = session.sales_start_at
+    if (session.sales_end_at) payload.sales_end_at = session.sales_end_at
+    if (serverUpdatedAt.value) payload.expected_updated_at = serverUpdatedAt.value
+    const res = await send<SavedEvent>(`/events/${eventId.value}`, 'PATCH', payload)
+    const sid = Number(res.data?.primary_session_id ?? 0)
+    if (!sid) throw new Error('Сервер не вернул основной сеанс мероприятия.')
+    if (res.data.updated_at != null) serverUpdatedAt.value = String(res.data.updated_at)
+    savedSnapshot.value = snapshotForm()
+    createdSessionId.value = sid
+    created.value = true
+    sessionDraft.value = emptySessionForm({ status: 'scheduled' })
+    clearDraft()
+    await loadSessions()
+    await loadSalesReadiness()
+    ui.notify('mint', 'Сеанс создан', 'Назначьте цены и переходите к билету.')
+    goToStep(3)
+  } catch (err) {
+    sessionFormError.value = err instanceof Error ? err.message : String(err)
+    error.value = sessionFormError.value
+  } finally {
+    saving.value = false
+  }
 }
 
 /* ── Клиентская валидация ───────────────────────────────────────────────── */
@@ -642,17 +757,11 @@ interface SavedEvent {
   id: number
   primary_session_id?: number | null
   ticket_template_id?: number | null
+  updated_at?: string | null
 }
 
 /** Текстовые поля формы → в FormData или JSON-объект одним проходом. */
 function fillFields(set: (k: string, v: string | null) => void): void {
-  if (!isEdit.value && createSessionEnabled.value) {
-    const session = buildSessionPayload(sessionDraft.value, { includeEvent: false })
-    for (const key of ['venue_id', 'schema_version_id', 'starts_at', 'sales_start_at', 'sales_end_at']) {
-      const value = session[key]
-      if (value !== undefined) set(key, value === null ? null : String(value))
-    }
-  }
   set('title', form.value.title.trim())
   set('slug', form.value.slug.trim() || makeSlug(form.value.title))
   set('description', form.value.description.trim() || null)
@@ -680,27 +789,30 @@ function fillFields(set: (k: string, v: string | null) => void): void {
  * @returns true, если запись действительно прошла — на это опирается
  *          `publishFlow()`, который иначе публиковал бы несохранённую карточку.
  */
-async function save(notify = true): Promise<boolean> {
+async function save(notify = true, silent = false): Promise<boolean> {
   if (saving.value) return false
-  error.value = null
+  if (autosaveBlocked.value && !silent) return false
+  if (!silent) error.value = null
   if (!validate()) {
-    error.value = 'Проверьте выделенные поля.'
+    if (!silent) error.value = 'Проверьте выделенные поля.'
     return false
   }
   saving.value = true
+  saveState.value = 'saving'
   let savedId = 0
-  let primarySessionId: number | null = null
   try {
+    const isUpdate = isEdit.value || created.value || eventId.value !== null
+    const expected: Record<string, string> = {}
+    if (isUpdate && serverUpdatedAt.value) expected.expected_updated_at = serverUpdatedAt.value
     let res: { data: SavedEvent }
     if (posterFile.value) {
-      // Multipart: файл афиши + текстовые поля одним запросом (poster_file
-      // имеет приоритет над URL — см. StoreEventRequest::storeUploadedPoster()).
       const fd = new FormData()
       fillFields((k, v) => {
         if (v !== null) fd.append(k, v)
       })
+      for (const [k, v] of Object.entries(expected)) fd.append(k, v)
       fd.append('poster_file', posterFile.value, posterFile.value.name)
-      res = (isEdit.value || created.value)
+      res = isUpdate
         ? await upload<SavedEvent>(`/events/${eventId.value}`, fd, 'PATCH')
         : await upload<SavedEvent>('/events', fd, 'POST')
     } else {
@@ -709,74 +821,78 @@ async function save(notify = true): Promise<boolean> {
         payload[k] = v
       })
       payload.poster = form.value.poster.trim() || null
-      res = (isEdit.value || created.value)
+      Object.assign(payload, expected)
+      res = isUpdate
         ? await send<SavedEvent>(`/events/${eventId.value}`, 'PATCH', payload)
         : await send<SavedEvent>('/events', 'POST', payload)
     }
     savedId = res.data.id
-    primarySessionId = res.data.primary_session_id ?? null
-    if (res.data.ticket_template_id != null) {
+    createdEventId.value = savedId
+    created.value = true
+    if (res.data.updated_at != null) serverUpdatedAt.value = String(res.data.updated_at)
+    if (res.data.ticket_template_id != null && !form.value.ticket_template_id) {
       form.value.ticket_template_id = String(res.data.ticket_template_id)
     }
+    if (posterFile.value) {
+      setPosterFile(null)
+      if (fileInput.value) fileInput.value.value = ''
+    }
+    savedSnapshot.value = snapshotForm()
+    saveState.value = 'saved'
     const title = form.value.title.trim()
-    if (notify) ui.notify('mint', (isEdit.value || created.value) ? 'Мероприятие обновлено' : 'Мероприятие создано', title)
+    if (notify) ui.notify('mint', isUpdate ? 'Мероприятие обновлено' : 'Мероприятие создано', title)
+    if (eventId.value) void loadSalesReadiness()
+    return true
   } catch (err) {
-    if (err instanceof ApiError && err.details) {
-      const mapped: Record<string, string> = {}
-      for (const [field, messages] of Object.entries(err.details)) {
-        const key = field === 'poster_file' ? 'poster' : field.replace(/\..*$/, '')
-        if (messages.length) mapped[key] = messages[0]
+    saveState.value = 'error'
+    if (err instanceof ApiError && err.code === 'EVENT_CONFLICT') {
+      autosaveBlocked.value = true
+      error.value = err.message
+      return false
+    }
+    if (!silent) {
+      if (err instanceof ApiError && err.details) {
+        const mapped: Record<string, string> = {}
+        for (const [field, messages] of Object.entries(err.details)) {
+          const key = field === 'poster_file' ? 'poster' : field.replace(/\..*$/, '')
+          if (messages.length) mapped[key] = messages[0]
+        }
+        fieldErrors.value = mapped
+        error.value = err.message || 'Сохранить не удалось — проверьте выделенные поля.'
+      } else {
+        fieldErrors.value = {}
+        error.value = err instanceof Error ? err.message : String(err)
       }
-      fieldErrors.value = mapped
-      error.value = err.message || 'Сохранить не удалось — проверьте выделенные поля.'
-    } else {
-      fieldErrors.value = {}
-      error.value = err instanceof Error ? err.message : String(err)
     }
     return false
   } finally {
     saving.value = false
   }
-
-  // ── Создание: мероприятие сохранено, теперь сеанс (дефолт 1:1) ──
-  // Правка сюда не доходит: там сеансы ведут себя как список (может быть
-  // несколько — редкий прогон спектакля или тур), и ими управляют отдельно.
-  if (isEdit.value || created.value) return true
-
-  // Мероприятие уже есть. Запоминаем id на случай, если сеанс не создастся, —
-  // тогда покажем ссылку на карточку и не потеряем событие.
-  eventCreatedId.value = savedId
-
-  if (createSessionEnabled.value) {
-    saving.value = true
-    try {
-      const sessionId = primarySessionId
-      if (!sessionId) throw new Error('Мероприятие сохранено без даты. Откройте карточку и проверьте площадку и дату.')
-            ui.notify('mint', 'Сеанс создан', 'Назначьте цены на ряды и опубликуйте мероприятие.')
-      clearDraft()
-      await loadTemplates()
-      createdEventId.value = savedId
-      createdSessionId.value = sessionId
-      created.value = true
-      step.value = 3
-      // Следующий логичный шаг после сеанса — назначение цен на ряды/столики (ниже).
-    } catch (err) {
-      // Мероприятие создано, сеанс — нет. Остаёмся на форме, помечаем ошибку и
-      // показываем ссылку на карточку: повторное «Создать» запретили бы, чтобы
-      // не плодить дубликаты события, поэтому зрителя уводим туда, где сеанс
-      // добавить вручную через «Добавить сеанс».
-      sessionFormError.value = err instanceof Error ? err.message : String(err)
-      ui.notify('sun', 'Мероприятие создано, сеанс — нет', sessionFormError.value)
-    } finally {
-      saving.value = false
-    }
-    return true
+}
+/* ── Пробный PDF билета ─────────────────────────────────────────────────── */
+async function downloadTrialPdf(): Promise<void> {
+  const id = form.value.ticket_template_id || templates.value.find((t) => t.active)?.id
+  if (!id || downloadingPdf.value) return
+  downloadingPdf.value = true
+  try {
+    const res = await fetch(`${BASE_URL}/ticket-templates/${id}/preview?format=pdf`, {
+      headers: buyerHeaders('application/pdf', '', 'staff'),
+    })
+    if (!res.ok) throw new Error(`Не удалось получить пробный PDF (${res.status}).`)
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `ticket-sample-${id}.pdf`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (err) {
+    duplicateError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    downloadingPdf.value = false
   }
-
-    createdEventId.value = savedId
-  created.value = true
-  step.value = 4
-  return true
 }
 
 /* ── Готовность к продаже и переходы состояния ──────────────────────────── */
@@ -965,7 +1081,14 @@ async function loadSalesReadiness(): Promise<void> {
   if (!(isEdit.value || created.value) || !eventId.value) return
   salesLoading.value = true
   try {
-    const res = await get<{ ready: boolean; checks: Record<string, boolean>; unpriced_items: number }>(`/events/${eventId.value}/sales-readiness`)
+    const res = await get<{
+      ready: boolean
+      checks: Record<string, boolean>
+      labels?: Record<string, string>
+      steps?: Record<string, number>
+      messages?: Record<string, string>
+      unpriced_items: number
+    }>(`/events/${eventId.value}/sales-readiness`)
     salesReadiness.value = res.data
   } catch (e) {
     salesReadiness.value = null
@@ -1050,8 +1173,22 @@ const publishedAtText = computed<string | null>(() => {
     <!-- Мастер создания мероприятия: пять шагов. Шаги 3–5 выполняются после
          сохранения карточки (цены на сеансе, билет, публикация и продажи). -->
     <div class="mb-6 flex flex-wrap items-center gap-2 text-xs">
-      <span v-for="(s, i) in ['Мероприятие','Площадка и сеанс','Цены','Билет','Публикация']" :key="s" :class="['rounded-full border px-3 py-1', (i + 1) <= (isEdit ? 5 : step) ? 'border-brand-500 text-brand-500' : 'border-line text-muted']">{{ i + 1 }}. {{ s }}</span>
-      <span v-if="!isEdit" class="ml-auto text-subtle">Черновик сохраняется автоматически</span>
+      <button
+        v-for="(s, i) in ['Мероприятие','Площадка и сеанс','Цены','Билет','Публикация']"
+        :key="s"
+        type="button"
+        class="rounded-full border px-3 py-1 disabled:cursor-default"
+        :disabled="!eventId"
+        :class="(i + 1) === step ? 'border-brand-500 bg-brand-500/10 text-brand-500' : (i + 1) < step ? 'border-mint-500/60 text-mint-400' : 'border-line text-muted'"
+        @click="goToStep(i + 1)"
+      >{{ i + 1 }}. {{ s }}</button>
+      <span class="ml-auto text-xs" :class="saveState === 'error' || autosaveBlocked ? 'text-rose-400' : 'text-subtle'">
+        <template v-if="saveState === 'saving'">Сохранение…</template>
+        <template v-else-if="autosaveBlocked">Конфликт изменений — обновите страницу</template>
+        <template v-else-if="saveState === 'error'">Ошибка сохранения</template>
+        <template v-else-if="saveState === 'saved'">Сохранено</template>
+        <template v-else>Черновик сохраняется автоматически</template>
+      </span>
     </div>
 
     <DuplicateEventModal
@@ -1062,7 +1199,7 @@ const publishedAtText = computed<string | null>(() => {
 
     <form v-if="!loading" class="surface-card space-y-6 p-5" @submit.prevent="save()">
       <!-- ── Основное ── -->
-      <section v-show="isEdit || step === 1">
+      <section v-show="step === 1">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Основное</h2>
         <div class="space-y-4">
           <NInput v-model="form.title" label="Название *" placeholder="Концерт группы «Секрет»" :error="fieldErrors.title" />
@@ -1098,7 +1235,7 @@ const publishedAtText = computed<string | null>(() => {
       </section>
 
       <!-- ── Афиша ── -->
-      <section v-show="isEdit || step === 1">
+      <section v-show="step === 1">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Афиша концерта</h2>
         <div class="grid gap-4 sm:grid-cols-[220px_1fr]">
           <div
@@ -1143,21 +1280,28 @@ const publishedAtText = computed<string | null>(() => {
         сеансы ведут себя как список (может быть несколько — редкий прогон
         спектакля или тур), поэтому блок скрыт, а добавление — кнопкой выше.
       -->
-      <section v-if="!isEdit && step === 2" class="rounded-xl border border-line p-4">
+      <section v-if="eventId && showStep(2)" class="rounded-xl border border-line p-4">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 class="text-xs font-semibold uppercase tracking-wide text-subtle">Сеанс — где и когда</h2>
-          <label class="flex items-center gap-2 text-xs text-muted">
-            <input type="checkbox" v-model="createSessionEnabled" class="h-4 w-4 rounded border-line" />
-            Создать сеанс сразу
-          </label>
+          <h2 class="text-xs font-semibold uppercase tracking-wide text-subtle">Шаг 2 — Площадка и сеанс</h2>
+          <div class="flex flex-wrap gap-2">
+            <NButton type="button" variant="secondary" size="sm" @click="router.push('/admin/venues')">Новая площадка</NButton>
+            <NButton
+              v-if="selectedHallPublicId"
+              type="button"
+              variant="secondary"
+              size="sm"
+              @click="router.push(`/admin/halls/${selectedHallPublicId}/editor?return=${encodeURIComponent(route.fullPath)}`)"
+            >Схема зала</NButton>
+          </div>
         </div>
 
         <p class="mb-3 text-xs leading-relaxed text-subtle">
-          Концерт обычно проходит один раз — одна дата, одна площадка и один зал. Укажите их здесь:
-          при сохранении мероприятия его сеанс создастся автоматически, и вы сразу попадёте к назначению цен.
+          Выберите существующую площадку и зал или создайте новую площадку. Основной сеанс создастся
+          автоматически после выбора даты. Мероприятие уже сохранено черновиком — переход в конструктор
+          зала не потеряет его.
         </p>
 
-        <div v-if="createSessionEnabled" class="space-y-4">
+        <div class="space-y-4">
           <NSelect v-model="sessionDraft.venue_id" label="Площадка" :options="venueOptions" @update:model-value="onVenueChangeDraft" />
 
           <div v-if="venueHasNoHalls" class="rounded-lg border border-sun-500/30 bg-sun-500/10 px-3 py-2 text-xs leading-relaxed text-sun-400">
@@ -1172,6 +1316,9 @@ const publishedAtText = computed<string | null>(() => {
             :options="[{ value: '', label: 'Авто (последняя опубликованная)' }]"
             hint="Из схемы создаются места. Оставьте «Авто» — система возьмёт последнюю опубликованную схему зала."
           />
+          <p v-if="venueHasNoHalls" class="text-xs text-subtle">
+            Создайте площадку с залом и схемой — после этого вернитесь сюда, черновик уже сохранён.
+          </p>
 
           <div class="grid gap-4 sm:grid-cols-2">
             <NInput v-model="sessionDraft.starts_at" label="Дата *" type="date" />
@@ -1209,7 +1356,7 @@ const publishedAtText = computed<string | null>(() => {
         Только в режиме правки: у нового мероприятия ещё нет id, к которому
         можно привязать файл.
       -->
-      <EventGallerySection v-if="isEdit && eventId" :event-id="eventId" />
+      <EventGallerySection v-if="step === 2 && isEdit && eventId" :event-id="eventId" />
 
       <!--
         На создании галерея недоступна: файл привязывается к id мероприятия, а
@@ -1233,12 +1380,12 @@ const publishedAtText = computed<string | null>(() => {
         поэтому здесь не поля, а список сеансов и создание нового — то есть тот
         же путь, что и на экране «Сеансы», но не покидая карточку.
       -->
-      <section v-if="created && createdSessionId && step >= 3" class="rounded-xl border border-line p-4">
+      <section v-if="step === 3 && createdSessionId" class="rounded-xl border border-line p-4">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Шаг 3 — Цены</h2>
         <AdminSessionPricesPage :session-id="createdSessionId" />
       </section>
 
-      <section v-if="isEdit || created" ref="sessionsSection" class="rounded-xl border border-line p-4">
+      <section v-if="step === 2 && eventId && sessions.length > 0" ref="sessionsSection" class="rounded-xl border border-line p-4">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-xs font-semibold uppercase tracking-wide text-subtle">Сеансы — где и когда</h2>
           <NButton variant="secondary" size="sm" @click="openNewSession">Добавить сеанс</NButton>
@@ -1284,7 +1431,7 @@ const publishedAtText = computed<string | null>(() => {
       </section>
 
       <!-- ── Шаблон билета ── -->
-      <section v-show="isEdit || step === 1 || step === 4">
+      <section v-show="step === 4">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Шаг 4 — Билет</h2>
         <NSelect
           v-model="form.ticket_template_id"
@@ -1302,9 +1449,12 @@ const publishedAtText = computed<string | null>(() => {
               v-if="form.ticket_template_id"
               variant="secondary"
               size="sm"
-              @click="router.push(`/admin/ticket-templates?template=${form.ticket_template_id}`)"
+              @click="router.push(`/admin/ticket-templates?template=${form.ticket_template_id}&return=${encodeURIComponent(route.fullPath)}`)"
             >
               Открыть выбранный макет
+            </NButton>
+            <NButton variant="secondary" size="sm" :loading="downloadingPdf" :disabled="!form.ticket_template_id" @click="downloadTrialPdf">
+              Скачать пробный PDF
             </NButton>
           </div>
           <p class="mt-1 text-xs text-subtle">
@@ -1327,7 +1477,7 @@ const publishedAtText = computed<string | null>(() => {
       </section>
 
       <!-- ── Описание ── -->
-      <section v-show="isEdit || step === 1">
+      <section v-show="step === 1">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Описание</h2>
         <div class="space-y-4">
           <div class="w-full">
@@ -1382,7 +1532,7 @@ const publishedAtText = computed<string | null>(() => {
         пройдёт или не пройдёт. Без них отказ политики («нет сеансов»)
         выглядел бы как поломка, а не как ответ на состояние события.
       -->
-      <section v-if="isEdit || (created && step >= 5)" class="rounded-xl border border-line p-4">
+      <section v-if="step === 5" class="rounded-xl border border-line p-4">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Шаг 5 — Публикация</h2>
 
         <dl class="mb-4 space-y-2 text-sm">
@@ -1435,7 +1585,7 @@ const publishedAtText = computed<string | null>(() => {
         </p>
       </section>
 
-      <section v-if="isEdit || (created && step >= 5)" class="surface-card space-y-4 p-5">
+      <section v-if="step === 5" class="surface-card space-y-4 p-5">
         <header class="flex items-center justify-between gap-3">
           <h2 class="text-base font-semibold text-content">Продажи</h2>
           <NButton variant="secondary" size="sm" :loading="salesLoading" @click="loadSalesReadiness">Проверить готовность</NButton>
@@ -1443,7 +1593,13 @@ const publishedAtText = computed<string | null>(() => {
         <template v-if="salesReadiness">
           <ul class="space-y-1 text-sm">
             <li v-for="(ok, key) in salesReadiness.checks" :key="key" :class="ok ? 'text-mint-400' : 'text-rose-400'">
-              {{ ok ? '✓' : '✗' }} {{ key }}
+              {{ ok ? '✓' : '✗' }} {{ salesReadiness.labels?.[key] ?? key }}
+              <button
+                v-if="!ok"
+                type="button"
+                class="ml-2 text-xs text-brand-500 hover:underline"
+                @click="goToStep(salesReadiness.steps?.[key] ?? 1)"
+              >Исправить</button>
             </li>
           </ul>
           <p v-if="salesReadiness.unpriced_items > 0" class="text-xs text-sun-400">
@@ -1466,33 +1622,15 @@ const publishedAtText = computed<string | null>(() => {
 
       <div class="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">
         <NButton variant="secondary" @click="router.push('/admin/events')">Отмена</NButton>
-        <NButton v-if="!isEdit && step === 2" variant="secondary" @click="step = 1">Назад</NButton>
-        <NButton v-if="isEdit" variant="ghost" @click="router.push(`/admin/sessions?event=${eventId}`)">К сеансам →</NButton>
-        <NButton
-          v-if="isEdit || step === 2 || (created && step === 4)"
-          type="submit"
-          variant="accent"
-          :loading="saving"
-          :disabled="saving"
-        >{{ isEdit || created ? 'Сохранить' : 'Создать концерт' }}</NButton>
-        <NButton
-          v-if="!isEdit && step === 1"
-          type="button"
-          variant="accent"
-          @click="nextStep"
-        >Далее</NButton>
-        <NButton
-          v-if="created && step === 3"
-          type="button"
-          variant="accent"
-          @click="step = 4"
-        >Далее к билету</NButton>
-        <NButton
-          v-if="created && step === 4"
-          type="button"
-          variant="accent"
-          @click="step = 5; loadSalesReadiness()"
-        >Далее к публикации</NButton>
+        <NButton v-if="step > 1" variant="secondary" type="button" @click="goToStep(step - 1)">Назад</NButton>
+        <NButton v-if="isEdit" variant="ghost" :disabled="!eventId" @click="router.push(`/admin/sessions?event=${eventId}`)">К сеансам →</NButton>
+        <NButton v-if="step === 1" type="button" variant="accent" :loading="saving" :disabled="saving" @click="nextStep">Далее</NButton>
+        <NButton v-if="step === 2 && eventId" type="button" variant="accent" :loading="saving" :disabled="saving" @click="createPrimarySession">
+          {{ createdSessionId ? 'Далее к ценам' : 'Создать сеанс и перейти к ценам' }}
+        </NButton>
+        <NButton v-if="(step === 1 && eventId) || step === 4" type="submit" variant="accent" :loading="saving" :disabled="saving">Сохранить</NButton>
+        <NButton v-if="createdSessionId && step === 3" type="button" variant="accent" @click="goToStep(4)">Далее к билету</NButton>
+        <NButton v-if="step === 4" type="button" variant="accent" @click="goToStep(5)">Далее к публикации</NButton>
       </div>
     </form>
 
