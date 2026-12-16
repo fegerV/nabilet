@@ -85,6 +85,9 @@ const isEdit = computed(() => {
 })
 const eventId = computed(() => (isEdit.value ? Number(route.params.id) : null))
 
+/** Шаг мастера (только при создании): 1 — карточка, 2 — сеанс. */
+const step = ref(1)
+
 const loading = ref(false)
 const saving = ref(false)
 const error = ref<string | null>(null)
@@ -593,6 +596,21 @@ onMounted(() => {
 
 watch([form, sessionDraft, createSessionEnabled], saveDraft, { deep: true })
 
+/* ── Шаги мастера ───────────────────────────────────────────────────────── */
+function nextStep(): void {
+  const errs: Record<string, string> = {}
+  if (!form.value.title.trim()) errs.title = 'Укажите название мероприятия.'
+  if (!form.value.slug.trim()) errs.slug = 'Slug обязателен — по нему строится адрес страницы.'
+  else if (!/^[a-z0-9-]+$/.test(form.value.slug.trim())) errs.slug = 'Slug: только латиница, цифры и дефисы.'
+  fieldErrors.value = errs
+  if (Object.keys(errs).length) {
+    error.value = 'Проверьте выделенные поля.'
+    return
+  }
+  error.value = null
+  step.value = 2
+}
+
 /* ── Клиентская валидация ───────────────────────────────────────────────── */
 function validate(): boolean {
   const errs: Record<string, string> = {}
@@ -1018,7 +1036,7 @@ const publishedAtText = computed<string | null>(() => {
 
     <form v-if="!loading" class="surface-card space-y-6 p-5" @submit.prevent="save()">
       <!-- ── Основное ── -->
-      <section>
+      <section v-show="isEdit || step === 1">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Основное</h2>
         <div class="space-y-4">
           <NInput v-model="form.title" label="Название *" placeholder="Концерт группы «Секрет»" :error="fieldErrors.title" />
@@ -1054,7 +1072,7 @@ const publishedAtText = computed<string | null>(() => {
       </section>
 
       <!-- ── Афиша ── -->
-      <section>
+      <section v-show="isEdit || step === 1">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Афиша концерта</h2>
         <div class="grid gap-4 sm:grid-cols-[220px_1fr]">
           <div
@@ -1099,7 +1117,7 @@ const publishedAtText = computed<string | null>(() => {
         сеансы ведут себя как список (может быть несколько — редкий прогон
         спектакля или тур), поэтому блок скрыт, а добавление — кнопкой выше.
       -->
-      <section v-if="!isEdit" class="rounded-xl border border-line p-4">
+      <section v-if="!isEdit && step === 2" class="rounded-xl border border-line p-4">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-xs font-semibold uppercase tracking-wide text-subtle">Сеанс — где и когда</h2>
           <label class="flex items-center gap-2 text-xs text-muted">
@@ -1235,7 +1253,7 @@ const publishedAtText = computed<string | null>(() => {
       </section>
 
       <!-- ── Шаблон билета ── -->
-      <section>
+      <section v-show="isEdit || step === 1">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Шаблон билета</h2>
         <NSelect
           v-model="form.ticket_template_id"
@@ -1278,7 +1296,7 @@ const publishedAtText = computed<string | null>(() => {
       </section>
 
       <!-- ── Описание ── -->
-      <section>
+      <section v-show="isEdit || step === 1">
         <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Описание</h2>
         <div class="space-y-4">
           <div class="w-full">
@@ -1417,13 +1435,21 @@ const publishedAtText = computed<string | null>(() => {
 
       <div class="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">
         <NButton variant="secondary" @click="router.push('/admin/events')">Отмена</NButton>
+        <NButton v-if="!isEdit && step === 2" variant="secondary" @click="step = 1">Назад</NButton>
         <NButton v-if="isEdit" variant="ghost" @click="router.push(`/admin/sessions?event=${eventId}`)">К сеансам →</NButton>
         <NButton
+          v-if="isEdit || step === 2"
           type="submit"
           variant="accent"
           :loading="saving"
           :disabled="saving || (eventCreatedId !== null && !isEdit)"
         >{{ isEdit ? 'Сохранить' : 'Создать концерт' }}</NButton>
+        <NButton
+          v-if="!isEdit && step === 1"
+          type="button"
+          variant="accent"
+          @click="nextStep"
+        >Далее</NButton>
       </div>
     </form>
 
