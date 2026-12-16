@@ -38,6 +38,7 @@ import EventGallerySection from '@/components/admin/EventGallerySection.vue'
 import MediaPicker from '@/components/admin/MediaPicker.vue'
 import { useUiStore } from '@/stores/ui'
 import AdminSessionPricesPage from '@/pages/admin/AdminSessionPricesPage.vue'
+import DuplicateEventModal from '@/components/admin/DuplicateEventModal.vue'
 
 import { ApiError, get, request, send, upload } from '@/lib/api'
 import { storageSrc } from '@/lib/mediaLibrary'
@@ -81,6 +82,7 @@ function clearDraft(): void {
   try { localStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
 }
 
+const duplicateOpen = ref(false)
 const createdEventId = ref<number | null>(null)
 const createdSessionId = ref<number | null>(null)
 const created = ref(false)
@@ -1025,8 +1027,13 @@ const publishedAtText = computed<string | null>(() => {
 <template>
   <div class="mx-auto max-w-[860px]">
     <div class="mb-5">
-      <button type="button" class="text-sm text-muted hover:text-content" @click="router.push('/admin/events')">← Мероприятия</button>
-      <h1 class="mt-1 text-2xl font-bold tracking-tight text-content">{{ isEdit ? 'Редактировать мероприятие' : 'Новое мероприятие' }}</h1>
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <button type="button" class="text-sm text-muted hover:text-content" @click="router.push('/admin/events')">← Мероприятия</button>
+          <h1 class="mt-1 text-2xl font-bold tracking-tight text-content">{{ isEdit ? 'Редактировать мероприятие' : 'Новое мероприятие' }}</h1>
+        </div>
+        <NButton v-if="isEdit && eventId" variant="secondary" @click="duplicateOpen = true">Дублировать</NButton>
+      </div>
       <p v-if="!isEdit" class="mt-1 text-sm text-muted">
         Заполните карточку и сразу укажите площадку, зал и дату сеанса — концерт создастся одним кликом, сеанс появится автоматически.
       </p>
@@ -1041,6 +1048,12 @@ const publishedAtText = computed<string | null>(() => {
       <span v-for="(s, i) in ['Мероприятие','Площадка и сеанс','Цены','Билет','Публикация']" :key="s" :class="['rounded-full border px-3 py-1', (i + 1) <= (isEdit ? 5 : step) ? 'border-brand-500 text-brand-500' : 'border-line text-muted']">{{ i + 1 }}. {{ s }}</span>
       <span v-if="!isEdit" class="ml-auto text-subtle">Черновик сохраняется автоматически</span>
     </div>
+
+    <DuplicateEventModal
+      v-model:open="duplicateOpen"
+      :event-id="eventId"
+      :event-title="form.title"
+    />
 
     <form v-if="!loading" class="surface-card space-y-6 p-5" @submit.prevent="save()">
       <!-- ── Основное ── -->
