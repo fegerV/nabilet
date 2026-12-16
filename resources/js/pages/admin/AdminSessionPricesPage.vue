@@ -16,6 +16,7 @@ import NInput from '@/components/ui/NInput.vue'
 import { useUiStore } from '@/stores/ui'
 import { get, send } from '@/lib/api'
 import { fetchInventory, type InventoryItem } from '@/lib/inventory'
+import { buildSeatPricePalette } from '@/lib/hall'
 import { money, plural, rowsLabel, seatsLabel } from '@/lib/format'
 import { minorToRub, rubToMinor } from '@/lib/money'
 
@@ -61,6 +62,7 @@ interface RowEntry {
 const sessionId = computed(() => Number(route.params.id))
 const session = ref<ApiSession | null>(null)
 const rows = ref<RowEntry[]>([])
+const inventory = ref<InventoryItem[]>([])
 const loading = ref(true)
 const loadError = ref<string | null>(null)
 const saving = ref(false)
@@ -81,6 +83,133 @@ const savedSummary = ref<string | null>(null)
  */
 const sessionOnly = ref(true)
 
+/* ── Визуальный редактор цен ─────────────────────────────────────────
+ * Карта зала с местами, раскрашенными по текущей цене. Клик по месту
+ * выделяет весь его ряд (все места ряда); выделенные ряды можно массово
+ * оценить одним числом. Легенда и оценка выручки — рядом.
+ */
+const selectedRows = ref<Set<string>>(new Set())
+const bulkPriceRub = ref('')
+const visualError = ref<string | null>(null)
+
+function rowKey(r: RowEntry): string {
+  return `${r.kind}-${r.id}`
+}
+
+function toggleRowSelection(key: string): void {
+  const next = new Set(selectedRows.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  selectedRows.value = next
+}
+
+function selectAllRows(): void {
+  selectedRows.value = new Set(rows.value.map(rowKey))
+}
+
+function clearSelection(): void {
+  selectedRows.value = new Set()
+}
+
+const seatItems = computed(() => inventory.value.filter((i) => i.type === 'seat' && i.seat))
+
+const pricePalette = computed(() => buildSeatPricePalette(seatItems.value.map((i) => Number(i.price_amount ?? 0))))
+
+function seatColor(item: InventoryItem): string {
+  return pricePalette.value.get(Math.round(Number(item.price_amount ?? 0))) ?? '#8E74FF'
+}
+
+function seatRowKey(item: InventoryItem): string {
+  if (item.type === 'standing' || item.standing_zone_id != null) {
+    return `z${Number(item.standing_zone_id ?? 0)}`
+  }
+  return `r${Number(item.seat?.row_id ?? 0)}`
+}
+
+function standingZonePos(z: InventoryItem): { x: number; y: number } {
+  const meta = z.metadata_json
+  const raw = meta && typeof meta === 'object' ? (meta as Record<string, unknown>).standing_zone : null
+  const point = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
+  const x = Number(point?.x ?? 0)
+  const y = Number(point?.y ?? 0)
+  return { x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 }
+}
+
+const visualBounds = computed(() => {
+  const xs = seatItems.value.map((i) => Number(i.seat?.x ?? 0))
+  const ys = seatItems.value.map((i) => Number(i.seat?.y ?? 0))
+  if (xs.length === 0) return { minX: 0, minY: 0, maxX: 900, maxY: 520 }
+  return {
+    minX: Math.min(...xs) - 20,
+    minY: Math.min(...ys) - 20,
+    maxX: Math.max(...xs) + 20,
+    maxY: Math.max(...ys) + 20,
+  }
+})
+
+const visualViewBox = computed(() => {
+  const b = visualBounds.value
+  return `${b.minX} ${b.minY} ${b.maxX - b.minX} ${b.maxY - b.minY}`
+})
+
+const legendPrices = computed(() => {
+  const counts = new Map<number, number>()
+  for (const s of seatItems.value) {
+    const p = Math.round(Number(s.price_amount ?? 0))
+    counts.set(p, (counts.get(p) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([price, count]) => ({ price, count, color: pricePalette.value.get(price) ?? '#8E74FF' }))
+})
+
+const estimatedRevenueMinor = computed(() =>
+  rows.value.reduce((sum, r) => {
+    const price = r.priceRub.trim() !== '' ? (toMinor(r.priceRub) ?? r.currentMinor) : r.currentMinor
+    return sum + price * r.seatsCount
+  }, 0),
+)
+
+async function applySelected(): Promise<void> {
+  if (saving.value || selectedRows.value.size === 0) return
+  const minor = toMinor(bulkPriceRub.value)
+  if (minor === null) {
+    visualError.value = 'Проверьте цену: нужно неотрицательное число (рубли, разделитель — точка или запятая).'
+    return
+  }
+  saving.value = true
+  visualError.value = null
+  try {
+    const payloadRows = rows.value
+      .filter((r) => selectedRows.value.has(rowKey(r)))
+      .map((r) => ({
+        ...(r.kind === 'standing' ? { standing_zone_id: r.id } : { row_id: r.id }),
+        price_amount: minor,
+      }))
+    const res = await send<{
+      rows_updated: number
+      items_updated: number
+      items_kept_individual: number
+      cart_items_updated: number
+    }>(
+      `/inventory/sessions/${sessionId.value}/prices`, 'PATCH', { rows: payloadRows, session_only: sessionOnly.value },
+    )
+    const d = res.data
+    savedSummary.value = `Обновлено: ${rowsLabel(d.rows_updated)}, ${seatsLabel(d.items_updated)}, ${plural(d.cart_items_updated, 'позиция', 'позиции', 'позиций')} в корзинах.`
+      + (d.items_kept_individual > 0
+        ? ` ${d.items_kept_individual} ${plural(d.items_kept_individual, 'место', 'места', 'мест')} со своей ценой из схемы (VIP и др.) не изменены.`
+        : '')
+    ui.notify('mint', 'Цены применены', `Сеанс #${sessionId.value}: ${rowsLabel(payloadRows.length)}`)
+    selectedRows.value = new Set()
+    bulkPriceRub.value = ''
+    await load()
+  } catch (e) {
+    visualError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    saving.value = false
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true
   loadError.value = null
@@ -93,6 +222,7 @@ async function load(): Promise<void> {
     // GET /sessions/{id} отдаёт плоский объект внутри { data: {...} } —
     // sesRes.data уже является сеансом.
     session.value = sesRes.data
+    inventory.value = (inv.items ?? []) as InventoryItem[]
 
     // Группировка мест по рядам / стоячим зонам.
     //
@@ -263,6 +393,66 @@ onMounted(load)
 
       <div class="rounded-xl bg-surface-2/60 px-3.5 py-3">
         <NCheckbox v-model="sessionOnly" label="Только этот сеанс" description="Цены не записываются в сетку зала — будущие сеансы сохранят базовые цены схемы. Снимите, чтобы задать цены залу «на все даты»." />
+      </div>
+
+      <!-- Визуальный редактор цен: карта зала, выделение рядов, массовое назначение. -->
+      <div v-if="seatItems.length > 0" class="rounded-xl bg-surface-2/60 p-3">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <span class="text-sm font-medium text-content">Карта зала</span>
+          <div class="flex flex-wrap gap-2 text-xs text-muted">
+            <button type="button" class="text-brand-500 hover:underline" @click="selectAllRows">Выделить все ряды</button>
+            <button type="button" class="text-brand-500 hover:underline" @click="clearSelection">Снять выделение</button>
+          </div>
+        </div>
+        <div class="relative overflow-hidden rounded-lg border border-line bg-surface">
+          <svg :viewBox="visualViewBox" class="block h-[360px] w-full select-none" role="img" aria-label="Схема зала с ценами">
+            <circle
+              v-for="s in seatItems"
+              :key="s.id"
+              :cx="Number(s.seat?.x ?? 0)"
+              :cy="Number(s.seat?.y ?? 0)"
+              r="6"
+              :fill="seatColor(s)"
+              :stroke="selectedRows.has(seatRowKey(s)) ? '#ffffff' : 'transparent'"
+              stroke-width="2"
+              class="cursor-pointer"
+              @click="toggleRowSelection(seatRowKey(s))"
+            />
+            <!-- Стоячие зоны -->
+            <rect
+              v-for="z in inventory.filter(i => i.type === 'standing')"
+              :key="`z-${z.id}`"
+              :x="standingZonePos(z).x - 30"
+              :y="standingZonePos(z).y - 15"
+              width="60"
+              height="30"
+              rx="6"
+              :fill="seatColor(z as any)"
+              :stroke="selectedRows.has(`z${z.id}`) ? '#ffffff' : 'transparent'"
+              stroke-width="2"
+              class="cursor-pointer"
+              @click="toggleRowSelection(`z${z.id}`)"
+            />
+          </svg>
+        </div>
+        <div class="mt-2 flex flex-wrap gap-2 text-xs">
+          <span v-for="l in legendPrices" :key="l.price" class="flex items-center gap-1.5">
+            <i class="inline-block size-2.5 rounded-full" :style="{ backgroundColor: l.color }" />
+            {{ money(l.price) }} · {{ l.count }}
+          </span>
+        </div>
+        <div class="mt-3 flex flex-wrap items-end gap-3">
+          <div class="flex-1 min-w-[160px]">
+            <NInput v-model="bulkPriceRub" label="Цена для выделенных, ₽" type="number" min="0" step="0.01" placeholder="0" />
+          </div>
+          <NButton type="button" variant="accent" :loading="saving" :disabled="selectedRows.size === 0" @click="applySelected">
+            Применить к выделенным{{ selectedRows.size ? ` (${selectedRows.size})` : '' }}
+          </NButton>
+        </div>
+        <div v-if="visualError" class="mt-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">{{ visualError }}</div>
+        <div class="mt-2 text-xs text-muted">
+          Выручка при текущих ценах: {{ money(estimatedRevenueMinor) }} · выделено рядов: {{ selectedRows.size }}
+        </div>
       </div>
 
       <div
