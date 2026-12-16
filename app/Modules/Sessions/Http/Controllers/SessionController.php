@@ -231,6 +231,16 @@ class SessionController extends Controller
             'status' => ['sometimes', 'string', Rule::in(SessionStateMachine::all())],
         ]);
 
+        // Продажи управляются только через EventSalesService (launch/stop/resume):
+        // прямой PATCH со статусом on_sale обходит readiness-проверку.
+        if (isset($data['status']) && $data['status'] === SessionStateMachine::ON_SALE) {
+            throw new ConflictError(
+                'Статус «В продаже» назначается только через запуск продаж мероприятия.',
+                'SESSION_SALES_MANAGED_BY_LAUNCH',
+                ['status' => $data['status']]
+            );
+        }
+
         // Вся операция — в одной транзакции с локом строки сеанса. Порядок
         // критичен: проверка «можно ли пересобрать», UPDATE сеанса и генерация
         // инвентаря обязаны видеть ОДНО и то же состояние. Раньше проверка и

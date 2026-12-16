@@ -19,10 +19,6 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * Готовность и управление продажами мероприятия.
- *
- * Публикация анонса (`POST /events/{id}/publish`) остаётся отдельной операцией:
- * она делает событие видимым на витрине, но не запускает продажи. Запуск
- * продаж переводит сеансы в `on_sale` и открывает окно продаж.
  */
 class EventSalesService
 {
@@ -31,8 +27,6 @@ class EventSalesService
     ) {}
 
     /**
-     * Проверка готовности к запуску продаж.
-     *
      * @return array{ready: bool, checks: array<string, bool>, unpriced_items: int}
      */
     public function readiness(Event $event): array
@@ -41,57 +35,67 @@ class EventSalesService
 
         $checks = [];
 
-        // Дата мероприятия
         $checks['has_date'] = $event->starts_at !== null;
-
-        // Площадка
         $checks['has_venue'] = $event->venue_id !== null;
 
-        // Сеансы
-        $sessionCount = app(OrganizationContext::class)->withoutScope(
-            fn () => Session::query()->where('event_id', $event->id)->count()
+        $sessions = app(OrganizationContext::class)->withoutScope(
+            fn () => Session::query()->where('event_id', $event->id)->get()
         );
-        $checks['has_sessions'] = $sessionCount > 0;
+        $checks['has_sessions'] = $sessions->isNotEmpty();
 
-        // Опубликованная схема + инвентарь
-        $primarySession = app(OrganizationContext::class)->withoutScope(fn () => $event->primarySession);
-        $hasSchema = false;
-        $hasInventory = false;
-        $unpricedItems = 0;
+        $hasSchema = true;
+        $hasInventory = true;
         $allPricesPositive = true;
+        $unpricedItems = 0;
 
-        if ($primarySession !== null) {
-            $hasSchema = $primarySession->schema_version_id !== null;
-            $inventoryCount = app(OrganizationContext::class)->withoutScope(
-                fn () => InventoryItem::query()->where('session_id', $primarySession->id)->count()
+        foreach ($sessions as $session) {
+            if ($session->schema_version_id === null) {
+                $hasSchema = false;
+            }
+            $inventoryCount = (int) app(OrganizationContext::class)->withoutScope(
+                fn () => InventoryItem::query()->where('session_id', $session->id)->count()
             );
-            $hasInventory = $inventoryCount > 0;
-            $unpricedItems = (int) app(OrganizationContext::class)->withoutScope(
+            if ($inventoryCount === 0) {
+                $hasInventory = false;
+            }
+            $sessionUnpriced = (int) app(OrganizationContext::class)->withoutScope(
                 fn () => InventoryItem::query()
-                    ->where('session_id', $primarySession->id)
+                    ->where('session_id', $session->id)
                     ->where('price_amount', '<=', 0)
                     ->count()
             );
-            $allPricesPositive = $unpricedItems === 0 && $hasInventory;
+            $unpricedItems += $sessionUnpriced;
+            if ($sessionUnpriced > 0 || $inventoryCount === 0) {
+                $allPricesPositive = false;
+            }
+        }
+
+        if ($sessions->isEmpty()) {
+            $hasSchema = false;
+            $hasInventory = false;
+            $allPricesPositive = false;
         }
 
         $checks['has_published_schema'] = $hasSchema;
         $checks['has_inventory'] = $hasInventory;
         $checks['all_prices_positive'] = $allPricesPositive;
 
-        // Шаблон билета (если назначен) должен быть активен
         $templateOk = true;
         if ($event->ticket_template_id !== null) {
-            $template = TicketTemplate::query()->find($event->ticket_template_id);
+            $template = app(OrganizationContext::class)->withoutScope(
+                fn () => TicketTemplate::query()->find($event->ticket_template_id)
+            );
             $templateOk = $template !== null && (bool) $template->active;
         }
         $checks['ticket_template_active'] = $templateOk;
 
-        // Настройки оплаты
-        $demoMode = (bool) config('nabilet.payment.demo_mode', false);
-        $shopId = (string) config('nabilet.payment.yookassa.shop_id', '');
-        $secretKey = (string) config('nabilet.payment.yookassa.secret_key', '');
-        $checks['payment_configured'] = $demoMode || ($shopId !== '' && $secretKey !== '');
+        $payment = app(PaymentSettings::class)->forAdmin();
+        $demoMode = (bool) ($payment['demo_mode'] ?? false);
+        $shopId = (string) ($payment['shop_id'] ?? '');
+        $secretSet = (bool) ($payment['secret_key_set'] ?? false);
+        $checks['payment_configured'] = $demoMode || ($shopId !== '' && $secretSet);
+
+        $checks['event_not_cancelled'] = ! in_array((string) $event->status, ['cancelled', 'completed'], true);
 
         $ready = ! in_array(false, array_values($checks), true);
 
@@ -102,31 +106,8 @@ class EventSalesService
         ];
     }
 
-    /**
-     * Запуск продаж. Если передан scheduled_at в будущем — запланированный старт
-     * (sales_start_at), иначе немедленный.
-     */
     public function launch(Event $event, ?string $scheduledAt = null): Event
     {
-        $readiness = $this->readiness($event);
-        if (! $readiness['ready']) {
-            throw new ValidationError(
-                ['readiness' => array_keys(array_filter($readiness['checks'], fn ($v) => $v === false))],
-                'Мероприятие не готово к запуску продаж.'
-            );
-        }
-
-        // Идемпотентность: если продажи уже запущены и новое расписание не
-        // передано, повторный запуск ничего не меняет (защита от двойного
-        // клика и повторного вызова). Перезапись sales_start_at при этом не
-        // происходит.
-        $primarySession = app(OrganizationContext::class)->withoutScope(fn () => $event->primarySession);
-        if ($scheduledAt === null && $primarySession !== null
-            && $primarySession->status === SessionStateMachine::ON_SALE) {
-            return $event->fresh();
-        }
-
-        // Валидация расписания: невалидная строка не должна давать 500.
         if ($scheduledAt !== null) {
             try {
                 new \DateTimeImmutable($scheduledAt);
@@ -138,13 +119,38 @@ class EventSalesService
             }
         }
 
-        // Публикация анонса (идемпотентно)
+        $primarySession = app(OrganizationContext::class)->withoutScope(fn () => $event->primarySession);
+        if ($scheduledAt === null && $primarySession !== null
+            && $primarySession->status === SessionStateMachine::ON_SALE) {
+            return $event->fresh();
+        }
+
+        $readiness = $this->readiness($event);
+        if (! $readiness['ready']) {
+            throw new ValidationError(
+                ['readiness' => array_keys(array_filter($readiness['checks'], fn ($v) => $v === false))],
+                'Мероприятие не готово к запуску продаж.'
+            );
+        }
+
         $this->publication->publish($event);
 
         return DB::transaction(function () use ($event, $scheduledAt): Event {
+            /** @var \Illuminate\Database\Eloquent\Builder<Event> $query */
+            $query = Event::query();
+            $query->lockForUpdate();
             $locked = app(OrganizationContext::class)->withoutScope(
-                fn () => Event::query()->lockForUpdate()->findOrFail($event->id)
+                fn () => $query->findOrFail($event->id)
             );
+            /** @var Event $locked */
+
+            $innerReadiness = $this->readiness($locked);
+            if (! $innerReadiness['ready']) {
+                throw new ValidationError(
+                    ['readiness' => array_keys(array_filter($innerReadiness['checks'], fn ($v) => $v === false))],
+                    'Мероприятие не готово к запуску продаж.'
+                );
+            }
 
             $now = now();
             $salesStart = $scheduledAt !== null ? new \DateTimeImmutable($scheduledAt) : $now;
@@ -156,22 +162,23 @@ class EventSalesService
             }
             $locked->save();
 
-            // Переводим сеансы
             $sessions = app(OrganizationContext::class)->withoutScope(
                 fn () => Session::query()->where('event_id', $locked->id)->get()
             );
 
             foreach ($sessions as $session) {
+                /** @var \Illuminate\Database\Eloquent\Builder<Session> $sq */
+                $sq = Session::query();
+                $sq->lockForUpdate();
                 $lockedSession = app(OrganizationContext::class)->withoutScope(
-                    fn () => Session::query()->lockForUpdate()->find($session->id)
+                    fn () => $sq->find($session->id)
                 );
+                /** @var Session|null $lockedSession */
                 if ($lockedSession === null) {
                     continue;
                 }
                 if ($isFuture) {
-                    // Запланированный старт: оставляем scheduled, поставим on_sale по расписанию.
-                    if ($lockedSession->status === SessionStateMachine::DRAFT
-                        || $lockedSession->status === SessionStateMachine::SCHEDULED) {
+                    if (in_array($lockedSession->status, [SessionStateMachine::DRAFT, SessionStateMachine::SCHEDULED], true)) {
                         $lockedSession->status = SessionStateMachine::SCHEDULED;
                     }
                 } else {
@@ -188,28 +195,33 @@ class EventSalesService
         });
     }
 
-    /**
-     * Остановка продаж: on_sale/sold_out -> closed.
-     */
     public function stop(Event $event): Event
     {
         return DB::transaction(function () use ($event): Event {
+            /** @var \Illuminate\Database\Eloquent\Builder<Event> $query */
+            $query = Event::query();
+            $query->lockForUpdate();
             $locked = app(OrganizationContext::class)->withoutScope(
-                fn () => Event::query()->lockForUpdate()->findOrFail($event->id)
+                fn () => $query->findOrFail($event->id)
             );
+            /** @var Event $locked */
 
             $sessions = app(OrganizationContext::class)->withoutScope(
                 fn () => Session::query()->where('event_id', $locked->id)->get()
             );
 
             foreach ($sessions as $session) {
+                /** @var \Illuminate\Database\Eloquent\Builder<Session> $sq */
+                $sq = Session::query();
+                $sq->lockForUpdate();
                 $lockedSession = app(OrganizationContext::class)->withoutScope(
-                    fn () => Session::query()->lockForUpdate()->find($session->id)
+                    fn () => $sq->find($session->id)
                 );
+                /** @var Session|null $lockedSession */
                 if ($lockedSession === null) {
                     continue;
                 }
-                if (in_array($lockedSession->status, [SessionStateMachine::ON_SALE, SessionStateMachine::SOLD_OUT], true)) {
+                if (in_array($lockedSession->status, [SessionStateMachine::ON_SALE, SessionStateMachine::SOLD_OUT, SessionStateMachine::SCHEDULED], true)) {
                     $lockedSession->status = SessionStateMachine::CLOSED;
                     $lockedSession->save();
                 }
@@ -219,24 +231,52 @@ class EventSalesService
         });
     }
 
-    /**
-     * Возобновление продаж: closed -> on_sale.
-     */
     public function resume(Event $event): Event
     {
-        return DB::transaction(function () use ($event): Event {
-            $locked = app(OrganizationContext::class)->withoutScope(
-                fn () => Event::query()->lockForUpdate()->findOrFail($event->id)
+        $readiness = $this->readiness($event);
+        if (! $readiness['ready']) {
+            throw new ValidationError(
+                ['readiness' => array_keys(array_filter($readiness['checks'], fn ($v) => $v === false))],
+                'Мероприятие не готово к возобновлению продаж.'
             );
+        }
+
+        if ($event->sales_end_at !== null && now() > $event->sales_end_at) {
+            throw new ValidationError(
+                ['sales_end_at' => ['Период продаж завершён.']],
+                'Период продаж завершён.'
+            );
+        }
+
+        return DB::transaction(function () use ($event): Event {
+            /** @var \Illuminate\Database\Eloquent\Builder<Event> $query */
+            $query = Event::query();
+            $query->lockForUpdate();
+            $locked = app(OrganizationContext::class)->withoutScope(
+                fn () => $query->findOrFail($event->id)
+            );
+            /** @var Event $locked */
+
+            $innerReadiness = $this->readiness($locked);
+            if (! $innerReadiness['ready']) {
+                throw new ValidationError(
+                    ['readiness' => array_keys(array_filter($innerReadiness['checks'], fn ($v) => $v === false))],
+                    'Мероприятие не готово к возобновлению продаж.'
+                );
+            }
 
             $sessions = app(OrganizationContext::class)->withoutScope(
                 fn () => Session::query()->where('event_id', $locked->id)->get()
             );
 
             foreach ($sessions as $session) {
+                /** @var \Illuminate\Database\Eloquent\Builder<Session> $sq */
+                $sq = Session::query();
+                $sq->lockForUpdate();
                 $lockedSession = app(OrganizationContext::class)->withoutScope(
-                    fn () => Session::query()->lockForUpdate()->find($session->id)
+                    fn () => $sq->find($session->id)
                 );
+                /** @var Session|null $lockedSession */
                 if ($lockedSession === null) {
                     continue;
                 }

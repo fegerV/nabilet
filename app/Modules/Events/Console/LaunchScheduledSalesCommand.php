@@ -7,24 +7,11 @@ namespace Nabilet\Modules\Events\Console;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Nabilet\Core\Tenancy\OrganizationContext;
+use Nabilet\Modules\Events\Models\Event;
+use Nabilet\Modules\Events\Services\EventSalesService;
 use Nabilet\Modules\Sessions\Models\Session;
 use Nabilet\Modules\Sessions\StateMachines\SessionStateMachine;
 
-/**
- * Запуск запланированных продаж.
- *
- * `EventSalesService::launch()` со `scheduled_at` в будущем ставит сеансам
- * статус `scheduled` и заполняет `sales_start_at`. В момент наступления
- * этого времени продажи должны открыться автоматически — иначе запланированный
- * старт не срабатывает, а покупатель видит «продажи ещё не начались» вечно.
- *
- * Команда переводит `scheduled → on_sale` у сеансов, у которых
- * `sales_start_at <= now`. Переход идёт через машину состояний: сеанс мог
- * измениться между выборкой и записью (админ отменил его) — тогда переход
- * запрещён и запись не делается.
- *
- * Запуск — каждую минуту (см. `routes/console.php`).
- */
 class LaunchScheduledSalesCommand extends Command
 {
     /** @var string */
@@ -64,28 +51,53 @@ class LaunchScheduledSalesCommand extends Command
                     continue;
                 }
 
-                $locked = Session::query()->lockForUpdate()->find($session->id);
-                if ($locked === null) {
-                    continue;
+                $result = DB::transaction(function () use ($session): bool {
+                    /** @var \Illuminate\Database\Eloquent\Builder<Session> $sq */
+                    $sq = Session::query();
+                    $sq->lockForUpdate();
+                    /** @var Session|null $locked */
+                    $locked = $sq->find($session->id);
+                    if ($locked === null) {
+                        return false;
+                    }
+                    if ($locked->status !== SessionStateMachine::SCHEDULED) {
+                        return false;
+                    }
+                    if ($locked->sales_start_at === null || $locked->sales_start_at->isFuture()) {
+                        return false;
+                    }
+
+                    /** @var \Illuminate\Database\Eloquent\Builder<Event> $eq */
+                    $eq = Event::query();
+                    $eq->lockForUpdate();
+                    /** @var Event|null $event */
+                    $event = $eq->find($locked->event_id);
+                    if ($event !== null && in_array((string) $event->status, ['cancelled', 'completed'], true)) {
+                        $locked->status = SessionStateMachine::CLOSED;
+                        $locked->save();
+
+                        return false;
+                    }
+
+                    $readiness = app(EventSalesService::class)->readiness($event);
+                    if (! $readiness['ready']) {
+                        return false;
+                    }
+
+                    $machine = SessionStateMachine::make();
+                    if (! $machine->can($locked->status, SessionStateMachine::ON_SALE)) {
+                        return false;
+                    }
+
+                    $locked->status = SessionStateMachine::ON_SALE;
+                    $locked->save();
+
+                    return true;
+                });
+
+                if ($result) {
+                    $launched++;
                 }
-
-                if ($locked->status !== SessionStateMachine::SCHEDULED) {
-                    continue;
-                }
-
-                if ($locked->sales_start_at === null || $locked->sales_start_at->isFuture()) {
-                    continue;
-                }
-
-                $machine = SessionStateMachine::make();
-                if (! $machine->can($locked->status, SessionStateMachine::ON_SALE)) {
-                    continue;
-                }
-
-                $locked->status = SessionStateMachine::ON_SALE;
-                $locked->save();
-
-                $launched++;
             }
 
             $this->info($dryRun
