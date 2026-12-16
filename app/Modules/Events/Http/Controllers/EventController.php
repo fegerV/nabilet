@@ -22,6 +22,7 @@ use Nabilet\Modules\Events\Services\EventService;
 use Nabilet\Modules\Seo\Services\RedirectResolver;
 use Nabilet\Modules\Tickets\Services\TicketTemplateService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 
@@ -453,6 +454,8 @@ class EventController extends Controller
         $scheduledAt = $request->input('scheduled_at');
         $updated = $this->sales->launch($event, is_string($scheduledAt) ? $scheduledAt : null);
 
+        $this->logSalesAction($request, $event, 'sales.launch', ['scheduled_at' => $scheduledAt]);
+
         return response()->json(['data' => new EventResource($updated)]);
     }
 
@@ -463,6 +466,8 @@ class EventController extends Controller
     {
         $updated = $this->sales->stop($event);
 
+        $this->logSalesAction(request(), $event, 'sales.stop', []);
+
         return response()->json(['data' => new EventResource($updated)]);
     }
 
@@ -472,6 +477,8 @@ class EventController extends Controller
     public function resumeSales(Event $event): JsonResponse
     {
         $updated = $this->sales->resume($event);
+
+        $this->logSalesAction(request(), $event, 'sales.resume', []);
 
         return response()->json(['data' => new EventResource($updated)]);
     }
@@ -517,6 +524,38 @@ class EventController extends Controller
                 'changed' => $decision->requiresWrite(),
                 ...(is_array($cascade) ? ['refunded_orders' => $cascade['refunded']] : []),
             ],
+        ]);
+    }
+
+    /**
+     * Запись действия продаж в audit_logs (кто и когда запустил/остановил/
+     * возобновил продажи). Источник — HTTP-запрос, поэтому user_id и IP
+     * берутся из него; сервис остаётся независимым от транспорта.
+     */
+    private function logSalesAction(Request $request, Event $event, string $action, array $extra = []): void
+    {
+        $user = $request->user();
+        $ip = $request->ip();
+        $packedIp = null;
+        if ($ip !== null) {
+            try {
+                $packedIp = inet_pton($ip) ?: null;
+            } catch (\Throwable $e) {
+                $packedIp = null;
+            }
+        }
+
+        DB::table('audit_logs')->insert([
+            'user_id' => $user?->id,
+            'organization_id' => $event->organization_id,
+            'action' => $action,
+            'entity_type' => 'event',
+            'entity_id' => $event->id,
+            'old_values_json' => null,
+            'new_values_json' => json_encode(array_merge(['event_id' => $event->id], $extra), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            'ip_address' => $packedIp,
+            'user_agent' => substr((string) $request->userAgent(), 0, 1024),
+            'created_at' => now(),
         ]);
     }
 }
