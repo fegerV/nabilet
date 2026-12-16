@@ -240,6 +240,22 @@ const soldOut = computed(() => {
   return !s || availableOf(s) === 0
 })
 
+/**
+ * Продажи открыты только для сеанса в статусе `on_sale`. Иначе покупку
+ * блокируем на клиенте (сервер тоже откажет), чтобы не вводить покупателя
+ * в заблуждение: анонсированное, но не запущенное мероприятие купить нельзя.
+ */
+const salesOpen = computed(() => activeSession.value?.status === 'on_sale')
+const salesClosedMessage = computed(() => {
+  const s = activeSession.value?.status ?? ''
+  if (s === 'scheduled') return 'Продажи ещё не открыты. Следите за анонсом.'
+  if (s === 'closed') return 'Продажи по этому сеансу закрыты.'
+  if (s === 'sold_out') return 'Все билеты проданы.'
+  if (s === 'completed' || s === 'cancelled') return 'Мероприятие недоступно для покупки.'
+  if (s === 'draft') return 'Мероприятие ещё не опубликовано.'
+  return ''
+})
+
 /* ── Вход в кабинет прямо в рамке ───────────────────────────────────────────
  * Пароль живёт отдельным ref'ом и не попадает в `usePurchaseFlow`: это вход,
  * а не оплата, и смешивать их значило бы тащить пароль через общую форму.
@@ -355,7 +371,14 @@ async function signOut(): Promise<void> {
     </div>
 
     <div
-      v-else
+      v-if="!salesOpen && salesClosedMessage"
+      class="surface-card mb-4 border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400"
+      role="alert"
+    >
+      {{ salesClosedMessage }}
+    </div>
+
+    <div
       class="mt-4"
       :class="step === 'contacts' ? 'grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]' : ''"
     >
@@ -467,7 +490,7 @@ async function signOut(): Promise<void> {
                 <NButton
                   variant="accent"
                   size="lg"
-                  :disabled="cart.count === 0 || soldOut"
+                  :disabled="cart.count === 0 || soldOut || !salesOpen"
                   @click="purchase.openContacts()"
                 >
                   Далее
