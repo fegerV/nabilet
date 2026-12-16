@@ -140,6 +140,16 @@ final class CartItemService
                     ->firstOrFail()
             );
 
+            // Unpriced seats are not sellable: geometry may be saved without prices,
+            // but selling a seat with price_amount <= 0 is forbidden.
+            if ((int) $inventoryItem->price_amount <= 0) {
+                throw new \Nabilet\Core\Errors\DomainRuleViolation(
+                    'This seat has no price set.',
+                    'TICKET_UNPRICED',
+                    ['inventory_item_id' => $inventoryItemId]
+                );
+            }
+
             // A4: РјРµСЃС‚Рѕ РѕР±СЏР·Р°РЅРѕ РїСЂРёРЅР°РґР»РµР¶Р°С‚СЊ СЃРµР°РЅСЃСѓ РєРѕСЂР·РёРЅС‹. Р‘РµР· РїСЂРѕРІРµСЂРєРё РєР»РёРµРЅС‚
             // РјРѕРі РїРѕР»РѕР¶РёС‚СЊ РІ РєРѕСЂР·РёРЅСѓ СЃРµР°РЅСЃР° S РјРµСЃС‚Рѕ СЃРµР°РЅСЃР° Z вЂ” С…РѕР»Рґ Р·Р°РїРёСЃС‹РІР°Р»СЃСЏ
             // РЅР° С‡СѓР¶РѕР№ СЃРµР°РЅСЃ, Р° checkout СЃРѕР·РґР°РІР°Р» Р·Р°РєР°Р· РѕРґРЅРѕРіРѕ СЃРµР°РЅСЃР° СЃ Р±РёР»РµС‚Р°РјРё

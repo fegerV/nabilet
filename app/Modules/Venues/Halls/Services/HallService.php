@@ -670,17 +670,17 @@ class HallService
             $sectorName = (string) ($sector['name'] ?? '(unnamed)');
             if (array_key_exists('priceMinor', $sector)) {
                 $pm = $sector['priceMinor'];
-                if ($pm !== null && !$this->isPositiveInt($pm)) {
+                if ($pm !== null && !$this->isNonNegativeInt($pm)) {
                     $errors["sectors.$i.priceMinor"] = [
-                        "Sector '{$sectorName}' priceMinor must be an integer number of kopecks greater than zero",
+                        "Sector '{$sectorName}' priceMinor must be a non-negative integer number of kopecks",
                     ];
                 }
             } elseif (array_key_exists('price', $sector)) {
                 // Легаси-поле (сидеры/импорт): целые копейки, > 0.
                 $p = $sector['price'];
-                if ($p !== null && !$this->isPositiveInt($p)) {
+                if ($p !== null && !$this->isNonNegativeInt($p)) {
                     $errors["sectors.$i.price"] = [
-                        "Sector '{$sectorName}' price must be an integer number of kopecks greater than zero",
+                        "Sector '{$sectorName}' price must be a non-negative integer number of kopecks",
                     ];
                 }
             }
@@ -691,9 +691,9 @@ class HallService
             }
             $rowPrices = is_array($sector['rowPrices'] ?? null) ? $sector['rowPrices'] : [];
             foreach ($rowPrices as $row => $rp) {
-                if ($rp !== null && !$this->isPositiveInt($rp)) {
+                if ($rp !== null && !$this->isNonNegativeInt($rp)) {
                     $errors["sectors.$i.rowPrices.$row"] = [
-                        "Row {$row} price must be an integer number of kopecks greater than zero",
+                        "Row {$row} price must be a non-negative integer number of kopecks",
                     ];
                 }
             }
@@ -726,15 +726,15 @@ class HallService
 
                 if ($this->isPositiveInt($rowNo)) {
                     // Действующая цена места: приоритет «место → ряд → сектор».
-                    // Раньше вызывался только forRow(), то есть цена самого
-                    // места игнорировалась: схема, где все места продаются по
-                    // индивидуальной цене (VIP/столы) без цены сектора,
-                    // отвергалась как непродаваемая. Теперь цепочка полная.
+                    // Цена может быть 0/null (не оценено) — геометрия сохраняется
+                    // без обязательных цен; продажа неоценённых мест блокируется
+                    // readiness-проверкой и корзиной. Здесь отвергаем только
+                    // отрицательные/нецелые значения (они ловятся проверками полей).
                     $effectivePrice = SchemaPrice::seatOverride($seat['priceMinor'] ?? null)
                         ?? SchemaPrice::forRow($rowNo, $sector);
-                    if ($effectivePrice === null || !$effectivePrice->isSellable()) {
+                    if ($effectivePrice !== null && $effectivePrice->minorUnits() < 0) {
                         $errors["sectors.$i.seats.$j.priceMinor"] = [
-                            'Every sellable seat must resolve to a positive integer price in minor units',
+                            'Seat price must not be negative',
                         ];
                     }
                 }
@@ -756,8 +756,8 @@ class HallService
                 }
 
                 if (array_key_exists('priceMinor', $seat)
-                    && $seat['priceMinor'] !== null && !$this->isPositiveInt($seat['priceMinor'])) {
-                    $errors["sectors.$i.seats.$j.priceMinor"] = ['Seat priceMinor must be an integer greater than zero'];
+                    && $seat['priceMinor'] !== null && !$this->isNonNegativeInt($seat['priceMinor'])) {
+                    $errors["sectors.$i.seats.$j.priceMinor"] = ['Seat priceMinor must be a non-negative integer'];
                 }
 
                 // Editor canvas coordinates are pixels and seats are 16px wide.
@@ -802,9 +802,9 @@ class HallService
                 $rowNumbers[$rowKey] = true;
 
                 if (array_key_exists('price_amount', $row)
-                    && $row['price_amount'] !== null && !$this->isPositiveInt($row['price_amount'])) {
+                    && $row['price_amount'] !== null && !$this->isNonNegativeInt($row['price_amount'])) {
                     $errors["sectors.$i.rows.$rowNo.price_amount"] = [
-                        "Row {$rowNo} price_amount must be an integer number of kopecks greater than zero",
+                        "Row {$rowNo} price_amount must be a non-negative integer number of kopecks",
                     ];
                 }
                 if (array_key_exists('seats', $row) && !is_array($row['seats'])) {
@@ -827,10 +827,11 @@ class HallService
                         break;
                     }
                 }
-                if ($hasInheritingSeat && ! $this->isPositiveInt($row['price_amount'] ?? null)) {
+                if ($hasInheritingSeat && array_key_exists('price_amount', $row)
+                    && $row['price_amount'] !== null && ! $this->isNonNegativeInt($row['price_amount'])) {
                     $errors["sectors.$i.rows.$rowNo.price_amount"] = [
-                        'Every sellable row must have a positive integer price_amount in minor units '
-                        . '(unless every seat in it has its own positive price)',
+                        'Row price_amount must be a non-negative integer in minor units '
+                        . '(unless every seat in it has its own price)',
                     ];
                 }
 
@@ -864,9 +865,9 @@ class HallService
                     }
                     foreach (['price_amount', 'price'] as $key) {
                         if (array_key_exists($key, $seat)
-                            && $seat[$key] !== null && !$this->isPositiveInt($seat[$key])) {
+                            && $seat[$key] !== null && !$this->isNonNegativeInt($seat[$key])) {
                             $errors["sectors.$i.rows.$rowNo.seats.$j.$key"] = [
-                                "Seat {$key} must be an integer number of kopecks greater than zero",
+                                "Seat {$key} must be a non-negative integer number of kopecks",
                             ];
                         }
                     }
@@ -968,8 +969,8 @@ class HallService
             if (! $strict && $priceUnconfirmed && ($price === null || ! $price->isSellable())) {
                 continue;
             }
-            if ($price === null || !$price->isSellable()) {
-                $errors["staticObjects.$i.priceMinor"] = ['A sellable standing zone requires a positive integer price in minor units'];
+            if ($price !== null && $price->minorUnits() < 0) {
+                $errors["staticObjects.$i.priceMinor"] = ['Standing zone price must not be negative'];
                 $problemObjects[] = ['id' => $objectId, 'field' => "staticObjects.$i.priceMinor"];
             }
         }
@@ -1029,5 +1030,11 @@ class HallService
     private function isPositiveInt(mixed $v): bool
     {
         return is_int($v) && $v >= 1;
+    }
+
+    /** Non-negative JSON integer (0 allowed): unpriced geometry. */
+    private function isNonNegativeInt(mixed $v): bool
+    {
+        return is_int($v) && $v >= 0;
     }
 }

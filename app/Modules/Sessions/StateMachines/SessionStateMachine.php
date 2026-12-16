@@ -58,8 +58,8 @@ final class SessionStateMachine
                 // sold_out can reopen if a hold expires or a ticket is refunded
                 self::ON_SALE => [self::SOLD_OUT, self::CLOSED, self::CANCELLED],
                 self::SOLD_OUT => [self::ON_SALE, self::CLOSED, self::CANCELLED],
-                // sales shut, then the performance happens
-                self::CLOSED => [self::COMPLETED, self::CANCELLED],
+                // sales shut, then the performance happens; sales can be resumed
+                self::CLOSED => [self::COMPLETED, self::CANCELLED, self::ON_SALE],
                 self::COMPLETED => [],
                 self::CANCELLED => [],
             ],

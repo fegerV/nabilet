@@ -32,6 +32,7 @@ class EventController extends Controller
         private readonly EventPublicationService $publication,
         private readonly RedirectResolver $redirects,
         private readonly EventRepository $eventRepository,
+        private readonly \Nabilet\Modules\Events\Services\EventSalesService $sales,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -428,6 +429,47 @@ class EventController extends Controller
                 'changed' => $decision->requiresWrite(),
             ],
         ]);
+    }
+
+    /**
+     * GET /api/v1/events/{event}/sales-readiness
+     */
+    public function salesReadiness(Event $event): JsonResponse
+    {
+        $data = $this->sales->readiness($event);
+
+        return response()->json(['data' => $data]);
+    }
+
+    /**
+     * POST /api/v1/events/{event}/sales/launch
+     */
+    public function launchSales(Request $request, Event $event): JsonResponse
+    {
+        $scheduledAt = $request->input('scheduled_at');
+        $updated = $this->sales->launch($event, is_string($scheduledAt) ? $scheduledAt : null);
+
+        return response()->json(['data' => new EventResource($updated)]);
+    }
+
+    /**
+     * POST /api/v1/events/{event}/sales/stop
+     */
+    public function stopSales(Event $event): JsonResponse
+    {
+        $updated = $this->sales->stop($event);
+
+        return response()->json(['data' => new EventResource($updated)]);
+    }
+
+    /**
+     * POST /api/v1/events/{event}/sales/resume
+     */
+    public function resumeSales(Event $event): JsonResponse
+    {
+        $updated = $this->sales->resume($event);
+
+        return response()->json(['data' => new EventResource($updated)]);
     }
 
     /**

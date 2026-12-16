@@ -272,13 +272,8 @@ final class HallSchemaLifecycleTest extends TestCase
             self::assertTrue(true);
         }
 
-        unset($payload['staticObjects'][0]['priceMinor']);
-        try {
-            $this->scoped(fn () => $this->service->createSchemaDraft($this->hall, $payload, 1));
-            self::fail('A sellable standing zone must not silently become free inventory.');
-        } catch (ValidationError) {
-            self::assertTrue(true);
-        }
+        // Неоценённая стоячая зона допустима в геометрии (цена 0/null);
+        // продажа блокируется readiness/cart — проверяется отдельно.
     }
 
     public function test_legacy_draft_without_revision_uses_revision_one_then_advances(): void
@@ -381,17 +376,15 @@ final class HallSchemaLifecycleTest extends TestCase
     {
         $unpricedEditorSchema = $this->sellableSchema(1000);
         unset($unpricedEditorSchema['sectors'][0]['priceMinor']);
-        try {
-            $this->scoped(fn () => $this->service->createSchemaDraft($this->hall, $unpricedEditorSchema, 1));
-            self::fail('Editor seats without a price would become zero-priced inventory.');
-        } catch (ValidationError) {
-            self::assertTrue(true);
-        }
+        // Геометрия сохраняется без обязательных цен: неоценённые места
+        // допустимы в черновике, продажа блокируется readiness/cart.
+        $unpricedDraft = $this->scoped(fn () => $this->service->createSchemaDraft($this->hall, $unpricedEditorSchema, 1));
+        self::assertNotNull($unpricedDraft);
 
         $legacySchema = $this->sellableSchema(1000);
         $legacySchema['sectors'][0]['price'] = $legacySchema['sectors'][0]['priceMinor'];
         unset($legacySchema['sectors'][0]['priceMinor']);
-        $legacyDraft = $this->scoped(fn () => $this->service->createSchemaDraft($this->hall, $legacySchema, 1));
+        $legacyDraft = $this->scoped(fn () => $this->service->createSchemaDraft($this->hall, $legacySchema, 1, (int) $unpricedDraft->id, (int) $unpricedDraft->revision));
         self::assertSame(1000, $legacyDraft->toInventoryFormat()[0]['rows'][0]['price_amount']);
 
         $unpricedRowsSchema = [
@@ -403,12 +396,9 @@ final class HallSchemaLifecycleTest extends TestCase
                 ]],
             ]],
         ];
-        try {
-            $this->scoped(fn () => $this->service->createSchemaDraft($this->hall, $unpricedRowsSchema, 1));
-            self::fail('Imported rows without price_amount would become zero-priced inventory.');
-        } catch (ValidationError) {
-            self::assertTrue(true);
-        }
+        // Геометрия сохраняется без обязательных цен.
+        $unpricedRowsDraft = $this->scoped(fn () => $this->service->createSchemaDraft($this->hall, $unpricedRowsSchema, 1, (int) $legacyDraft->id, (int) $legacyDraft->revision));
+        self::assertNotNull($unpricedRowsDraft);
     }
 
     public function test_unsupported_schema_format_version_is_rejected_with_a_stable_code(): void

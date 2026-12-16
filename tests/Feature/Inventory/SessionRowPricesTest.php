@@ -274,10 +274,10 @@ final class SessionRowPricesTest extends TestCase
             'rows' => [['row_id' => $rowId, 'price_amount' => 250_000]],
         ])
             ->assertStatus(200)
-            ->assertJsonPath('data.session_only', false);
+            ->assertJsonPath('data.session_only', true);
 
-        // Без флага сетка зала меняется — прежний контракт для текущей админки.
-        $this->assertSame($gridBefore + 150_000, $this->gridPriceSum());
+        // Без флага сетка зала НЕ меняется — default session_only=true.
+        $this->assertSame($gridBefore, $this->gridPriceSum());
     }
 
     // ── Кто имеет право: список ролей живёт в одном месте ───────────────────
