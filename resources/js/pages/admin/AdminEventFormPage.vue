@@ -81,14 +81,11 @@ function clearDraft(): void {
   try { localStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
 }
 
-const isEdit = computed(() => {
-  const id = Number(route.params.id)
-  return route.params.id !== undefined && !Number.isNaN(id)
-})
-const eventId = computed(() => (isEdit.value ? Number(route.params.id) : createdEventId.value))
 const createdEventId = ref<number | null>(null)
 const createdSessionId = ref<number | null>(null)
 const created = ref(false)
+const isEdit = computed(() => route.params.id !== undefined && !Number.isNaN(Number(route.params.id)))
+const eventId = computed(() => (isEdit.value ? Number(route.params.id) : createdEventId.value))
 
 
 /** Шаг мастера (только при создании): 1 — карточка, 2 — сеанс. */
@@ -700,7 +697,7 @@ async function save(notify = true): Promise<boolean> {
         if (v !== null) fd.append(k, v)
       })
       fd.append('poster_file', posterFile.value, posterFile.value.name)
-      res = isEdit.value
+      res = (isEdit.value || created.value)
         ? await upload<SavedEvent>(`/events/${eventId.value}`, fd, 'PATCH')
         : await upload<SavedEvent>('/events', fd, 'POST')
     } else {
@@ -709,14 +706,14 @@ async function save(notify = true): Promise<boolean> {
         payload[k] = v
       })
       payload.poster = form.value.poster.trim() || null
-      res = isEdit.value
+      res = (isEdit.value || created.value)
         ? await send<SavedEvent>(`/events/${eventId.value}`, 'PATCH', payload)
         : await send<SavedEvent>('/events', 'POST', payload)
     }
     savedId = res.data.id
     primarySessionId = res.data.primary_session_id ?? null
     const title = form.value.title.trim()
-    if (notify) ui.notify('mint', isEdit.value ? 'Мероприятие обновлено' : 'Мероприятие создано', title)
+    if (notify) ui.notify('mint', (isEdit.value || created.value) ? 'Мероприятие обновлено' : 'Мероприятие создано', title)
   } catch (err) {
     if (err instanceof ApiError && err.details) {
       const mapped: Record<string, string> = {}
@@ -738,7 +735,7 @@ async function save(notify = true): Promise<boolean> {
   // ── Создание: мероприятие сохранено, теперь сеанс (дефолт 1:1) ──
   // Правка сюда не доходит: там сеансы ведут себя как список (может быть
   // несколько — редкий прогон спектакля или тур), и ими управляют отдельно.
-  if (isEdit.value) return true
+  if (isEdit.value || created.value) return true
 
   // Мероприятие уже есть. Запоминаем id на случай, если сеанс не создастся, —
   // тогда покажем ссылку на карточку и не потеряем событие.
@@ -803,9 +800,9 @@ const isPublished = computed(() => form.value.status === 'published')
 const isCancelled = computed(() => form.value.status === 'cancelled')
 
 /** Публиковать имеет смысл только сохранённое и неопубликованное. */
-const canPublish = computed(() => isEdit.value && !isPublished.value && !isCancelled.value)
+const canPublish = computed(() => (isEdit.value || created.value) && !isPublished.value && !isCancelled.value)
 /** Отменять — сохранённое, ещё не отменённое. */
-const canCancel = computed(() => isEdit.value && !isCancelled.value)
+const canCancel = computed(() => (isEdit.value || created.value) && !isCancelled.value)
 
 /**
  * Тексты отказов политики.
@@ -886,7 +883,7 @@ function reportDecision(
  * с `error.code`, равным вердикту политики.
  */
 async function changePublication(action: 'publish' | 'cancel'): Promise<void> {
-  if (!isEdit.value || publishing.value || cancelling.value) return
+  if (!(isEdit.value || created.value) || publishing.value || cancelling.value) return
   if (action === 'publish') publishing.value = true
   else cancelling.value = true
   actionNotice.value = null
@@ -958,7 +955,7 @@ async function cancelFlow(): Promise<void> {
 
 /** Загрузить готовность к продажам. */
 async function loadSalesReadiness(): Promise<void> {
-  if (!isEdit.value || !eventId.value) return
+  if (!(isEdit.value || created.value) || !eventId.value) return
   salesLoading.value = true
   try {
     const res = await get<{ ready: boolean; checks: Record<string, boolean>; unpriced_items: number }>(`/events/${eventId.value}/sales-readiness`)
@@ -972,7 +969,7 @@ async function loadSalesReadiness(): Promise<void> {
 }
 
 async function launchSales(): Promise<void> {
-  if (!isEdit.value || !eventId.value || launching.value) return
+  if (!(isEdit.value || created.value) || !eventId.value || launching.value) return
   launching.value = true
   actionNotice.value = null
   try {
@@ -989,7 +986,7 @@ async function launchSales(): Promise<void> {
 }
 
 async function stopSales(): Promise<void> {
-  if (!isEdit.value || !eventId.value || stopping.value) return
+  if (!(isEdit.value || created.value) || !eventId.value || stopping.value) return
   stopping.value = true
   actionNotice.value = null
   try {
@@ -1004,7 +1001,7 @@ async function stopSales(): Promise<void> {
 }
 
 async function resumeSales(): Promise<void> {
-  if (!isEdit.value || !eventId.value || resuming.value) return
+  if (!(isEdit.value || created.value) || !eventId.value || resuming.value) return
   resuming.value = true
   actionNotice.value = null
   try {
@@ -1454,12 +1451,12 @@ const publishedAtText = computed<string | null>(() => {
         <NButton v-if="!isEdit && step === 2" variant="secondary" @click="step = 1">Назад</NButton>
         <NButton v-if="isEdit" variant="ghost" @click="router.push(`/admin/sessions?event=${eventId}`)">К сеансам →</NButton>
         <NButton
-          v-if="isEdit || step === 2"
+          v-if="isEdit || step === 2 || (created && step === 4)"
           type="submit"
           variant="accent"
           :loading="saving"
-          :disabled="saving || (eventCreatedId !== null && !isEdit)"
-        >{{ isEdit ? 'Сохранить' : 'Создать концерт' }}</NButton>
+          :disabled="saving"
+        >{{ isEdit || created ? 'Сохранить' : 'Создать концерт' }}</NButton>
         <NButton
           v-if="!isEdit && step === 1"
           type="button"
@@ -1476,7 +1473,7 @@ const publishedAtText = computed<string | null>(() => {
           v-if="created && step === 4"
           type="button"
           variant="accent"
-          @click="step = 5"
+          @click="step = 5; loadSalesReadiness()"
         >Далее к публикации</NButton>
       </div>
     </form>
