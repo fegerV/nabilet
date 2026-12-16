@@ -25,14 +25,14 @@ final class MediaFolder extends Model
 
     public function parent(): BelongsTo
     {
-        return $this->belongsTo(self::class, 'parent_id');
+        return $this->belongsTo(MediaFolder::class, 'parent_id');
     }
 
     public function children(): HasMany
     {
         // Без Larastan PHPStan теряет тип после orderBy() на relation и думает,
         // что здесь Query\Builder. Возвращаем саму связь после мутации.
-        $relation = $this->hasMany(self::class, 'parent_id');
+        $relation = $this->hasMany(MediaFolder::class, 'parent_id');
         $relation->orderBy('name');
 
         return $relation;
