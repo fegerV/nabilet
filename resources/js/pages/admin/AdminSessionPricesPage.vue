@@ -20,6 +20,7 @@ import { buildSeatPricePalette } from '@/lib/hall'
 import { money, plural, rowsLabel, seatsLabel } from '@/lib/format'
 import { minorToRub, rubToMinor } from '@/lib/money'
 
+const props = defineProps<{ sessionId?: number }>()
 const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
@@ -59,7 +60,7 @@ interface RowEntry {
   priceRub: string
 }
 
-const sessionId = computed(() => Number(route.params.id))
+const sessionId = computed(() => props.sessionId ?? Number(route.params.id))
 const session = ref<ApiSession | null>(null)
 const rows = ref<RowEntry[]>([])
 const inventory = ref<InventoryItem[]>([])

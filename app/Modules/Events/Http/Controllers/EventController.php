@@ -17,6 +17,7 @@ use Nabilet\Modules\Events\Http\Requests\UpdateEventRequest;
 use Nabilet\Modules\Events\Http\Resources\EventResource;
 use Nabilet\Modules\Events\Models\Event;
 use Nabilet\Modules\Events\Repositories\EventRepository;
+use Nabilet\Modules\Events\Services\EventDuplicationService;
 use Nabilet\Modules\Events\Services\EventPublicationService;
 use Nabilet\Modules\Events\Services\EventService;
 use Nabilet\Modules\Seo\Services\RedirectResolver;
@@ -34,6 +35,7 @@ class EventController extends Controller
         private readonly RedirectResolver $redirects,
         private readonly EventRepository $eventRepository,
         private readonly \Nabilet\Modules\Events\Services\EventSalesService $sales,
+        private readonly EventDuplicationService $duplication,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -403,6 +405,31 @@ class EventController extends Controller
         $this->eventService->delete($event);
         
         return response()->json(null, 204);
+    }
+
+    /**
+     * POST /api/v1/events/{event}/duplicate
+     *
+     * Копия мероприятия — всегда черновик. Сеансы и цены переносятся
+     * опционально; продажи, заказы, билеты и бронирования не переносятся
+     * никогда.
+     */
+    public function duplicate(Request $request, Event $event): JsonResponse
+    {
+        $options = $request->validate([
+            'include_sessions' => ['sometimes', 'boolean'],
+            'include_prices' => ['sometimes', 'boolean'],
+            'include_translations' => ['sometimes', 'boolean'],
+            'include_gallery' => ['sometimes', 'boolean'],
+            'include_artists' => ['sometimes', 'boolean'],
+            'include_ticket_template' => ['sometimes', 'boolean'],
+        ]);
+
+        $copy = $this->duplication->duplicate($event, $options);
+
+        return response()->json([
+            'data' => new EventResource($copy),
+        ], 201);
     }
 
     /**

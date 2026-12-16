@@ -35,6 +35,9 @@ Route::prefix('events')->group(function () {
     // Глагол POST, а не PATCH: это не правка поля, а переход состояния.
     // Повторный вызов идемпотентен — политика возвращает `no_change`
     // и ничего не пишет (см. `EventPublicationService::publish()`).
+    Route::post('/{event}/duplicate', [EventController::class, 'duplicate'])
+        ->middleware(['auth:api', 'admin'])
+        ->whereNumber('event');
     Route::post('/{event}/publish', [EventController::class, 'publish'])
         ->middleware(['auth:api', 'admin'])
         ->whereNumber('event');

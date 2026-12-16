@@ -13,6 +13,7 @@ import NInput from '@/components/ui/NInput.vue'
 import NSegmented from '@/components/ui/NSegmented.vue'
 import NStatusBadge from '@/components/ui/NStatusBadge.vue'
 import NDataTable from '@/components/ui/NDataTable.vue'
+import DuplicateEventModal from '@/components/admin/DuplicateEventModal.vue'
 import { get } from '@/lib/api'
 import { dateFull, plural, time } from '@/lib/format'
 import type { Column } from '@/components/ui/NDataTable.vue'
@@ -36,6 +37,8 @@ const search = ref('')
 const events = ref<ApiEvent[]>([])
 const loading = ref(true)
 const loadError = ref<string | null>(null)
+const duplicateOpen = ref(false)
+const duplicateTarget = ref<{ id: number; title: string } | null>(null)
 
 const FILTERS = [
   { value: 'all', label: 'Все' },
@@ -115,6 +118,11 @@ function open(row: { id: string; slug: string }): void {
 function create(): void {
   router.push('/admin/events/new')
 }
+
+function openDuplicate(row: { id: string; title: string }): void {
+  duplicateTarget.value = { id: Number(row.id), title: row.title }
+  duplicateOpen.value = true
+}
 </script>
 
 <template>
@@ -145,7 +153,16 @@ function create(): void {
     <div class="mt-4">
       <NDataTable :columns="COLUMNS" :rows="rows" sort="title" sort-dir="asc" :loading="loading" @row="open">
         <template #cell-title="{ row }">
-          <span class="block truncate font-medium text-content">{{ row.title }}</span>
+          <span class="flex items-center gap-2">
+            <span class="min-w-0 flex-1 truncate font-medium text-content">{{ row.title }}</span>
+            <button
+              type="button"
+              class="flex-none text-2xs text-subtle transition-colors hover:text-brand-500"
+              @click.stop="openDuplicate(row)"
+            >
+              Дублировать
+            </button>
+          </span>
           <span class="block truncate text-2xs text-subtle">
             {{ row.category }}
             <template v-if="row.firstSession"> · {{ dateFull(row.firstSessionStartsAt) }}, {{ time(row.firstSessionStartsAt) }}</template>
@@ -185,5 +202,11 @@ function create(): void {
         </template>
       </NDataTable>
     </div>
+
+    <DuplicateEventModal
+      v-model:open="duplicateOpen"
+      :event-id="duplicateTarget?.id ?? null"
+      :event-title="duplicateTarget?.title ?? ''"
+    />
   </div>
 </template>
