@@ -52,6 +52,33 @@ const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
 
+/* ── Черновик: автосохранение и восстановление ──────────────────────────── */
+const DRAFT_KEY = 'nabilet:event-form-draft'
+function saveDraft(): void {
+  if (isEdit.value) return
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ form: form.value, sessionDraft: sessionDraft.value, createSessionEnabled: createSessionEnabled.value, savedAt: Date.now() }))
+  } catch {
+    // ignore
+  }
+}
+function restoreDraft(): void {
+  if (isEdit.value) return
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as { form?: typeof form.value; sessionDraft?: SessionFormState; createSessionEnabled?: boolean }
+    if (parsed.form) form.value = { ...form.value, ...parsed.form }
+    if (parsed.sessionDraft) sessionDraft.value = { ...sessionDraft.value, ...parsed.sessionDraft }
+    if (typeof parsed.createSessionEnabled === 'boolean') createSessionEnabled.value = parsed.createSessionEnabled
+  } catch {
+    // ignore
+  }
+}
+function clearDraft(): void {
+  try { localStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
+}
+
 const isEdit = computed(() => {
   const id = Number(route.params.id)
   return route.params.id !== undefined && !Number.isNaN(id)
@@ -559,7 +586,12 @@ watch(
   () => load(),
 )
 
-onMounted(load)
+onMounted(() => {
+  load()
+  if (!isEdit.value) restoreDraft()
+})
+
+watch([form, sessionDraft, createSessionEnabled], saveDraft, { deep: true })
 
 /* ── Клиентская валидация ───────────────────────────────────────────────── */
 function validate(): boolean {
@@ -694,6 +726,7 @@ async function save(notify = true): Promise<boolean> {
       const sessionId = primarySessionId
       if (!sessionId) throw new Error('Мероприятие сохранено без даты. Откройте карточку и проверьте площадку и дату.')
       ui.notify('mint', 'Сеанс создан', 'Назначьте цены на ряды и опубликуйте мероприятие.')
+      clearDraft()
       // Следующий логичный шаг после сеанса — назначение цен на ряды/столики.
       router.push(`/admin/sessions/${sessionId}/prices`)
     } catch (err) {
@@ -975,6 +1008,17 @@ const publishedAtText = computed<string | null>(() => {
 
     <div v-if="error" class="surface-card mb-4 border-rose-500/30 px-4 py-3 text-sm text-rose-400">{{ error }}</div>
     <div v-if="loading" class="surface-card px-4 py-6 text-center text-sm text-muted">Загрузка…</div>
+
+    <!-- Мастер создания мероприятия: пять шагов. Шаги 3–5 выполняются после
+         сохранения карточки (цены на сеансе, билет, публикация и продажи). -->
+    <ol class="mb-4 flex flex-wrap items-center gap-2 text-xs">
+      <li v-for="(s, i) in ['Мероприятие', 'Площадка и сеанс', 'Цены', 'Билет', 'Публикация']" :key="s" class="flex items-center gap-2">
+        <span class="flex h-6 w-6 items-center justify-center rounded-full border border-line text-subtle">{{ i + 1 }}</span>
+        <span class="text-muted">{{ s }}</span>
+        <span v-if="i < 4" class="text-subtle">→</span>
+      </li>
+    </ol>
+    <p v-if="!isEdit" class="mb-4 text-xs text-subtle">Черновик сохраняется автоматически.</p>
 
     <form v-else class="surface-card space-y-6 p-5" @submit.prevent="save()">
       <!-- ── Основное ── -->

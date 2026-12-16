@@ -157,6 +157,14 @@ class SessionController extends Controller
             'status' => ['nullable', 'string', Rule::in(SessionStateMachine::all())],
         ]);
 
+        if (isset($data['status']) && $data['status'] === SessionStateMachine::ON_SALE) {
+            throw new ConflictError(
+                'Статус «В продаже» назначается только через запуск продаж мероприятия.',
+                'SESSION_SALES_MANAGED_BY_LAUNCH',
+                ['status' => $data['status']]
+            );
+        }
+
         $data['status'] ??= SessionStateMachine::SCHEDULED;
         $data['timezone'] ??= config('app.timezone', 'UTC');
 

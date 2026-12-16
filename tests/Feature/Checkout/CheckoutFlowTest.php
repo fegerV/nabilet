@@ -77,16 +77,15 @@ final class CheckoutFlowTest extends TestCase
 
         $this->postJson("/api/v1/events/{$eventId}/publish")->assertOk();
 
-        // Продажи открыты: событие создаёт сеанс в scheduled, а касса требует
-        // on_sale и попадания в окно продаж.
-        $this->patchJson("/api/v1/sessions/{$sessionId}", [
-            'event_id' => $eventId,
-            'hall_id' => (int) DB::table('halls')->where('public_id', $hallPublicId)->value('id'),
-            'starts_at' => '2026-12-20 19:00:00',
-            'status' => 'on_sale',
+        // Продажи открыты через запуск продаж мероприятия (readiness + launch).
+        $this->postJson("/api/v1/events/{$eventId}/sales/launch", [
+            'scheduled_at' => now()->subDay()->toDateTimeString(),
+        ])->assertOk();
+
+        DB::table('sessions')->where('id', $sessionId)->update([
             'sales_start_at' => now()->subDay()->toDateTimeString(),
             'sales_end_at' => now()->addMonth()->toDateTimeString(),
-        ])->assertOk();
+        ]);
 
         // 3. Витрина видит место с ценой из опубликованной схемы.
         $inventory = $this->getJson("/api/v1/inventory?session_id={$sessionId}")

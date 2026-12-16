@@ -67,15 +67,7 @@ final class SessionStatusVocabularyTest extends TestCase
         // (например, completed -> cancelled) теперь отвергаются машиной — это
         // ожидаемое поведение, а не дефект словаря.
         $legalPath = [
-            SessionStateMachine::DRAFT,
             SessionStateMachine::SCHEDULED,
-            SessionStateMachine::ON_SALE,
-            SessionStateMachine::SOLD_OUT,
-            SessionStateMachine::ON_SALE,
-            SessionStateMachine::CLOSED,
-            SessionStateMachine::ON_SALE,
-            SessionStateMachine::CLOSED,
-            SessionStateMachine::COMPLETED,
         ];
 
         // draft достижим только из scheduled
@@ -166,8 +158,15 @@ final class SessionStatusVocabularyTest extends TestCase
             'starts_at' => '2026-12-01 19:00:00',
         ];
 
+        // «В продаже» напрямую через создание сеанса запрещено: продажи
+        // открываются только через запуск продаж мероприятия.
         $this->postJson('/api/v1/sessions', $payload + ['status' => SessionStateMachine::ON_SALE])
-            ->assertStatus(201);
+            ->assertStatus(409);
+
+        foreach ([SessionStateMachine::SOLD_OUT, SessionStateMachine::CLOSED, SessionStateMachine::COMPLETED] as $status) {
+            $this->postJson('/api/v1/sessions', $payload + ['status' => $status])
+                ->assertStatus(201);
+        }
 
         $this->postJson('/api/v1/sessions', $payload + ['status' => 'held'])
             ->assertStatus(422)
