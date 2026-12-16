@@ -96,7 +96,7 @@ class EventController extends Controller
      */
     private function maySeeUnpublished(Request $request): bool
     {
-        $user = auth('api')->user();
+        $user = auth('api')->user() ?? $request->user();
 
         return $user !== null && StaffRole::isStaff($user);
     }
@@ -107,7 +107,7 @@ class EventController extends Controller
      */
     private function assertPubliclyVisible(Event $event): void
     {
-        $user = auth('api')->user();
+        $user = auth('api')->user() ?? request()->user();
         if ($user !== null
             && StaffRole::isStaff($user)
             && app(OrganizationContext::class)->allows($event->organization_id)) {

@@ -117,7 +117,7 @@ final class EventDuplicationService
                 ?? $sourceSessions->first();
             if ($sourcePrimary !== null && $sourcePrimary->starts_at !== null) {
                 $candidate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $newPrimaryDate) === 1
-                    ? $newPrimaryDate . ' ' . $sourcePrimary->starts_at->format('H:i:s')
+                    ? $newPrimaryDate . ' ' . $sourcePrimary->starts_at->toTimeString()
                     : $newPrimaryDate;
                 try {
                     $target = new \DateTimeImmutable($candidate);

@@ -60,7 +60,7 @@ final class ResolveOrganizationContext
 
     private function resolveFromUser(Request $request): ?string
     {
-        $user = $request->user() ?? $this->apiGuardUser($request);
+        $user = $request->user() ?? auth('api')->user();
 
         if ($user === null) {
             return null;

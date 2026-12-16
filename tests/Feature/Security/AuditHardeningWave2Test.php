@@ -41,10 +41,14 @@ class AuditHardeningWave2Test extends TestCase
 
     public function test_staff_still_sees_a_draft_event(): void
     {
-        [, , $sessionId] = $this->seedSellableSeat(available: 1, priceAmount: 1_000_00);
+        $admin = $this->admin();
+        $organizationId = (int) DB::table('user_organization')
+            ->where('user_id', $admin->id)
+            ->value('organization_id');
+        [, , $sessionId] = $this->seedSellableSeat(available: 1, priceAmount: 1_000_00, organizationId: $organizationId);
         [$eventId, $slug] = $this->draftEvent($sessionId);
 
-        $this->actingAs($this->admin(), 'api');
+        $this->actingAs($admin, 'api');
 
         $this->getJson("/api/v1/events/{$eventId}")->assertOk();
         $this->getJson("/api/v1/events/by-slug/{$slug}")->assertOk();
