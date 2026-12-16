@@ -36,7 +36,10 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   use: {
     // A one-day self-signed certificate, only on the explicit loopback CI stand.
-    ignoreHTTPSErrors: process.env.E2E_REQUIRED === '1',
+    ignoreHTTPSErrors: process.env.E2E_REQUIRED === '1' || process.env.E2E_IGNORE_HTTPS === '1',
+    // Локальный прогон может использовать системный Chrome, если встроенный
+    // Chromium в окружении без доступа к сети.
+    ...(process.env.E2E_BROWSER_CHANNEL ? { channel: process.env.E2E_BROWSER_CHANNEL } : {}),
     baseURL: baseURL || 'http://127.0.0.1:8080',
     actionTimeout: 20_000,
     navigationTimeout: 30_000,

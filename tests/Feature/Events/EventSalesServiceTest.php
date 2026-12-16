@@ -209,14 +209,15 @@ final class EventSalesServiceTest extends TestCase
 
         $this->assertSame(SessionStateMachine::ON_SALE, DB::table('sessions')->where('id', $sessionId)->value('status'));
         $this->assertSame(SessionStateMachine::ON_SALE, DB::table('sessions')->where('id', $secondSessionId)->value('status'));
-        $this->assertSame($customStart, DB::table('sessions')->where('id', $secondSessionId)->value('sales_start_at'));
+        $asString = static fn ($v): ?string => $v === null ? null : \Illuminate\Support\Carbon::parse($v)->toDateTimeString();
+        $this->assertSame($asString($customStart), $asString(DB::table('sessions')->where('id', $secondSessionId)->value('sales_start_at')));
         $firstStart = DB::table('sessions')->where('id', $sessionId)->value('sales_start_at');
         $this->assertNotNull($firstStart);
 
         // Повторный запуск ничего не переписывает.
         $this->service()->launch($event);
-        $this->assertSame($firstStart, DB::table('sessions')->where('id', $sessionId)->value('sales_start_at'));
-        $this->assertSame($customStart, DB::table('sessions')->where('id', $secondSessionId)->value('sales_start_at'));
+        $this->assertSame($asString($firstStart), $asString(DB::table('sessions')->where('id', $sessionId)->value('sales_start_at')));
+        $this->assertSame($asString($customStart), $asString(DB::table('sessions')->where('id', $secondSessionId)->value('sales_start_at')));
     }
 
     public function test_launch_does_not_open_cancelled_or_completed_sessions(): void
