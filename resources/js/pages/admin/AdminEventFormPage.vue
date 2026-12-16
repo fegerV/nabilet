@@ -641,6 +641,7 @@ function validate(): boolean {
 interface SavedEvent {
   id: number
   primary_session_id?: number | null
+  ticket_template_id?: number | null
 }
 
 /** Текстовые поля формы → в FormData или JSON-объект одним проходом. */
@@ -714,6 +715,9 @@ async function save(notify = true): Promise<boolean> {
     }
     savedId = res.data.id
     primarySessionId = res.data.primary_session_id ?? null
+    if (res.data.ticket_template_id != null) {
+      form.value.ticket_template_id = String(res.data.ticket_template_id)
+    }
     const title = form.value.title.trim()
     if (notify) ui.notify('mint', (isEdit.value || created.value) ? 'Мероприятие обновлено' : 'Мероприятие создано', title)
   } catch (err) {
@@ -750,6 +754,7 @@ async function save(notify = true): Promise<boolean> {
       if (!sessionId) throw new Error('Мероприятие сохранено без даты. Откройте карточку и проверьте площадку и дату.')
             ui.notify('mint', 'Сеанс создан', 'Назначьте цены на ряды и опубликуйте мероприятие.')
       clearDraft()
+      await loadTemplates()
       createdEventId.value = savedId
       createdSessionId.value = sessionId
       created.value = true
