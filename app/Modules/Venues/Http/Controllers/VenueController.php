@@ -35,7 +35,7 @@ class VenueController extends Controller
             'organization:id,public_id,name,slug,logo,email,phone',
         ]);
 
-        if (\Nabilet\Modules\Core\Users\Support\StaffRole::isStaff($request->user())) {
+        if (\Nabilet\Modules\Core\Users\Support\StaffRole::isStaff(auth('api')->user())) {
             // Админ работает внутри своей организации: присланный
             // `organization_id` не должен расширять выборку до чужого тенанта.
             $query->where('organization_id', app(OrganizationContext::class)->id());

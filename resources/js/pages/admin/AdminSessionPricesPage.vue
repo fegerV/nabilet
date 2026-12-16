@@ -340,15 +340,16 @@ async function apply(): Promise<void> {
       `/inventory/sessions/${sessionId.value}/prices`, 'PATCH', { rows: payloadRows, session_only: sessionOnly.value },
     )
     const d = res.data
+    ui.notify('mint', 'Цены применены', `Сеанс #${sessionId.value}: ${rowsLabel(payloadRows.length)}`)
+    const only = sessionOnly.value
+    await load()
     savedSummary.value = `Обновлено: ${rowsLabel(d.rows_updated)}, ${seatsLabel(d.items_updated)}, ${plural(d.cart_items_updated, 'позиция', 'позиции', 'позиций')} в корзинах.`
       + (d.items_kept_individual > 0
         ? ` ${d.items_kept_individual} ${plural(d.items_kept_individual, 'место', 'места', 'мест')} со своей ценой из схемы (VIP и др.) не изменены.`
         : '')
-      + (sessionOnly.value
+      + (only
         ? ' Цены применены только к этому сеансу — сетка зала не тронута.'
         : ' Цены также записаны в сетку зала и унаследуются будущими сеансами.')
-    ui.notify('mint', 'Цены применены', `Сеанс #${sessionId.value}: ${rowsLabel(payloadRows.length)}`)
-    await load()
   } catch (e) {
     saveError.value = e instanceof Error ? e.message : String(e)
   } finally {

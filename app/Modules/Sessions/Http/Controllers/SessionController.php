@@ -40,7 +40,7 @@ class SessionController extends Controller
         // Гость витрины видит только сеансы опубликованных мероприятий,
         // Administrator — все. Раньше публичный список отдавал черновики
         // вместе с сырыми внутренними связями.
-        $isStaff = \Nabilet\Modules\Core\Users\Support\StaffRole::isStaff($request->user());
+        $isStaff = \Nabilet\Modules\Core\Users\Support\StaffRole::isStaff(auth('api')->user());
         if ($isStaff) {
             // Админ видит сеансы ТОЛЬКО своей организации. Раньше ветка staff
             // вообще не фильтровала, а исполнялась в bypass: admin A получал
@@ -101,7 +101,7 @@ class SessionController extends Controller
         if ($model === null) {
             throw new NotFoundError('Session', (string) $session);
         }
-        if (\Nabilet\Modules\Core\Users\Support\StaffRole::isStaff(request()->user())) {
+        if (\Nabilet\Modules\Core\Users\Support\StaffRole::isStaff(auth('api')->user())) {
             // Админ чужой организации не должен получать карточку сеанса
             // (вместе с инвентарём и схемой) только по числовому id.
             app(OrganizationContext::class)->assertCanAccess($model->organization_id, 'Session', $session);
