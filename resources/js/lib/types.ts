@@ -120,6 +120,7 @@ export interface EventCard {
     hall_name?: string
     availableSeats?: number
     available_seats?: number
+    status?: string
   }>
 }
 

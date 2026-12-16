@@ -59,6 +59,23 @@ const soldOut = computed(() => {
   return seats === 0
 })
 
+/**
+ * Статус продаж ближайшего сеанса: «открыты» только когда сеанс в `on_sale`.
+ * Иначе карточка не должна обещать «В продаже», если организатор лишь
+ * опубликовал анонс, но продажи не запустил (или закрыл их).
+ */
+const sessionStatus = computed(() => nextSession.value?.status ?? '')
+const salesOpen = computed(() => sessionStatus.value === 'on_sale')
+const salesLabel = computed(() => {
+  if (soldOut.value && salesOpen.value) return 'Нет мест'
+  if (sessionStatus.value === 'sold_out') return 'Продано'
+  if (sessionStatus.value === 'closed') return 'Продажи закрыты'
+  if (sessionStatus.value === 'completed') return 'Завершён'
+  if (sessionStatus.value === 'cancelled') return 'Отменён'
+  if (salesOpen.value) return 'В продаже'
+  return 'Скоро в продаже'
+})
+
 /** Нормализация для шаблона: API отдаёт category/venue то строкой, то объектом. */
 const categoryName = computed(() =>
   typeof props.event.category === 'string' ? props.event.category : (props.event.category?.name ?? '')
@@ -177,19 +194,16 @@ async function onFavorite(): Promise<void> {
 
       <div class="mt-2 flex items-center justify-between gap-2">
         <span
-          v-if="soldOut"
-          class="rounded-md bg-surface-3 px-2.5 py-1 text-2xs font-medium uppercase tracking-wide text-subtle"
+          class="rounded-md px-2.5 py-1 text-2xs font-medium uppercase tracking-wide"
+          :class="salesOpen ? 'bg-mint-500/15 text-mint-400' : 'bg-surface-3 text-subtle'"
         >
-          Нет мест
-        </span>
-        <span v-else class="text-2xs uppercase tracking-wide text-mint-400">
-          В продаже
+          {{ salesLabel }}
         </span>
         <span
           class="rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
-          :class="soldOut ? 'bg-surface-3 text-subtle' : 'bg-brand-500 text-white group-hover:bg-brand-400'"
+          :class="salesOpen && !soldOut ? 'bg-brand-500 text-white group-hover:bg-brand-400' : 'bg-surface-3 text-subtle'"
         >
-          {{ soldOut ? 'Подробнее' : 'Выбрать' }}
+          {{ salesOpen && !soldOut ? 'Выбрать' : 'Подробнее' }}
         </span>
       </div>
     </div>

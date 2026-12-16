@@ -91,6 +91,7 @@ class EventResource extends JsonResource
                                 && ($i->status === InventoryItemStateMachine::AVAILABLE
                                     || ($i->type === 'standing' && ! in_array($i->status, [InventoryItemStateMachine::DISABLED, InventoryItemStateMachine::BLOCKED], true))))
                             ->sum(fn ($i) => (int) ($i->available_quantity ?? 0)),
+                    'status' => $s->status,
                 ])
                 ->toArray()),
             'created_at' => $this->created_at?->toIso8601String(),
