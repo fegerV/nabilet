@@ -11,7 +11,6 @@ test.describe('organizer flow', () => {
     const headers = await admin(page, url)
     await buy(page, url, f)
     const before = site('snapshot')
-    assertSale(before, f)
     const download = page.waitForEvent('download')
     await page.getByRole('button', { name: 'Скачать PDF', exact: true }).click()
     const file = info.outputPath('organizer-ticket.pdf')

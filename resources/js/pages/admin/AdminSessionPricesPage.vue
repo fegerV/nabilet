@@ -195,14 +195,14 @@ async function applySelected(): Promise<void> {
       `/inventory/sessions/${sessionId.value}/prices`, 'PATCH', { rows: payloadRows, session_only: sessionOnly.value },
     )
     const d = res.data
-    savedSummary.value = `Обновлено: ${rowsLabel(d.rows_updated)}, ${seatsLabel(d.items_updated)}, ${plural(d.cart_items_updated, 'позиция', 'позиции', 'позиций')} в корзинах.`
-      + (d.items_kept_individual > 0
-        ? ` ${d.items_kept_individual} ${plural(d.items_kept_individual, 'место', 'места', 'мест')} со своей ценой из схемы (VIP и др.) не изменены.`
-        : '')
     ui.notify('mint', 'Цены применены', `Сеанс #${sessionId.value}: ${rowsLabel(payloadRows.length)}`)
     selectedRows.value = new Set()
     bulkPriceRub.value = ''
     await load()
+    savedSummary.value = `Обновлено: ${rowsLabel(d.rows_updated)}, ${seatsLabel(d.items_updated)}, ${plural(d.cart_items_updated, 'позиция', 'позиции', 'позиций')} в корзинах.`
+      + (d.items_kept_individual > 0
+        ? ` ${d.items_kept_individual} ${plural(d.items_kept_individual, 'место', 'места', 'мест')} со своей ценой из схемы (VIP и др.) не изменены.`
+        : '')
   } catch (e) {
     visualError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -244,7 +244,8 @@ async function load(): Promise<void> {
       const rowNumber = String(item.seat?.row_number ?? item.seat?.row_id ?? keyId)
       const existing = byKey.get(key)
       if (existing) {
-        existing.seatsCount += 1
+        const cap = isStanding ? Number(item.capacity ?? 1) : 1
+        existing.seatsCount += cap
         existing.minMinor = Math.min(existing.minMinor, price)
         existing.maxMinor = Math.max(existing.maxMinor, price)
         // Разные цены внутри ряда — это VIP-место из схемы, а не ошибка.
@@ -264,7 +265,7 @@ async function load(): Promise<void> {
             : `Ряд ${rowNumber}`,
         sector,
         rowNumber,
-        seatsCount: 1,
+        seatsCount: isStanding ? Number(item.capacity ?? 1) : 1,
         currentMinor: price,
         minMinor: price,
         maxMinor: price,

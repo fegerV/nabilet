@@ -542,7 +542,7 @@ class InventoryService
      * Всё в одном DB::transaction — либо весь прайс-лист применён, либо ничего.
      *
      * @param  int   $sessionId  числовой id или public_id сессии (как в CartService)
-     * @param  array<int, array{row_id?: int|string, standing_zone_id?: int|string, price_amount: int|string}>  $rows
+     * @param  array<int, array{row_id?: int|string, standing_zone_id?: int|string, inventory_item_id?: int|string, price_amount: int|string}>  $rows
      * @param  bool  $sessionOnly  НЕ трогать hall_rows / standing_zones — менять цены
      *                             только в инвентаре ЭТОГО сеанса. Нужно, когда цены
      *                             «разовые под конкретный концерт»: со значением true
