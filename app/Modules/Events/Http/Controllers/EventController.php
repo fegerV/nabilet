@@ -59,6 +59,11 @@ class EventController extends Controller
         if (! $this->maySeeUnpublished($request)) {
             unset($filters['status']);
             $filters['statuses'] = EventStatus::publiclyVisible();
+        } else {
+            // Репозиторий читает каталог в bypass, поэтому ветка сотрудника
+            // обязана сама сузить выборку до своей организации: иначе Bearer
+            // сотрудника A отдавал бы черновики организации B.
+            $filters['organization_id'] = app(OrganizationContext::class)->idOrNull() ?? 0;
         }
 
         // Потолок на per_page (аудит производительности 1.5): запрос
@@ -102,7 +107,10 @@ class EventController extends Controller
      */
     private function assertPubliclyVisible(Event $event): void
     {
-        if ($this->maySeeUnpublished(request())) {
+        $user = auth('api')->user();
+        if ($user !== null
+            && StaffRole::isStaff($user)
+            && app(OrganizationContext::class)->allows($event->organization_id)) {
             return;
         }
         // Та же витрина каталога использует EventStatus::publiclyVisible()
