@@ -37,6 +37,8 @@ import SessionFormModal from '@/components/admin/SessionFormModal.vue'
 import EventGallerySection from '@/components/admin/EventGallerySection.vue'
 import MediaPicker from '@/components/admin/MediaPicker.vue'
 import { useUiStore } from '@/stores/ui'
+import AdminSessionPricesPage from '@/pages/admin/AdminSessionPricesPage.vue'
+
 import { ApiError, get, request, send, upload } from '@/lib/api'
 import { storageSrc } from '@/lib/mediaLibrary'
 import { dateFull, time, formatDateTimeLong, humanSize } from '@/lib/format'
@@ -83,7 +85,11 @@ const isEdit = computed(() => {
   const id = Number(route.params.id)
   return route.params.id !== undefined && !Number.isNaN(id)
 })
-const eventId = computed(() => (isEdit.value ? Number(route.params.id) : null))
+const eventId = computed(() => (isEdit.value ? Number(route.params.id) : createdEventId.value))
+const createdEventId = ref<number | null>(null)
+const createdSessionId = ref<number | null>(null)
+const created = ref(false)
+
 
 /** Шаг мастера (только при создании): 1 — карточка, 2 — сеанс. */
 const step = ref(1)
@@ -743,10 +749,13 @@ async function save(notify = true): Promise<boolean> {
     try {
       const sessionId = primarySessionId
       if (!sessionId) throw new Error('Мероприятие сохранено без даты. Откройте карточку и проверьте площадку и дату.')
-      ui.notify('mint', 'Сеанс создан', 'Назначьте цены на ряды и опубликуйте мероприятие.')
+            ui.notify('mint', 'Сеанс создан', 'Назначьте цены на ряды и опубликуйте мероприятие.')
       clearDraft()
-      // Следующий логичный шаг после сеанса — назначение цен на ряды/столики.
-      router.push(`/admin/sessions/${sessionId}/prices`)
+      createdEventId.value = savedId
+      createdSessionId.value = sessionId
+      created.value = true
+      step.value = 3
+      // Следующий логичный шаг после сеанса — назначение цен на ряды/столики (ниже).
     } catch (err) {
       // Мероприятие создано, сеанс — нет. Остаёмся на форме, помечаем ошибку и
       // показываем ссылку на карточку: повторное «Создать» запретили бы, чтобы
@@ -760,7 +769,9 @@ async function save(notify = true): Promise<boolean> {
     return true
   }
 
-  router.push(`/admin/events/${savedId}`)
+    createdEventId.value = savedId
+  created.value = true
+  step.value = 4
   return true
 }
 
@@ -1030,7 +1041,7 @@ const publishedAtText = computed<string | null>(() => {
     <!-- Мастер создания мероприятия: пять шагов. Шаги 3–5 выполняются после
          сохранения карточки (цены на сеансе, билет, публикация и продажи). -->
     <div class="mb-6 flex flex-wrap items-center gap-2 text-xs">
-      <span v-for="(s, i) in ['Мероприятие','Площадка и сеанс','Цены','Билет','Публикация']" :key="s" class="rounded-full border border-line px-3 py-1 text-muted">{{ i + 1 }}. {{ s }}</span>
+      <span v-for="(s, i) in ['Мероприятие','Площадка и сеанс','Цены','Билет','Публикация']" :key="s" :class="['rounded-full border px-3 py-1', (i + 1) <= (isEdit ? 5 : step) ? 'border-brand-500 text-brand-500' : 'border-line text-muted']">{{ i + 1 }}. {{ s }}</span>
       <span v-if="!isEdit" class="ml-auto text-subtle">Черновик сохраняется автоматически</span>
     </div>
 
@@ -1207,7 +1218,12 @@ const publishedAtText = computed<string | null>(() => {
         поэтому здесь не поля, а список сеансов и создание нового — то есть тот
         же путь, что и на экране «Сеансы», но не покидая карточку.
       -->
-      <section v-if="isEdit" ref="sessionsSection" class="rounded-xl border border-line p-4">
+      <section v-if="created && createdSessionId && step >= 3" class="rounded-xl border border-line p-4">
+        <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Шаг 3 — Цены</h2>
+        <AdminSessionPricesPage :session-id="createdSessionId" />
+      </section>
+
+      <section v-if="isEdit || created" ref="sessionsSection" class="rounded-xl border border-line p-4">
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 class="text-xs font-semibold uppercase tracking-wide text-subtle">Сеансы — где и когда</h2>
           <NButton variant="secondary" size="sm" @click="openNewSession">Добавить сеанс</NButton>
@@ -1253,8 +1269,8 @@ const publishedAtText = computed<string | null>(() => {
       </section>
 
       <!-- ── Шаблон билета ── -->
-      <section v-show="isEdit || step === 1">
-        <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Шаблон билета</h2>
+      <section v-show="isEdit || step === 1 || step === 4">
+        <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Шаг 4 — Билет</h2>
         <NSelect
           v-model="form.ticket_template_id"
           label="Макет"
@@ -1351,8 +1367,8 @@ const publishedAtText = computed<string | null>(() => {
         пройдёт или не пройдёт. Без них отказ политики («нет сеансов»)
         выглядел бы как поломка, а не как ответ на состояние события.
       -->
-      <section v-if="isEdit" class="rounded-xl border border-line p-4">
-        <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Готова к продаже</h2>
+      <section v-if="isEdit || (created && step >= 5)" class="rounded-xl border border-line p-4">
+        <h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-subtle">Шаг 5 — Публикация</h2>
 
         <dl class="mb-4 space-y-2 text-sm">
           <div class="flex flex-wrap gap-x-2">
@@ -1404,7 +1420,7 @@ const publishedAtText = computed<string | null>(() => {
         </p>
       </section>
 
-      <section v-if="isEdit" class="surface-card space-y-4 p-5">
+      <section v-if="isEdit || (created && step >= 5)" class="surface-card space-y-4 p-5">
         <header class="flex items-center justify-between gap-3">
           <h2 class="text-base font-semibold text-content">Продажи</h2>
           <NButton variant="secondary" size="sm" :loading="salesLoading" @click="loadSalesReadiness">Проверить готовность</NButton>
@@ -1450,6 +1466,18 @@ const publishedAtText = computed<string | null>(() => {
           variant="accent"
           @click="nextStep"
         >Далее</NButton>
+        <NButton
+          v-if="created && step === 3"
+          type="button"
+          variant="accent"
+          @click="step = 4"
+        >Далее к билету</NButton>
+        <NButton
+          v-if="created && step === 4"
+          type="button"
+          variant="accent"
+          @click="step = 5"
+        >Далее к публикации</NButton>
       </div>
     </form>
 
