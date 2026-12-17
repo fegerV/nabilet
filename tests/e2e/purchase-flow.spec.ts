@@ -32,3 +32,25 @@ test.describe('clean install → ticket → refund', () => {
     await evidence(info, 'purchase-after-refund', after)
   })
 })
+
+test.describe('mobile purchase flow', () => {
+  test.skip(!process.env.E2E_BASE_URL, 'E2E_BASE_URL not set: no disposable stand selected')
+  test.use({ viewport: { width: 390, height: 844 } })
+  test('@purchase buyer selects a seat and reaches checkout on mobile', async ({ page }, info) => {
+    const url = process.env.E2E_BASE_URL!
+    const f = fixture()
+    await page.goto(`${url}/`)
+    await page.evaluate(() => {
+      localStorage.removeItem('nabilet_admin_token')
+      localStorage.removeItem('nabilet_admin_user')
+    })
+    await page.getByRole('link', { name: `Открыть событие ${f.title}`, exact: true }).click()
+    const seat = page.getByRole('button', { name: new RegExp(`ряд ${f.row}, место ${f.number},`) })
+    await expect(seat).toHaveAttribute('aria-label', /свободно/)
+    await seat.click()
+    await expect(seat).toHaveAttribute('aria-pressed', 'true')
+    await page.getByRole('button', { name: 'Далее', exact: true }).click()
+    await expect(page.getByRole('heading', { name: /Оформление|Контакты/i })).toBeVisible()
+    await info.attach('mobile-checkout', { body: await page.screenshot(), contentType: 'image/png' })
+  })
+})

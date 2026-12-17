@@ -170,6 +170,7 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
    * показывалась бы как «место занял другой покупатель».
    */
   function notifyHoldError(e: unknown, seatId: string): void {
+    void trackEvent('seat_hold_failed', { params: { seat: seatId } }).catch(() => {})
     if (!(e instanceof ApiError)) {
       ui.notify('rose', 'Не получилось', e instanceof Error ? e.message : 'Попробуйте ещё раз')
       return
@@ -221,11 +222,26 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
     ui.notify('rose', 'Не получилось', e.message || 'Попробуйте ещё раз')
   }
 
+  /** Ошибка, после которой имеет смысл повторить попытку (сеть/5xx), а не 4xx. */
+  function isTransient(e: unknown): boolean {
+    if (!(e instanceof ApiError)) return e instanceof TypeError || (e instanceof Error && /network|fetch|timeout/i.test(e.message))
+    return e.status === 0 || e.status >= 500
+  }
+
   async function withPending(id: string, action: () => Promise<void>): Promise<void> {
     if (pendingSeats.value.has(id)) return
     pendingSeats.value = new Set([...pendingSeats.value, id])
     try {
-      await action()
+      try {
+        await action()
+      } catch (e) {
+        if (!isTransient(e)) throw e
+        // Одна автоматическая попытка при временном сбое: не заставляем покупателя
+        // нажимать «повторить» руками, но и не зацикливаемся.
+        ui.notify('sun', 'Повторяем', 'Связь прервалась, повторяем попытку…')
+        await new Promise((r) => setTimeout(r, 400))
+        await action()
+      }
     } catch (e) {
       notifyHoldError(e, id)
     } finally {
