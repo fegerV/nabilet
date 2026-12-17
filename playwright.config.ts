@@ -51,5 +51,9 @@ export default defineConfig({
     video: 'retain-on-failure',
     ...devices['Desktop Chrome'],
   },
+  projects: [
+    { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
+    { name: 'mobile', use: { ...devices['Pixel 5'] }, testMatch: /purchase-flow\.spec\.ts/ },
+  ],
   outputDir: 'test-results',
 })

@@ -444,7 +444,7 @@ async function signOut(): Promise<void> {
           />
 
           <!-- Шаг 1. Выбор: итог живёт в рамке схемы, а не в отдельной колонке. -->
-          <div v-if="step === 'seats'" data-summary class="border-t border-line px-3 py-3 sm:px-4">
+          <div v-if="step === 'seats'" data-summary class="sticky bottom-16 z-10 border-t border-line bg-surface px-3 py-3 sm:static sm:px-4">
             <NCountdown
               v-if="cart.holdSecondsLeft > 0"
               :seconds-left="cart.holdSecondsLeft"

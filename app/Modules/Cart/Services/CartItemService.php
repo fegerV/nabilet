@@ -202,27 +202,9 @@ final class CartItemService
             );
 
             if ($existingItem) {
-                // Update quantity
-                $newQuantity = $existingItem->quantity + $quantity;
-
-                // `(string)` Р·РґРµСЃСЊ РѕР±СЏР·Р°С‚РµР»РµРЅ: `InventoryItem::$casts` РїСЂРёРІРѕРґРёС‚
-                // `price_amount` Рє integer, Р° `calculateTotalPrice(string $unitPrice, вЂ¦)`
-                // РѕР±СЉСЏРІР»РµРЅ РїРѕРґ `declare(strict_types=1)`. Р‘РµР· РїСЂРёРІРµРґРµРЅРёСЏ РїРѕРІС‚РѕСЂРЅРѕРµ
-                // РґРѕР±Р°РІР»РµРЅРёРµ СѓР¶Рµ Р»РµР¶Р°С‰РµР№ РІ РєРѕСЂР·РёРЅРµ РїРѕР·РёС†РёРё (РґРІРѕР№РЅРѕР№ РєР»РёРє, retry,
-                // РІС‚РѕСЂР°СЏ РІРєР»Р°РґРєР°) РїР°РґР°Р»Рѕ СЃ TypeError в†’ 500 INTERNAL_ERROR РІРјРµСЃС‚Рѕ
-                // РѕР±РЅРѕРІР»РµРЅРёСЏ quantity. РџСЂРѕРІРµСЂРµРЅРѕ РЅР° Р¶РёРІРѕРј СЃС‚РµРЅРґРµ.
-                $existingItem->update([
-                    'quantity' => $newQuantity,
-                    'total_price' => $this->calculateTotalPrice((string) $inventoryItem->price_amount, $newQuantity),
-                ]);
-
-                // РҐРѕР»Рґ РѕР±СЏР·Р°РЅ РІС‹СЂР°СЃС‚Рё РІРјРµСЃС‚Рµ СЃ РїРѕР·РёС†РёРµР№ вЂ” РёРЅР°С‡Рµ РёРЅРІРµРЅС‚Р°СЂСЊ,
-                // СЃРїРёСЃР°РЅРЅС‹Р№ СЌС‚РёРј РґРѕР±Р°РІР»РµРЅРёРµРј, РЅРµ РІРµСЂРЅС‘С‚ РЅРё РѕРґРёРЅ РїСѓС‚СЊ. РџРѕРґСЂРѕР±РЅРѕСЃС‚Рё
-                // РІ РґРѕРєР±Р»РѕРєРµ `growHold()`.
-                $this->growHold($cart, $inventoryItem, $quantity);
-
-                $this->recalculateCartTotal($cart);
-
+                // Идемпотентность: повторный POST для уже удержанного места (retry после
+                // сетевого сбоя, двойной тап) не должен увеличивать quantity и повторно
+                // списывать инвентарь. Возвращаем существующую позицию как есть.
                 return $existingItem->fresh();
             }
 

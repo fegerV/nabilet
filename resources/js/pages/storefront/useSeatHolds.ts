@@ -245,6 +245,7 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
       return await doHold()
     } catch (e) {
       if (!isTransient(e)) throw e
+      void trackEvent('seat_hold_retry', { params: { seat: String(inventoryItemId) } }).catch(() => {})
       ui.notify('sun', 'Повторяем', 'Связь прервалась, проверяем результат…')
       await new Promise((r) => setTimeout(r, 400))
       const serverCart = isEmbedMode()
