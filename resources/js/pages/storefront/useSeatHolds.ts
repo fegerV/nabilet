@@ -172,7 +172,15 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
   function notifyHoldError(e: unknown, seatId: string, retry?: () => void): void {
     void trackEvent('seat_hold_failed', { params: { seat: seatId } }).catch(() => {})
     if (!(e instanceof ApiError)) {
-      ui.notify('rose', 'Не получилось', e instanceof Error ? e.message : 'Попробуйте ещё раз')
+      // Сетевой сбой (TypeError) тоже повторяем, если передан retry.
+      const transient = retry !== undefined && isTransient(e)
+      ui.notify(
+        'rose',
+        'Не получилось',
+        e instanceof Error ? e.message : 'Попробуйте ещё раз',
+        transient ? 6000 : 4200,
+        transient ? { label: 'Повторить', onClick: retry! } : undefined,
+      )
       return
     }
 
@@ -220,7 +228,7 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
     }
 
     // Сетевой сбой / таймаут — повторяемая ошибка.
-    if (retry && isTransient(e)) {
+    if (retry) {
       ui.notify('rose', 'Не получилось', e.message || 'Попробуйте ещё раз', 6000, { label: 'Повторить', onClick: retry })
       return
     }

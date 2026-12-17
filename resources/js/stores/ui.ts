@@ -10,11 +10,6 @@ import { ref, computed, watch } from 'vue'
 
 export type Theme = 'light' | 'dark' | 'auto'
 
-export interface ToastAction {
-  label: string
-  onClick: () => void | Promise<void>
-}
-
 export interface Toast {
   id: number
   tone: 'neutral' | 'mint' | 'rose' | 'sun' | 'brand'
@@ -23,7 +18,7 @@ export interface Toast {
   /** Сколько держим на экране, мс. 0 — держим, пока не закроют. */
   duration: number
   /** Опциональная кнопка действия (например, «Повторить»). */
-  action?: ToastAction
+  action?: { label: string; onClick: () => void | Promise<void> }
 }
 
 const THEME_KEY = 'nabilet.theme'
@@ -69,7 +64,7 @@ export const useUiStore = defineStore('ui', () => {
     setTheme(resolvedTheme.value === 'dark' ? 'light' : 'dark')
   }
 
-  function notify(tone: Toast['tone'], title: string, description?: string, duration = 4200, action?: ToastAction): void {
+  function notify(tone: Toast['tone'], title: string, description?: string, duration = 4200, action?: { label: string; onClick: () => void | Promise<void> }): void {
     const id = (toastId += 1)
     toasts.value.push({ id, tone, title, description, duration, action })
     if (duration > 0) {
