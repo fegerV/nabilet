@@ -51,9 +51,9 @@ export default defineConfig({
     video: 'retain-on-failure',
     ...devices['Desktop Chrome'],
   },
-  projects: [
-    { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
-    { name: 'mobile', use: { ...devices['Pixel 5'] }, testMatch: /purchase-flow\.spec\.ts/ },
-  ],
+  // Мобильный сценарий выбирает место в том же единственном продаваемом
+  // месте стенда, что и сценарий покупки; отдельный mobile-проект запускал бы
+  // purchase-flow.spec.ts повторно и после возврата билета место уже занято.
+  // Мобильный вьюпорт задан внутри самого теста (test.use).
   outputDir: 'test-results',
 })
