@@ -30,12 +30,12 @@ test.describe('mobile purchase flow', () => {
     await expect(page.getByRole('heading', { name: /Оформление|Контакты/i })).toBeVisible()
     await info.attach('mobile-checkout', { body: await page.screenshot(), contentType: 'image/png' })
     // Отпускаем место: следующий сценарий должен увидеть его свободным.
+    // Повторный клик по выбранному месту на схеме снимает холд (DELETE).
     await page.getByRole('button', { name: /Изменить места/ }).click()
     const released = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/api/v1/cart/items/'))
-    // На узком экране липкая сводка может перекрывать крестик; force кликает
-    // по самой кнопке и запускает тот же обработчик remove().
-    await page.getByRole('button', { name: /^Убрать:/ }).click({ force: true })
+    await seat.click()
     expect((await released).ok()).toBeTruthy()
+    await expect(seat).toHaveAttribute('aria-label', /свободно/)
   })
 })
 
