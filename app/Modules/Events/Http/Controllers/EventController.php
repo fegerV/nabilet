@@ -219,16 +219,10 @@ class EventController extends Controller
                         $resource = new EventResource($event);
                         $data = $resource->toArray(request());
 
-                // Сеансы — покупательским контрактом Vue: id, starts_at, hall, available_seats.
-                // Число уже посчитано агрегатом выше и лежит атрибутом сеанса.
-                        $data['sessions'] = $event->sessions
-                            ->map(fn ($s) => [
-                                'id' => $s->id,
-                                'starts_at' => $s->starts_at?->toIso8601String(),
-                                'hall' => $s->hall?->name,
-                                'available_seats' => (int) $s->available_seats_count,
-                            ])
-                            ->toArray();
+                // Сеансы отдаются единым ресурсом (EventResource): статус,
+                // доступность продаж и остаток мест считаются там же, что и в
+                // каталоге. Повторная сборка массива здесь расходилась бы с
+                // ресурсом (например, теряла `status`).
 
                 // Дополнительные фото и видео — прямо в публичном ответе, а не
                 // отдельным запросом. Отдельный эндпоинт потребовал бы второго
@@ -352,8 +346,12 @@ class EventController extends Controller
         $expectedUpdatedAt = $data['expected_updated_at'] ?? null;
         unset($data['expected_updated_at']);
         if (is_string($expectedUpdatedAt) && $expectedUpdatedAt !== '' && $event->updated_at !== null) {
-            $expected = strtotime($expectedUpdatedAt);
-            if ($expected !== false && $expected !== $event->updated_at->getTimestamp()) {
+            try {
+                $expected = \Illuminate\Support\Carbon::parse($expectedUpdatedAt);
+            } catch (\Throwable $e) {
+                $expected = null;
+            }
+            if ($expected !== null && ! $expected->equalTo($event->updated_at)) {
                 throw new ConflictError(
                     'Мероприятие уже изменено в другой вкладке. Обновите страницу, чтобы не потерять чужие правки.',
                     'EVENT_CONFLICT',

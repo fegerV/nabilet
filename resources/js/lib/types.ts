@@ -121,6 +121,8 @@ export interface EventCard {
     availableSeats?: number
     available_seats?: number
     status?: string
+    sales_open?: boolean
+    salesOpen?: boolean
   }>
 }
 

@@ -348,6 +348,7 @@ class EventSalesService
         return DB::transaction(function () use ($event): Event {
             $locked = $this->lockEvent($event);
             $sessions = $this->lockSessions((int) $locked->id);
+            $this->lockInventory($sessions->pluck('id')->all());
 
             foreach ($sessions as $session) {
                 /** @var Session $session */

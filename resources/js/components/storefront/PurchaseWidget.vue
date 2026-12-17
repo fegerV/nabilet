@@ -69,6 +69,8 @@ export interface WidgetSession {
   available_seats?: number
   availableSeats?: number
   status?: string
+  sales_open?: boolean
+  salesOpen?: boolean
 }
 
 const props = defineProps<{
@@ -245,7 +247,11 @@ const soldOut = computed(() => {
  * блокируем на клиенте (сервер тоже откажет), чтобы не вводить покупателя
  * в заблуждение: анонсированное, но не запущенное мероприятие купить нельзя.
  */
-const salesOpen = computed(() => activeSession.value?.status === 'on_sale')
+const salesOpen = computed(() => {
+  const server = activeSession.value?.sales_open ?? activeSession.value?.salesOpen
+  if (typeof server === 'boolean') return server
+  return activeSession.value?.status === 'on_sale'
+})
 const salesClosedMessage = computed(() => {
   const s = activeSession.value?.status ?? ''
   if (s === 'scheduled') return 'Продажи ещё не открыты. Следите за анонсом.'

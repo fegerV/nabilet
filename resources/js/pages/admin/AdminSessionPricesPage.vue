@@ -113,6 +113,7 @@ function clearSelection(): void {
 }
 
 const seatItems = computed(() => inventory.value.filter((i) => i.type === 'seat' && i.seat))
+const standingItems = computed(() => inventory.value.filter((i) => i.type === 'standing'))
 
 const pricePalette = computed(() => buildSeatPricePalette(seatItems.value.map((i) => Number(i.price_amount ?? 0))))
 
@@ -137,8 +138,12 @@ function standingZonePos(z: InventoryItem): { x: number; y: number } {
 }
 
 const visualBounds = computed(() => {
-  const xs = seatItems.value.map((i) => Number(i.seat?.x ?? 0))
-  const ys = seatItems.value.map((i) => Number(i.seat?.y ?? 0))
+  const seatXs = seatItems.value.map((i) => Number(i.seat?.x ?? 0))
+  const seatYs = seatItems.value.map((i) => Number(i.seat?.y ?? 0))
+  const standingXs = standingItems.value.map((i) => standingZonePos(i).x)
+  const standingYs = standingItems.value.map((i) => standingZonePos(i).y)
+  const xs = [...seatXs, ...standingXs]
+  const ys = [...seatYs, ...standingYs]
   if (xs.length === 0) return { minX: 0, minY: 0, maxX: 900, maxY: 520 }
   return {
     minX: Math.min(...xs) - 20,
@@ -399,7 +404,7 @@ onMounted(load)
       </div>
 
       <!-- Визуальный редактор цен: карта зала, выделение рядов, массовое назначение. -->
-      <div v-if="seatItems.length > 0" class="rounded-xl bg-surface-2/60 p-3">
+      <div v-if="seatItems.length > 0 || standingItems.length > 0" class="rounded-xl bg-surface-2/60 p-3">
         <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
           <span class="text-sm font-medium text-content">Карта зала</span>
           <div class="flex flex-wrap gap-2 text-xs text-muted">
@@ -431,10 +436,10 @@ onMounted(load)
               height="30"
               rx="6"
               :fill="seatColor(z as any)"
-              :stroke="selectedRows.has(`z${z.id}`) ? '#ffffff' : 'transparent'"
+              :stroke="selectedRows.has(`z${Number(z.standing_zone_id ?? 0)}`) ? '#ffffff' : 'transparent'"
               stroke-width="2"
               class="cursor-pointer"
-              @click="toggleRowSelection(`z${z.id}`)"
+              @click="toggleRowSelection(`z${Number(z.standing_zone_id ?? 0)}`)"
             />
           </svg>
         </div>

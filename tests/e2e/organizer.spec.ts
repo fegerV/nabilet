@@ -1,5 +1,5 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
-import { admin, evidence } from './helpers'
+import { expect, test, type APIRequestContext, type Browser } from '@playwright/test'
+import { admin, buy, decodePdf, evidence, site, verify } from './helpers'
 
 /**
  * Подготовка площадки для UI-сценария организатора.
@@ -55,7 +55,7 @@ async function seedVenueWithSchema(
 
 test.describe('organizer flow', () => {
   test.skip(!process.env.E2E_BASE_URL, 'E2E_BASE_URL not set: no disposable stand selected')
-  test('@organizer organizer creates event, session, prices, ticket, publishes and launches sales through the UI', async ({ page, request }, info) => {
+  test('@organizer organizer creates event, session, prices, ticket, publishes and launches sales through the UI', async ({ page, request, browser }, info) => {
     const url = process.env.E2E_BASE_URL!
     expect((await request.get('/install')).status()).toBe(404)
     expect((await request.get('/api/v1/health')).ok()).toBeTruthy()
@@ -190,6 +190,50 @@ test.describe('organizer flow', () => {
 
     await page.goto(`${url}/`)
     await expect(page.getByRole('link', { name: `Открыть событие ${title}`, exact: true })).toBeVisible()
+
+    // Отдельный браузерный контекст покупателя: покупка не должна зависеть
+    // от админской сессии, под которой прошёл мастер.
+    const buyerContext = await browser.newContext()
+    const buyerPage = await buyerContext.newPage()
+    const buyerFixture = {
+      event: eventId,
+      title,
+      slug,
+      session: sessionId,
+      starts_at: String(sessionData.starts_at).replace('T', ' '),
+      timezone: 'UTC',
+      venue: 0,
+      seat: 0,
+      row: 1,
+      number: 1,
+      inventory: 0,
+      price: 150000,
+    }
+    await buy(buyerPage, url, buyerFixture as any)
+
+    const before = site('snapshot')
+    expect(before.orders).toHaveLength(1)
+    expect(before.tickets).toHaveLength(1)
+    expect(before.orders[0].status).toBe('paid')
+    expect(Number(before.orders[0].total_amount)).toBe(150000)
+    expect(Number(before.tickets[0].seat_id)).toBeGreaterThan(0)
+
+    const download = buyerPage.waitForEvent('download')
+    await buyerPage.getByRole('button', { name: 'Скачать PDF', exact: true }).click()
+    const ticketFile = info.outputPath('organizer-ticket.pdf')
+    await (await download).saveAs(ticketFile)
+    const qr = await decodePdf(ticketFile, buyerFixture as any, info)
+    expect(qr).toBe(before.tickets[0].qr_payload)
+    await verify(request, url, headers, qr, buyerFixture as any, true)
+
+    const refund = await request.post(`/api/v1/admin/orders/${before.orders[0].public_id}/refund`, {
+      headers,
+      data: { reason: 'E2E возврат' },
+    })
+    expect(refund.ok()).toBeTruthy()
+    await verify(request, url, headers, qr, buyerFixture as any, false)
+
+    await buyerContext.close()
 
     await evidence(info, 'organizer-created-event', { event: eventData, session: sessionData, inventory: items })
   })

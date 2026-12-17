@@ -65,7 +65,11 @@ const soldOut = computed(() => {
  * опубликовал анонс, но продажи не запустил (или закрыл их).
  */
 const sessionStatus = computed(() => nextSession.value?.status ?? '')
-const salesOpen = computed(() => sessionStatus.value === 'on_sale')
+const salesOpen = computed(() => {
+  const server = nextSession.value?.sales_open ?? nextSession.value?.salesOpen
+  if (typeof server === 'boolean') return server
+  return sessionStatus.value === 'on_sale'
+})
 const salesLabel = computed(() => {
   if (soldOut.value && salesOpen.value) return 'Нет мест'
   if (sessionStatus.value === 'sold_out') return 'Продано'

@@ -6,6 +6,7 @@ namespace Nabilet\Modules\Events\Http\Resources;
 
 use Nabilet\Modules\Inventory\StateMachines\InventoryItemStateMachine;
 use Nabilet\Modules\Events\Models\Event;
+use Nabilet\Modules\Events\Services\EventSalesService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -92,10 +93,52 @@ class EventResource extends JsonResource
                                     || ($i->type === 'standing' && ! in_array($i->status, [InventoryItemStateMachine::DISABLED, InventoryItemStateMachine::BLOCKED], true))))
                             ->sum(fn ($i) => (int) ($i->available_quantity ?? 0)),
                     'status' => $s->status,
+                    // Серверный признак доступности продаж: учитывает статус
+                    // мероприятия, статус сеанса, окно продаж, цену и остаток.
+                    'sales_open' => self::isSessionSalesOpen($this->resource, $s),
+                    'salesOpen' => self::isSessionSalesOpen($this->resource, $s),
                 ])
                 ->toArray()),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
         ];
+    }
+
+    /**
+     * Серверный признак доступности продаж для одного сеанса.
+     *
+     * Статус мероприятия должен допускать продажи, сеанс должен быть
+     * продаваемым по своему статусу и окну, а в наличии — хотя бы одно место
+     * с положительной ценой. `available_seats_count` уже посчитан агрегатом
+     * репозитория; если его нет (админские пути), считаем по загруженной
+     * коллекции инвентаря.
+     */
+    private static function isSessionSalesOpen(\Nabilet\Modules\Events\Models\Event $event, \Nabilet\Modules\Sessions\Models\Session $session): bool
+    {
+        if (! in_array((string) $event->status, EventSalesService::ALLOWED_EVENT_STATUSES, true)) {
+            return false;
+        }
+
+        if (! $session->isSellableAt()) {
+            return false;
+        }
+
+        $availableSeats = $session->available_seats_count ?? null;
+        if ($availableSeats === null) {
+            $availableSeats = $session->inventoryItems
+                ->filter(fn ($item) => (int) ($item->available_quantity ?? 0) > 0
+                    && (int) ($item->price_amount ?? 0) > 0)
+                ->sum(fn ($item) => (int) ($item->available_quantity ?? 0));
+        }
+        if ((int) $availableSeats <= 0) {
+            return false;
+        }
+
+        $minPrice = $event->min_price_amount ?? null;
+        if ($minPrice !== null && (int) $minPrice <= 0) {
+            return false;
+        }
+
+        return true;
     }
 }

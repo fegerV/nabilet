@@ -52,18 +52,9 @@ class LaunchScheduledSalesCommand extends Command
                 }
 
                 $result = DB::transaction(function () use ($session): bool {
-                    /** @var \Illuminate\Database\Eloquent\Builder<Session> $sq */
-                    $sq = Session::query();
-                    $sq->lockForUpdate();
-                    /** @var Session|null $locked */
-                    $locked = $sq->find($session->id);
-                    if ($locked === null) {
-                        return false;
-                    }
-                    if ($locked->status !== SessionStateMachine::SCHEDULED) {
-                        return false;
-                    }
-                    if ($locked->sales_start_at === null || $locked->sales_start_at->isFuture()) {
+                    /** @var Session|null $peek */
+                    $peek = Session::query()->find($session->id);
+                    if ($peek === null) {
                         return false;
                     }
 
@@ -71,10 +62,30 @@ class LaunchScheduledSalesCommand extends Command
                     $eq = Event::query();
                     $eq->lockForUpdate();
                     /** @var Event|null $event */
-                    $event = $eq->find($locked->event_id);
+                    $event = $eq->find($peek->event_id);
+
+                    /** @var Session|null $lockedSession */
+                    $lockedSession = Session::query()->lockForUpdate()->find($session->id);
+                    if ($lockedSession === null) {
+                        return false;
+                    }
+                    if ($lockedSession->status !== SessionStateMachine::SCHEDULED) {
+                        return false;
+                    }
+                    if ($lockedSession->sales_start_at === null || $lockedSession->sales_start_at->isFuture()) {
+                        return false;
+                    }
+
+                    // Инвентарь блокируется третьим уровнем (Event → Session → Inventory).
+                    \Nabilet\Modules\Inventory\Models\InventoryItem::query()
+                        ->where('session_id', $lockedSession->id)
+                        ->orderBy('id')
+                        ->lockForUpdate()
+                        ->get(['id']);
+
                     if ($event !== null && in_array((string) $event->status, ['cancelled', 'completed'], true)) {
-                        $locked->status = SessionStateMachine::CLOSED;
-                        $locked->save();
+                        $lockedSession->status = SessionStateMachine::CLOSED;
+                        $lockedSession->save();
 
                         return false;
                     }
@@ -85,12 +96,12 @@ class LaunchScheduledSalesCommand extends Command
                     }
 
                     $machine = SessionStateMachine::make();
-                    if (! $machine->can($locked->status, SessionStateMachine::ON_SALE)) {
+                    if (! $machine->can($lockedSession->status, SessionStateMachine::ON_SALE)) {
                         return false;
                     }
 
-                    $locked->status = SessionStateMachine::ON_SALE;
-                    $locked->save();
+                    $lockedSession->status = SessionStateMachine::ON_SALE;
+                    $lockedSession->save();
 
                     return true;
                 });
