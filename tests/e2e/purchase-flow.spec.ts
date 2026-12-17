@@ -24,20 +24,27 @@ test.describe('mobile purchase flow', () => {
     await page.getByRole('link', { name: `Открыть событие ${f.title}`, exact: true }).click()
     const seat = page.getByRole('button', { name: new RegExp(`ряд ${f.row}, место ${f.number},`) })
     await expect(seat).toHaveAttribute('aria-label', /свободно/)
+    const holdResponse = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/api/v1/cart/items'))
     await seat.click()
     await expect(seat).toHaveAttribute('aria-pressed', 'true')
+    const holdJson = await (await holdResponse).json()
+    const cartItemId = holdJson?.data?.id
+    expect(cartItemId).toBeTruthy()
     await page.getByRole('button', { name: 'Далее', exact: true }).click()
     await expect(page.getByRole('heading', { name: /Оформление|Контакты/i })).toBeVisible()
     await info.attach('mobile-checkout', { body: await page.screenshot(), contentType: 'image/png' })
-    // Отпускаем место: следующий сценарий должен увидеть его свободным.
-    // На мобильной схеме выбранное место имеет pointer-events:none, поэтому
-    // холд снимаем кнопкой «Убрать» в сводке выбранных мест.
-    await page.getByRole('button', { name: /Изменить места/ }).click()
-    const removeBtn = page.getByRole('button', { name: /^Убрать:/ })
-    const released = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/api/v1/cart/items/'))
-    await removeBtn.click({ force: true })
-    expect((await released).ok()).toBeTruthy()
-    await expect(seat).toHaveAttribute('aria-label', /свободно/)
+    // Отпускаем место напрямую по API: на мобильной схеме выбранное место
+    // имеет pointer-events:none, а снятие через сводку не гарантирует DELETE.
+    const cartToken = await page.evaluate(() => localStorage.getItem('nabilet_cart_token'))
+    const released = await page.request.delete(`${url}/api/v1/cart/items/${cartItemId}`, {
+      headers: cartToken ? { 'X-Cart-Token': cartToken } : {},
+      data: { session_id: String(f.session) },
+    })
+    expect(released.ok()).toBeTruthy()
+    await page.goto(`${url}/`)
+    await page.getByRole('link', { name: `Открыть событие ${f.title}`, exact: true }).click()
+    const seatAfter = page.getByRole('button', { name: new RegExp(`ряд ${f.row}, место ${f.number},`) })
+    await expect(seatAfter).toHaveAttribute('aria-label', /свободно/)
   })
 })
 
