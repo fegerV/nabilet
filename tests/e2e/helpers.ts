@@ -37,11 +37,11 @@ export async function admin(page: Page, url: string) {
 }
 export async function buy(page: Page, url: string, f: Fixture) {
   // The buyer is a guest, independent of the administrator used for control.
+  await page.goto(`${url}/`)
   await page.evaluate(() => {
     localStorage.removeItem('nabilet_admin_token')
     localStorage.removeItem('nabilet_admin_user')
   })
-  await page.goto(`${url}/`)
   await page.getByRole('link', { name: `Открыть событие ${f.title}`, exact: true }).click()
   const seat = page.getByRole('button', { name: new RegExp(`ряд ${f.row}, место ${f.number},`) })
   await expect(seat).toHaveAttribute('aria-label', /свободно/)
