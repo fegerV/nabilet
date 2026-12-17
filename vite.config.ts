@@ -12,7 +12,7 @@ export default defineConfig({
     vue(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'robots.txt'],
+      includeAssets: ['favicon.svg'],
       manifest: {
         name: 'Nabilet',
         short_name: 'Nabilet',
@@ -41,16 +41,6 @@ export default defineConfig({
             options: {
               cacheName: 'content-cache',
               expiration: { maxEntries: 100, maxAgeSeconds: 60 * 60 * 24 },
-            },
-          },
-          {
-            // Покупка — только онлайн: короткий сетевой кэш.
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/v1/'),
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              expiration: { maxEntries: 50, maxAgeSeconds: 60 },
-              networkTimeoutSeconds: 10,
             },
           },
           {

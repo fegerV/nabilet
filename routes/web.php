@@ -86,8 +86,7 @@ Route::get('/assets/{path}', function (Request $request, string $path) {
         return response()->json(['error' => ['code' => 'NOT_FOUND']], 404);
     }
 
-    return response(file_get_contents($file))
-        ->header('Content-Type', mime_type_for($file));
+    return response()->file($file);
 });
 
 // Оболочка SPA из dist/index.html (нужна service worker для precache и
@@ -97,65 +96,19 @@ Route::get('/index.html', function () {
     if (!is_file($file)) {
         abort(404);
     }
-    return response(file_get_contents($file))
-        ->header('Content-Type', 'text/html; charset=utf-8');
+    return response()->file($file);
 });
 
 // PWA-файлы из корня dist/: sw.js, registerSW.js, manifest.webmanifest,
 // workbox-*.js. Отдаются отдельно от /assets/, иначе service worker не
 // зарегистрируется и установка PWA не работает.
 Route::get('/{pwaFile}', function (string $pwaFile) {
-    if (!preg_match('/^(sw\.js|registerSW\.js|manifest\.webmanifest|workbox-.*\.js)$/', $pwaFile)) {
-        abort(404);
-    }
     $file = realpath(__DIR__ . '/../dist/' . $pwaFile);
     if (!$file || !str_starts_with($file, realpath(__DIR__ . '/../dist/')) || !is_file($file)) {
         abort(404);
     }
-    return response(file_get_contents($file))
-        ->header('Content-Type', mime_type_for($file));
+    return response()->file($file);
 })->where('pwaFile', 'sw\.js|registerSW\.js|manifest\.webmanifest|workbox-.*\.js');
-
-if (!function_exists('mime_type_for')) {
-    function mime_type_for(string $path): string
-    {
-        $dot = strrpos($path, '.');
-        $ext = $dot === null ? '' : strtolower(substr($path, $dot + 1));
-
-        switch ($ext) {
-            case 'js':
-                return 'application/javascript; charset=utf-8';
-            case 'css':
-                return 'text/css; charset=utf-8';
-            case 'json':
-            case 'webmanifest':
-                return 'application/manifest+json; charset=utf-8';
-            case 'svg':
-                return 'image/svg+xml';
-            case 'png':
-                return 'image/png';
-            case 'jpg':
-            case 'jpeg':
-                return 'image/jpeg';
-            case 'gif':
-                return 'image/gif';
-            case 'webp':
-                return 'image/webp';
-            case 'woff2':
-                return 'font/woff2';
-            case 'woff':
-                return 'font/woff';
-            case 'ttf':
-                return 'font/ttf';
-            case 'mp4':
-                return 'video/mp4';
-            case 'ico':
-                return 'image/x-icon';
-            default:
-                return 'application/octet-stream';
-        }
-    }
-}
 
 /*
  * SEO-страницы мероприятий (модуль Events): /event/{slug}/{publicId}.
