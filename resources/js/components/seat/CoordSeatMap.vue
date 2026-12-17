@@ -579,12 +579,6 @@ function onWheel(event: WheelEvent): void {
 
 const focusedId = ref<string | null>(null)
 
-function activateByKey(event: KeyboardEvent, item: InventoryItem): void {
-  if (event.key !== 'Enter' && event.key !== ' ') return
-  event.preventDefault()
-  toggleSeat(item)
-}
-
 function toggleSeat(item: InventoryItem): void {
   // После перетаскивания карты `click` не должен выбирать место.
   if (dragMoved) return
@@ -622,17 +616,20 @@ function seatFill(item: InventoryItem): string {
 }
 
 function seatTitle(item: InventoryItem): string {
+  const sector = item.seat?.sector_name ?? ''
   const row = item.seat?.row_number ?? item.seat?.row_id ?? '?'
   const n = item.seat?.number ?? 0
   const price = money(Number(item.price_amount ?? 0))
   const labels: Record<string, string> = {
-    free: `свободно, ${price}`,
+    free: 'свободно',
     selected: 'выбрано',
     held: 'держит другой покупатель',
     sold: 'продано',
     unavailable: 'недоступно',
   }
-  return `Ряд ${row}, место ${n} — ${labels[seatState(item)] ?? 'недоступно'}`
+  // Формат совпадает с рядной картой (`SeatMap.ariaLabel`) и E2E-селекторами.
+  const prefix = sector !== '' ? `${sector}, ` : ''
+  return `${prefix}ряд ${row}, место ${n}, ${price} — ${labels[seatState(item)] ?? 'недоступно'}`
 }
 
 /*
@@ -895,6 +892,8 @@ function isPickable(item: InventoryItem): boolean {
               @click="toggleSeat(s)"
               @keydown.enter.prevent="toggleSeat(s)"
               @keydown.space.prevent="toggleSeat(s)"
+              @focus="focusedId = String(s.id)"
+              @blur="focusedId = null"
               @mouseenter="showTip($event, s)"
               @mousemove="moveTip($event)"
               @mouseleave="hideTip"
@@ -915,13 +914,7 @@ function isPickable(item: InventoryItem): boolean {
                 'seat-dot',
                 isDimmed(s) ? 'seat-dot--dim' : (isPickable(s) ? 'seat-dot--live' : 'seat-dot--off'),
               ]"
-              role="button"
-              :tabindex="isDimmed(s) ? -1 : 0"
-              :aria-label="seatTitle(s)"
-              :aria-pressed="selectedIds.has(String(s.id))"
-              @keydown="activateByKey($event, s)"
-              @focus="focusedId = String(s.id)"
-              @blur="focusedId = null"
+              aria-hidden="true"
             />
           </g>
 

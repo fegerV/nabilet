@@ -233,16 +233,6 @@ const sessionsSorted = computed(() =>
 )
 
 /**
- * «Всё распродано» — по счётчику сеанса, а не по загруженным местам: пагинация
- * могла не дотянуть часть инвентаря, и по ней вывод о распроданности был бы
- * неверным.
- */
-const soldOut = computed(() => {
-  const s = activeSession.value
-  return !s || availableOf(s) === 0
-})
-
-/**
  * Продажи открыты только для сеанса в статусе `on_sale`. Иначе покупку
  * блокируем на клиенте (сервер тоже откажет), чтобы не вводить покупателя
  * в заблуждение: анонсированное, но не запущенное мероприятие купить нельзя.
@@ -496,7 +486,7 @@ async function signOut(): Promise<void> {
                 <NButton
                   variant="accent"
                   size="lg"
-                  :disabled="cart.count === 0 || soldOut || !salesOpen"
+                  :disabled="cart.count === 0 || !salesOpen"
                   @click="purchase.openContacts()"
                 >
                   Далее
