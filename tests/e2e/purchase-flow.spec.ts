@@ -30,10 +30,12 @@ test.describe('mobile purchase flow', () => {
     await expect(page.getByRole('heading', { name: /Оформление|Контакты/i })).toBeVisible()
     await info.attach('mobile-checkout', { body: await page.screenshot(), contentType: 'image/png' })
     // Отпускаем место: следующий сценарий должен увидеть его свободным.
-    // Повторный клик по выбранному месту на схеме снимает холд (DELETE).
+    // На мобильной схеме выбранное место имеет pointer-events:none, поэтому
+    // холд снимаем кнопкой «Убрать» в сводке выбранных мест.
     await page.getByRole('button', { name: /Изменить места/ }).click()
+    const removeBtn = page.getByRole('button', { name: /^Убрать:/ })
     const released = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/api/v1/cart/items/'))
-    await seat.click()
+    await removeBtn.click({ force: true })
     expect((await released).ok()).toBeTruthy()
     await expect(seat).toHaveAttribute('aria-label', /свободно/)
   })
