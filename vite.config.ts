@@ -35,12 +35,31 @@ export default defineConfig({
         navigateFallback: '/index.html',
         runtimeCaching: [
           {
+            // Афиша/события — можно читать офлайн: долгий кэш.
+            urlPattern: ({ url }) => url.pathname.startsWith('/api/v1/events') || url.pathname.startsWith('/api/v1/storefront'),
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'content-cache',
+              expiration: { maxEntries: 100, maxAgeSeconds: 60 * 60 * 24 },
+            },
+          },
+          {
+            // Покупка — только онлайн: короткий сетевой кэш.
             urlPattern: ({ url }) => url.pathname.startsWith('/api/v1/'),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'api-cache',
               expiration: { maxEntries: 50, maxAgeSeconds: 60 },
               networkTimeoutSeconds: 10,
+            },
+          },
+          {
+            // Постеры и изображения — офлайн-просмотр.
+            urlPattern: ({ request }) => request.destination === 'image',
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'image-cache',
+              expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 30 },
             },
           },
         ],

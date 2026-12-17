@@ -90,6 +90,32 @@ Route::get('/assets/{path}', function (Request $request, string $path) {
         ->header('Content-Type', mime_type_for($file));
 });
 
+// Оболочка SPA из dist/index.html (нужна service worker для precache и
+// навигационного fallback).
+Route::get('/index.html', function () {
+    $file = base_path('dist/index.html');
+    if (!is_file($file)) {
+        abort(404);
+    }
+    return response(file_get_contents($file))
+        ->header('Content-Type', 'text/html; charset=utf-8');
+});
+
+// PWA-файлы из корня dist/: sw.js, registerSW.js, manifest.webmanifest,
+// workbox-*.js. Отдаются отдельно от /assets/, иначе service worker не
+// зарегистрируется и установка PWA не работает.
+Route::get('/{pwaFile}', function (string $pwaFile) {
+    if (!preg_match('/^(sw\.js|registerSW\.js|manifest\.webmanifest|workbox-.*\.js)$/', $pwaFile)) {
+        abort(404);
+    }
+    $file = realpath(__DIR__ . '/../dist/' . $pwaFile);
+    if (!$file || !str_starts_with($file, realpath(__DIR__ . '/../dist/')) || !is_file($file)) {
+        abort(404);
+    }
+    return response(file_get_contents($file))
+        ->header('Content-Type', mime_type_for($file));
+})->where('pwaFile', 'sw\.js|registerSW\.js|manifest\.webmanifest|workbox-.*\.js');
+
 if (!function_exists('mime_type_for')) {
     function mime_type_for(string $path): string
     {
@@ -102,7 +128,8 @@ if (!function_exists('mime_type_for')) {
             case 'css':
                 return 'text/css; charset=utf-8';
             case 'json':
-                return 'application/json; charset=utf-8';
+            case 'webmanifest':
+                return 'application/manifest+json; charset=utf-8';
             case 'svg':
                 return 'image/svg+xml';
             case 'png':
