@@ -1,3 +1,16 @@
+## [1.17.11] - 2026-12-17
+
+### Fixed
+
+- Стабилизация покупки и продаж: единый признак `sales_open`, единая сериализация сеансов, точное сравнение `expected_updated_at`, единый порядок блокировок Event → Session → Inventory.
+- Редактор цен: ключи стоячих зон, карта без сидячих мест, расчёт выручки.
+- OAuth/ChatGPT: расширенный E2E-цикл, проверка Bearer на shared hosting.
+
+### Tests
+
+- `EventSalesServiceTest`, `EventDuplicationTest`, `PublicReadStaffBearerTest`, `OAuthChatGptCycleTest`.
+- E2E `@organizer` дополнен покупкой, PDF/QR и возвратом.
+
 ## [1.17.10] - 2026-12-16
 
 ### Fixed
