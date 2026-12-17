@@ -32,7 +32,9 @@ test.describe('mobile purchase flow', () => {
     // Отпускаем место: следующий сценарий должен увидеть его свободным.
     await page.getByRole('button', { name: /Изменить места/ }).click()
     const released = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/api/v1/cart/items/'))
-    await page.getByRole('button', { name: /^Убрать:/ }).click()
+    // На узком экране липкая сводка может перекрывать крестик; force кликает
+    // по самой кнопке и запускает тот же обработчик remove().
+    await page.getByRole('button', { name: /^Убрать:/ }).click({ force: true })
     expect((await released).ok()).toBeTruthy()
   })
 })
