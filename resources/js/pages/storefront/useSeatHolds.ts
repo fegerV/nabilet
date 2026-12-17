@@ -228,20 +228,45 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
     return e.status === 0 || e.status >= 500
   }
 
+  /**
+   * Холд места с защитой от дубля при повторе.
+   *
+   * Сервер при повторном `POST /cart/items` для уже удержанного места увеличивает
+   * quantity позиции, а не возвращает существующую — поэтому наивный retry
+   * (повторить тот же запрос) создавал бы дубль. Здесь при сетевом сбое сначала
+   * сверяемся с серверной корзиной: если место уже там — принимаем его как успех
+   * и не шлём повторный холд; иначе повторяем один раз.
+   */
+  async function holdSeatSafe(inventoryItemId: string | number, qty = 1): Promise<HoldResponse> {
+    const doHold = () => isEmbedMode()
+      ? holdEmbedSeat(sessionId.value, inventoryItemId, qty)
+      : holdSeat(sessionId.value, inventoryItemId, qty)
+    try {
+      return await doHold()
+    } catch (e) {
+      if (!isTransient(e)) throw e
+      ui.notify('sun', 'Повторяем', 'Связь прервалась, проверяем результат…')
+      await new Promise((r) => setTimeout(r, 400))
+      const serverCart = isEmbedMode()
+        ? await fetchEmbedCart(sessionId.value).catch(() => null)
+        : await fetchCart(sessionId.value).catch(() => null)
+      const found = (serverCart?.items ?? []).find((it) => resolveInventoryId(it) === String(inventoryItemId))
+      if (found) {
+        const cartItemId = found.id
+        return {
+          data: { id: cartItemId, cart_item_id: cartItemId },
+          cart: { expires_at: serverCart?.expires_at ?? null },
+        } as HoldResponse
+      }
+      return await doHold()
+    }
+  }
+
   async function withPending(id: string, action: () => Promise<void>): Promise<void> {
     if (pendingSeats.value.has(id)) return
     pendingSeats.value = new Set([...pendingSeats.value, id])
     try {
-      try {
-        await action()
-      } catch (e) {
-        if (!isTransient(e)) throw e
-        // Одна автоматическая попытка при временном сбое: не заставляем покупателя
-        // нажимать «повторить» руками, но и не зацикливаемся.
-        ui.notify('sun', 'Повторяем', 'Связь прервалась, повторяем попытку…')
-        await new Promise((r) => setTimeout(r, 400))
-        await action()
-      }
+      await action()
     } catch (e) {
       notifyHoldError(e, id)
     } finally {
@@ -275,9 +300,7 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
       }
 
       // Холдим на сервере
-      const res = isEmbedMode()
-        ? await holdEmbedSeat(sessionId.value, seat.id)
-        : await holdSeat(sessionId.value, seat.id)
+      const res = await holdSeatSafe(seat.id, 1)
       adoptHoldResponse(seat.id, res)
       cart.toggle({
         id: seat.id,
@@ -317,9 +340,7 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
           return
         }
         // Покупка qty билетов на стоячую зону: одна позиция корзины, N билетов.
-        const res = isEmbedMode()
-          ? await holdEmbedSeat(sessionId.value, item.id, qty)
-          : await holdSeat(sessionId.value, item.id, qty)
+        const res = await holdSeatSafe(item.id, qty)
         adoptHoldResponse(id, res)
         cart.toggle({
           id,
@@ -351,9 +372,7 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
         return
       }
 
-      const res = isEmbedMode()
-        ? await holdEmbedSeat(sessionId.value, item.id)
-        : await holdSeat(sessionId.value, item.id)
+      const res = await holdSeatSafe(item.id, 1)
       adoptHoldResponse(id, res)
       cart.toggle({
         id,
