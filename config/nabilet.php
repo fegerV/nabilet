@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 return [
-    'version' => '1.17.13',
+    'version' => '1.17.14',
 
     // Региональные defaults мастера установки (не привязывают систему к городу).
     'locale' => env('NABILET_LOCALE', 'ru'),
