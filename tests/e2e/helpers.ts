@@ -70,21 +70,45 @@ export async function buy(page: Page, url: string, f: Fixture) {
   await done.locator('..').getByRole('link', { name: 'Мои билеты', exact: true }).click()
   await expect(page.getByRole('heading', { name: f.title })).toBeVisible()
 }
+/**
+ * Последний заказ и связанные с ним строки снимка.
+ *
+ * Стенд общий для всех сценариев: предыдущие тесты оставляют свои заказы
+ * (в том числе возвращённые), поэтому проверять надо последний заказ, а не
+ * ожидать, что он единственный в базе.
+ */
+export function latestSale(snapshot: any) {
+  const orders = [...(snapshot.orders ?? [])].sort((a, b) => Number(b.id) - Number(a.id))
+  const order = orders[0]
+  if (!order) throw new Error('В снимке стенда нет заказов')
+  const byOrder = (key: string) =>
+    (snapshot[key] ?? []).filter((row: any) => Number(row.order_id) === Number(order.id))
+  return {
+    order,
+    items: byOrder('order_items'),
+    payments: byOrder('payments'),
+    tickets: byOrder('tickets'),
+  }
+}
+
 export function assertSale(snapshot: any, f: Fixture) {
-  expect(snapshot.orders).toHaveLength(1)
-  expect(snapshot.tickets).toHaveLength(1)
-  expect(snapshot.payments).toHaveLength(1)
-  expect(snapshot.orders[0]).toMatchObject({ status: 'paid', total_amount: f.price })
-  expect(snapshot.payments[0]).toMatchObject({ status: 'succeeded', amount: f.price })
-  expect(snapshot.tickets[0]).toMatchObject({ event_id: f.event, session_id: f.session, seat_id: f.seat, status: 'issued', used_at: null })
-  expect(snapshot.order_items[0]).toMatchObject({ unit_price: f.price })
+  const { order, items, payments, tickets } = latestSale(snapshot)
+  expect(tickets).toHaveLength(1)
+  expect(payments).toHaveLength(1)
+  expect(order).toMatchObject({ status: 'paid', total_amount: f.price })
+  expect(payments[0]).toMatchObject({ status: 'succeeded', amount: f.price })
+  expect(tickets[0]).toMatchObject({ event_id: f.event, session_id: f.session, seat_id: f.seat, status: 'issued', used_at: null })
+  expect(items[0]).toMatchObject({ unit_price: f.price })
 }
 export async function decodePdf(file: string, f: Fixture, info: TestInfo) {
   expect(readFileSync(file).subarray(0, 5).toString()).toBe('%PDF-')
   const qr = execFileSync('python', ['tests/Support/decode_qr_pdf.py', file], { encoding: 'utf8', timeout: 60_000 }).trim()
   expect(qr).toMatch(/^NB1\./)
   const text = execFileSync('python', ['-c', 'import pymupdf,sys; print("".join(p.get_text() for p in pymupdf.open(sys.argv[1])))', file], { encoding: 'utf8' })
-  expect(text).toContain(f.title)
+  // Длинный заголовок на билете переносится на две строки; пробелы и маркеры
+  // переноса при извлечении текста из PDF не обязаны совпадать с исходными.
+  const flat = text.replace(/\s+/g, ' ').replace(/[·•]/g, ' ').replace(/\s+/g, ' ')
+  expect(flat).toContain(f.title)
   expect(text).toMatch(new RegExp(`Ряд\\s*${f.row}`, 'i'))
   expect(text).toMatch(new RegExp(`Место\\s*${f.number}`, 'i'))
   const [date, time] = f.starts_at.split(' ')

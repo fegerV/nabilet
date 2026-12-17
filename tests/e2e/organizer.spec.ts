@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext, type Browser } from '@playwright/test'
-import { admin, buy, decodePdf, evidence, site, verify } from './helpers'
+import { admin, buy, decodePdf, evidence, latestSale, site, verify } from './helpers'
 
 /**
  * Подготовка площадки для UI-сценария организатора.
@@ -212,21 +212,21 @@ test.describe('organizer flow', () => {
     await buy(buyerPage, url, buyerFixture as any)
 
     const before = site('snapshot')
-    expect(before.orders).toHaveLength(1)
-    expect(before.tickets).toHaveLength(1)
-    expect(before.orders[0].status).toBe('paid')
-    expect(Number(before.orders[0].total_amount)).toBe(150000)
-    expect(Number(before.tickets[0].seat_id)).toBeGreaterThan(0)
+    const sale = latestSale(before)
+    expect(sale.tickets).toHaveLength(1)
+    expect(sale.order.status).toBe('paid')
+    expect(Number(sale.order.total_amount)).toBe(150000)
+    expect(Number(sale.tickets[0].seat_id)).toBeGreaterThan(0)
 
     const download = buyerPage.waitForEvent('download')
     await buyerPage.getByRole('button', { name: 'Скачать PDF', exact: true }).click()
     const ticketFile = info.outputPath('organizer-ticket.pdf')
     await (await download).saveAs(ticketFile)
     const qr = await decodePdf(ticketFile, buyerFixture as any, info)
-    expect(qr).toBe(before.tickets[0].qr_payload)
+    expect(qr).toBe(sale.tickets[0].qr_payload)
     await verify(request, url, headers, qr, buyerFixture as any, true)
 
-    const refund = await request.post(`/api/v1/admin/orders/${before.orders[0].public_id}/refund`, {
+    const refund = await request.post(`/api/v1/admin/orders/${sale.order.public_id}/refund`, {
       headers,
       data: { reason: 'E2E возврат' },
     })
