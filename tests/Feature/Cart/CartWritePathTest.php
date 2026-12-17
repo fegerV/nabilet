@@ -124,8 +124,8 @@ class CartWritePathTest extends TestCase
 
     /**
      * Повторное добавление того же места (двойной клик, retry, вторая вкладка)
-     * увеличивает quantity позиции. Инвентарь при этом списывается ещё раз —
-     * значит, и холд обязан покрывать новое количество.
+     * идемпотентно: quantity позиции не растёт, инвентарь не списывается ещё раз,
+     * а холд остаётся равным позиции.
      *
      * Если холд отстаёт от позиции, место утекает: `releaseCartInventory()`
      * возвращает ровно `seat_holds.quantity`, а не `cart_items.quantity`.
@@ -144,11 +144,11 @@ class CartWritePathTest extends TestCase
             ->where('inventory_item_id', $inventoryItemId)
             ->value('quantity');
 
-        $this->assertSame(2, $itemQuantity, 'Повторное добавление не накопило quantity позиции.');
+        $this->assertSame(1, $itemQuantity, 'Повторное добавление увеличило quantity позиции.');
         $this->assertSame(
-            self::CAPACITY - 2,
+            self::CAPACITY - 1,
             $this->available($inventoryItemId),
-            'Инвентарь списан не на 2 места.'
+            'Повторное добавление списало инвентарь ещё раз.'
         );
 
         $heldQuantity = (int) DB::table('seat_holds')
@@ -182,7 +182,7 @@ class CartWritePathTest extends TestCase
         $this->addItem($sessionId, $inventoryItemId, 1)->assertStatus(201);
         $this->addItem($sessionId, $inventoryItemId, 1)->assertStatus(201);
 
-        $this->assertSame(self::CAPACITY - 2, $this->available($inventoryItemId));
+        $this->assertSame(self::CAPACITY - 1, $this->available($inventoryItemId));
 
         // Уходим за `carts.expires_at` (15 минут по умолчанию).
         $this->travel(20)->minutes();

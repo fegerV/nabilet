@@ -116,6 +116,23 @@ final class CartItemService
                 throw ConflictError::cartExpired();
             }
 
+            // Позиции — дети корзины (capability-токен): у гостя тенант-контекста
+            // нет, поиск существующей позиции при добавлении — в bypass.
+            $existingItem = app(OrganizationContext::class)->withoutScope(
+                fn () => CartItem::query()
+                    ->where('cart_id', $cart->id)
+                    ->where('inventory_item_id', $inventoryItemId)
+                    ->lockForUpdate()
+                    ->first()
+            );
+
+            if ($existingItem) {
+                // Идемпотентность: повторный POST для уже удержанного места (retry после
+                // сетевого сбоя, двойной тап) не должен увеличивать quantity и повторно
+                // списывать инвентарь. Возвращаем существующую позицию как есть.
+                return $existingItem->fresh();
+            }
+
             // ATOMIC INVENTORY RESERVATION - CRITICAL FIX FOR RACE CONDITION
             // Use atomic decrement with WHERE clause to ensure availability
             // This prevents two users from reserving the same seat simultaneously
@@ -189,23 +206,6 @@ final class CartItemService
                     ),
                     'CURRENCY_MISMATCH'
                 );
-            }
-
-            // Позиции — дети корзины (capability-токен): у гостя тенант-контекста
-            // нет, поиск существующей позиции при добавлении — в bypass.
-            $existingItem = app(OrganizationContext::class)->withoutScope(
-                fn () => CartItem::query()
-                    ->where('cart_id', $cart->id)
-                    ->where('inventory_item_id', $inventoryItemId)
-                    ->lockForUpdate()
-                    ->first()
-            );
-
-            if ($existingItem) {
-                // Идемпотентность: повторный POST для уже удержанного места (retry после
-                // сетевого сбоя, двойной тап) не должен увеличивать quantity и повторно
-                // списывать инвентарь. Возвращаем существующую позицию как есть.
-                return $existingItem->fresh();
             }
 
             // Create new cart item
