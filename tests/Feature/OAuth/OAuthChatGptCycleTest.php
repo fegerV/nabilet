@@ -48,7 +48,7 @@ final class OAuthChatGptCycleTest extends TestCase
     public function test_full_chatgpt_cycle_without_resource_on_exchange(): void
     {
         [$client, $verifier, $challenge] = $this->newClient();
-        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read mcp:tests:read');
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read mcp:system:read mcp:tests:read offline_access');
         $this->login($nonce);
         $this->assertConsentScreen($nonce);
 
@@ -76,11 +76,35 @@ final class OAuthChatGptCycleTest extends TestCase
         // tools/list, и право на вызов — иначе клиент видит то, что не может
         // вызвать.
         $list = $this->mcp($tokens['access_token'], 'tools/list', [])->assertOk();
-        $this->assertStringContainsString('list_test_scenarios', (string) $list->getContent());
-        $this->mcp($tokens['access_token'], 'tools/call', [
-            'name' => 'list_test_scenarios',
-            'arguments' => new \stdClass(),
-        ])->assertOk();
+        $this->assertStringContainsString('get_application_version', (string) $list->getContent());
+
+        // MCP handshake: клиент подтверждает инициализацию.
+        $notification = $this->postJson('/mcp', [
+            'jsonrpc' => '2.0',
+            'method' => 'notifications/initialized',
+            'params' => new \stdClass(),
+        ], [
+            'Authorization' => 'Bearer ' . $tokens['access_token'],
+            'Accept' => 'application/json, text/event-stream',
+        ]);
+        $this->assertTrue(in_array($notification->status(), [200, 202, 204], true), 'unexpected status ' . $notification->status());
+
+        foreach ([
+            'list_test_scenarios',
+            'get_application_version',
+            'get_system_status',
+            'get_mcp_diagnostics',
+            'get_oauth_diagnostics',
+            'get_api_capabilities',
+        ] as $tool) {
+            $response = $this->mcp($tokens['access_token'], 'tools/call', [
+                'name' => $tool,
+                'arguments' => new \stdClass(),
+            ])->assertOk();
+            $this->assertArrayNotHasKey('error', $response->json() ?? []);
+            $result = $response->json('result') ?? [];
+            $this->assertFalse((bool) ($result['isError'] ?? false), $tool . ' returned isError=true');
+        }
     }
 
     public function test_double_approve_submit_issues_single_code_and_does_not_lose_context(): void
