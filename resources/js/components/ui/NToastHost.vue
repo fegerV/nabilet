@@ -12,6 +12,16 @@ import { cn } from '@/lib/cn'
 
 const ui = useUiStore()
 
+async function runAction(toast: (typeof ui.toasts)[number]): Promise<void> {
+  if (!toast.action) return
+  ui.dismiss(toast.id)
+  try {
+    await toast.action.onClick()
+  } catch {
+    /* ошибка повторной попытки обрабатывается самим вызовом */
+  }
+}
+
 const TONES = {
   neutral: 'border-line bg-surface',
   mint: 'border-mint-500/40 bg-mint-500/10',
@@ -51,6 +61,14 @@ const ICONS = { neutral: 'ℹ', mint: '✓', rose: '!', sun: '⏱', brand: '★'
         <div class="min-w-0 flex-1">
           <p class="text-sm font-medium text-content">{{ toast.title }}</p>
           <p v-if="toast.description" class="mt-0.5 text-xs text-muted text-pretty">{{ toast.description }}</p>
+          <button
+            v-if="toast.action"
+            type="button"
+            class="mt-1.5 inline-flex items-center rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-medium text-content transition-colors hover:bg-surface-2"
+            @click="runAction(toast)"
+          >
+            {{ toast.action.label }}
+          </button>
         </div>
         <button
           type="button"

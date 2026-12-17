@@ -169,7 +169,7 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
    * проверка кода обязана идти ДО общей ветки 409, иначе «корзина протухла»
    * показывалась бы как «место занял другой покупатель».
    */
-  function notifyHoldError(e: unknown, seatId: string): void {
+  function notifyHoldError(e: unknown, seatId: string, retry?: () => void): void {
     void trackEvent('seat_hold_failed', { params: { seat: seatId } }).catch(() => {})
     if (!(e instanceof ApiError)) {
       ui.notify('rose', 'Не получилось', e instanceof Error ? e.message : 'Попробуйте ещё раз')
@@ -214,8 +214,14 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
 
     // 5xx: сбой сервиса — не вина пользователя, предлагаем повторить.
     if (e.status >= 500) {
-      ui.notify('rose', 'Сервис недоступен', 'Не удалось удержать место из-за сбоя сервиса. Обновите схему и попробуйте снова.')
+      ui.notify('rose', 'Сервис недоступен', 'Не удалось удержать место из-за сбоя сервиса. Обновите схему и попробуйте снова.', 6000, retry ? { label: 'Повторить', onClick: retry } : undefined)
       void reload()
+      return
+    }
+
+    // Сетевой сбой / таймаут — повторяемая ошибка.
+    if (retry && isTransient(e)) {
+      ui.notify('rose', 'Не получилось', e.message || 'Попробуйте ещё раз', 6000, { label: 'Повторить', onClick: retry })
       return
     }
 
@@ -269,7 +275,8 @@ export function useSeatHolds(options: UseSeatHoldsOptions) {
     try {
       await action()
     } catch (e) {
-      notifyHoldError(e, id)
+      const retry = isTransient(e) ? () => { void withPending(id, action) } : undefined
+      notifyHoldError(e, id, retry)
     } finally {
       const next = new Set(pendingSeats.value)
       next.delete(id)
