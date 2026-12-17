@@ -936,11 +936,6 @@ parameters:
 			path: app/Modules/Webhooks/Jobs/SendWebhookDeliveryJob.php
 
 		-
-			message: "#^Strict comparison using \\=\\=\\= between int\\|false and null will always evaluate to false\\.$#"
-			count: 1
-			path: routes/web.php
-
-		-
 			message: "#^Anonymous function has an unused use \\$user\\.$#"
 			count: 1
 			path: tests/Feature/Auth/AccountRecoveryTest.php

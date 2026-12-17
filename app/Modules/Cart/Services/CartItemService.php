@@ -474,47 +474,6 @@ final class CartItemService
     }
 
     /**
-     * Р”РѕРІРµСЃС‚Рё С…РѕР»Рґ РґРѕ РЅРѕРІРѕРіРѕ РєРѕР»РёС‡РµСЃС‚РІР° РїРѕР·РёС†РёРё.
-     *
-     * Р—Р°С‡РµРј РѕС‚РґРµР»СЊРЅС‹Р№ С€Р°Рі. `seat_holds` СЃРѕР·РґР°РІР°Р»СЃСЏ РўРћР›Р¬РљРћ РїСЂРё РїРµСЂРІРѕР№ РІСЃС‚Р°РІРєРµ
-     * РїРѕР·РёС†РёРё. РџРѕРІС‚РѕСЂРЅРѕРµ РґРѕР±Р°РІР»РµРЅРёРµ С‚РѕРіРѕ Р¶Рµ РјРµСЃС‚Р° (РґРІРѕР№РЅРѕР№ РєР»РёРє, retry, РІС‚РѕСЂР°СЏ
-     * РІРєР»Р°РґРєР°) СЃРїРёСЃС‹РІР°Р»Рѕ РёРЅРІРµРЅС‚Р°СЂСЊ РµС‰С‘ СЂР°Р· Рё СѓРІРµР»РёС‡РёРІР°Р»Рѕ `cart_items.quantity`,
-     * РЅРѕ С…РѕР»Рґ РЅРµ С‚СЂРѕРіР°Р»Рѕ. РРЅРІР°СЂРёР°РЅС‚ В«С…РѕР»Рґ = РїРѕР·РёС†РёСЏВ» РЅР°СЂСѓС€Р°Р»СЃСЏ, Рё РјРµСЃС‚Рѕ,
-     * СЃРїРёСЃР°РЅРЅРѕРµ РІС‚РѕСЂС‹Рј РґРѕР±Р°РІР»РµРЅРёРµРј, РЅРµ РІРѕР·РІСЂР°С‰Р°Р» РЅРё РѕРґРёРЅ РїСѓС‚СЊ РѕСЃРІРѕР±РѕР¶РґРµРЅРёСЏ:
-     * `releaseCartInventory()` РёРґС‘С‚ СЃС‚СЂРѕРіРѕ РїРѕ `seat_holds.quantity`.
-     *
-     * Р’РѕСЃРїСЂРѕРёР·РІРµРґРµРЅРѕ РЅР° Р¶РёРІРѕРј СЃС‚РµРЅРґРµ (С‚РµСЃС‚С‹
-     * `CartWritePathTest::test_repeat_add_keeps_the_hold_in_step_with_the_cart_item`
-     * Рё `test_expired_cart_returns_every_seat_it_reserved`): РїРѕР·РёС†РёСЏ 2 РјРµСЃС‚Р°,
-     * С…РѕР»Рґ 1 РјРµСЃС‚Рѕ, РїРѕСЃР»Рµ РёСЃС‚РµС‡РµРЅРёСЏ РєРѕСЂР·РёРЅС‹ `available_quantity` РѕСЃС‚Р°РІР°Р»СЃСЏ
-     * Р·Р°РЅРёР¶РµРЅРЅС‹Рј РЅР°РІСЃРµРіРґР°.
-     */
-    private function growHold(Cart $cart, InventoryItem $inventoryItem, int $quantity): void
-    {
-        // Держка — ребёнок корзины (capability-токен): у гостя контекста нет,
-        // подбор активной держки при повторном добавлении — в bypass.
-        $hold = app(OrganizationContext::class)->withoutScope(
-            fn () => SeatHold::query()
-                ->where('cart_id', $cart->id)
-                ->where('inventory_item_id', $inventoryItem->id)
-                ->whereNull('released_at')
-                ->whereNull('converted_at')
-                ->lockForUpdate()
-                ->first()
-        );
-
-        if ($hold === null) {
-            // Р›РµРіР°СЃРё-РєРѕСЂР·РёРЅР° Р±РµР· РјР°С‚РµСЂРёР°Р»РёР·РѕРІР°РЅРЅРѕРіРѕ С…РѕР»РґР° (СЃРѕР·РґР°РЅР° РґРѕ A13) вЂ”
-            // СЃРѕР·РґР°С‘Рј РµРіРѕ, С‡С‚РѕР±С‹ РёРЅРІР°СЂРёР°РЅС‚ РІРѕСЃСЃС‚Р°РЅРѕРІРёР»СЃСЏ, Р° РЅРµ РѕСЃС‚Р°Р»СЃСЏ РґС‹СЂРѕР№.
-            $this->createHold($cart, $inventoryItem, $quantity);
-
-            return;
-        }
-
-        $hold->update(['quantity' => (int) $hold->quantity + $quantity]);
-    }
-
-    /**
      * Recalculate cart total amount.
      */
     private function recalculateCartTotal(Cart $cart): void
