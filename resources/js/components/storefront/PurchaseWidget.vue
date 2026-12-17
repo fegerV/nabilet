@@ -93,7 +93,7 @@ const startsAtOf = (s: WidgetSession): string => s.starts_at ?? s.startsAt ?? ''
 const availableOf = (s: WidgetSession): number => s.available_seats ?? s.availableSeats ?? 0
 
 const activeSession = computed<WidgetSession | undefined>(
-  () => props.sessions.find((s) => s.id === activeId.value),
+  () => props.sessions.find((s) => String(s.id) === String(activeId.value)),
 )
 
 const {
@@ -196,15 +196,16 @@ async function releaseAll(sid: string): Promise<void> {
   cart.clear()
 }
 
-async function switchTo(nextId: string): Promise<void> {
-  if (nextId === '' || nextId === activeId.value) return
+async function switchTo(nextId: string | number): Promise<void> {
+  const id = String(nextId)
+  if (id === '' || id === String(activeId.value)) return
   const previous = activeId.value
   // Форма контактов относится к этому сеансу — вместе со сменой сеанса она
   // закрывается, иначе покупатель дописал бы данные к другому заказу.
   purchase.backToSeats()
   await releaseAll(previous)
-  activeId.value = nextId
-  emit('update:sessionId', nextId)
+  activeId.value = id
+  emit('update:sessionId', id)
   await load()
 }
 
@@ -212,7 +213,7 @@ async function switchTo(nextId: string): Promise<void> {
 watch(
   () => props.sessionId,
   (next) => {
-    if (next !== activeId.value) void switchTo(next)
+    if (String(next) !== String(activeId.value)) void switchTo(next)
   },
 )
 
@@ -313,15 +314,15 @@ async function signOut(): Promise<void> {
         :key="session.id"
         type="button"
         :disabled="availableOf(session) === 0"
-        :aria-pressed="session.id === activeId"
+        :aria-pressed="String(session.id) === String(activeId)"
         :class="[
           'rounded-lg border px-3 py-2 text-left text-sm transition-colors',
-          session.id === activeId
+          String(session.id) === String(activeId)
             ? 'border-brand-500 bg-brand-500/10 text-content'
             : 'border-line bg-surface-2 text-muted hover:border-brand-500/40 hover:text-content',
           availableOf(session) === 0 ? 'cursor-not-allowed opacity-45' : '',
         ]"
-        @click="switchTo(session.id)"
+        @click="switchTo(String(session.id))"
       >
         <span class="block font-medium">{{ dateFull(startsAtOf(session)) }}</span>
         <span class="mt-0.5 block text-xs">
