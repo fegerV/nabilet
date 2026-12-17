@@ -385,7 +385,7 @@ async function signOut(): Promise<void> {
     </div>
 
     <div
-      class="mt-4"
+      class="mt-4 pb-4 md:pb-0"
       :class="step === 'contacts' ? 'grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]' : ''"
     >
       <!-- ── Схема зала ────────────────────────────────────────────────────

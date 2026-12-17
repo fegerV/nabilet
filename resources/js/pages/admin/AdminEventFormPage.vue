@@ -353,6 +353,9 @@ function resetForm(e: Record<string, unknown>): void {
  */
 function applyServerFacts(e: Record<string, unknown>): void {
   publishedAt.value = e.published_at != null ? String(e.published_at) : null
+  // Публикация/отмена меняют updated_at на сервере; без обновления здесь
+  // автосейв отправит устаревший expected_updated_at и получит 409.
+  if (e.updated_at != null) serverUpdatedAt.value = String(e.updated_at)
   if (Array.isArray(e.sessions)) sessionCount.value = e.sessions.length
 }
 

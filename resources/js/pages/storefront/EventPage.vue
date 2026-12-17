@@ -144,13 +144,13 @@ watch(() => route.params.slug, loadEvent, { immediate: true })
 const activeSessionId = ref<string>('')
 const activeSession = computed<SessionItem | undefined>(() => {
   const sessions = event.value?.sessions ?? []
-  return sessions.find((s) => s.id === activeSessionId.value) ?? sessions[0]
+  return sessions.find((s) => String(s.id) === activeSessionId.value) ?? sessions[0]
 })
 
 /* Первый сеанс — активный по умолчанию, а если в адресе есть `?session=`
  * (старые ссылки с отдельного экрана выбора мест), то именно он. */
 watch(activeSession, (s) => {
-  if (s && !activeSessionId.value) activeSessionId.value = s.id
+  if (s && !activeSessionId.value) activeSessionId.value = String(s.id)
 })
 
 const catName = computed(() => {

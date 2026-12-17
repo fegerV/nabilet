@@ -282,7 +282,7 @@ if (isInsideIframe()) {
 
     <!-- Нижняя навигация: мобильный стандарт, а не компромисс -->
     <nav
-      class="glass fixed inset-x-0 bottom-0 z-40 flex border-t border-line md:hidden"
+      class="glass fixed inset-x-0 bottom-0 z-40 flex border-t border-line pb-2 md:hidden"
       aria-label="Основная навигация"
     >
       <template v-for="item in nav.slice(0, 5)" :key="'b-' + item.to">

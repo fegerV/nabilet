@@ -950,7 +950,7 @@ function isPickable(item: InventoryItem): boolean {
         <p class="text-2xs text-muted">{{ tip.sub }}</p>
       </div>
 
-      <p class="border-t border-line px-3 py-1.5 text-2xs text-subtle">
+      <p class="border-t border-line px-3 py-2 text-xs text-subtle">
         Перетаскивание и щипок — приблизить зал. Кнопки справа — масштаб.
         <template v-if="priceChips.length > 1">Тап по цене сверху оставляет на схеме только её места и приближает их.</template>
       </p>

@@ -141,6 +141,7 @@ class CorsHeaders
             'X-Request-Id',
             'X-Locale',
             'X-CSRF-TOKEN',
+            'X-Cart-Token',
         ]);
     }
 
@@ -151,6 +152,6 @@ class CorsHeaders
      */
     protected function getExposedHeaders(): array
     {
-        return config('cors.exposed_headers', ['X-Request-Id', 'X-RateLimit-Limit', 'X-RateLimit-Remaining']);
+        return config('cors.exposed_headers', ['X-Request-Id', 'X-Cart-Token', 'X-RateLimit-Limit', 'X-RateLimit-Remaining']);
     }
 }

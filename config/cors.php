@@ -20,9 +20,9 @@ return [
 
     'allowed_origins_patterns' => [],
 
-    'allowed_headers' => ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id', 'X-Locale'],
+    'allowed_headers' => ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id', 'X-Locale', 'X-Cart-Token'],
 
-    'exposed_headers' => ['X-Request-Id'],
+    'exposed_headers' => ['X-Request-Id', 'X-Cart-Token'],
 
     'max_age' => 3600,
 
