@@ -77,6 +77,8 @@ const MONTHS_NOM = [
 const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
 
 export function dateLong(iso: string): string {
+  const wall = iso.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (wall) return `${Number(wall[3])} ${MONTHS_GEN[Number(wall[2]) - 1]}`
   const d = new Date(iso)
   return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`
 }
@@ -93,8 +95,11 @@ export function dateFull(iso: string, timeZone?: string): string {
     const month = parts.find((p) => p.type === 'month')?.value ?? ''
     return `${wd}, ${day} ${month}`
   }
-  const d = new Date(iso)
-  return `${WEEKDAYS[d.getDay()]}, ${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`
+  const wall = iso.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!wall) return ''
+  const dd = new Date(Number(wall[1]), Number(wall[2]) - 1, Number(wall[3]))
+  if (Number.isNaN(dd.getTime())) return ''
+  return `${WEEKDAYS[dd.getDay()]}, ${Number(wall[3])} ${MONTHS_GEN[Number(wall[2]) - 1]}`
 }
 
 /** «25 декабря, 19:00» — дата + время (для таблиц заказов/сеансов). */
@@ -111,9 +116,10 @@ export function dateTime(iso: string, timeZone?: string): string {
     const minute = parts.find((p) => p.type === 'minute')?.value ?? ''
     return `${day} ${month}, ${hour}:${minute}`
   }
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const wall = iso.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/)
+  if (!wall) return '—'
+  const monthIdx = Number(wall[2]) - 1
+  return `${Number(wall[3])} ${MONTHS_GEN[monthIdx]}, ${wall[4]}:${wall[5]}`
 }
 
 export function time(iso: string, timeZone?: string): string {
@@ -126,13 +132,16 @@ export function time(iso: string, timeZone?: string): string {
     const minute = parts.find((p) => p.type === 'minute')?.value ?? ''
     return `${hour}:${minute}`
   }
-  const d = new Date(iso)
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const wall = iso.match(/[T ](\d{2}):(\d{2})/)
+  if (!wall) return ''
+  return `${wall[1]}:${wall[2]}`
 }
 
 /** Число месяца для декоративной карточки билета. */
 export function dayOfMonth(iso: string | null | undefined): string {
   if (!iso) return ''
+  const wall = iso.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (wall) return String(Number(wall[3]))
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? '' : String(d.getDate())
 }
