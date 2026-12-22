@@ -60,7 +60,6 @@ abstract class HallSchemaSeeder extends Seeder
         app(\Nabilet\Core\Tenancy\OrganizationContext::class)->withoutScope(function (): void {
             $hall = Hall::query()
                 ->where('venue_id', $this->resolveVenueId())
-                ->where('name', $this->hallName())
                 ->first();
 
             if ($hall !== null && $hall->schemaVersions()->exists()) {
@@ -73,6 +72,11 @@ abstract class HallSchemaSeeder extends Seeder
 
             if ($hall === null) {
                 $hall = $this->createHall();
+            } elseif (($hall->name ?? null) !== $this->hallName()) {
+                // Зал уже существует как площадка; выставляем отдельное имя зала
+                // (hall_name) через обновление, без создания дубликата.
+                app(HallService::class)->updateHall($hall, ['name' => $this->hallName()]);
+                $hall = Hall::query()->where('venue_id', $this->resolveVenueId())->first() ?? $hall;
             }
 
             $userId = (int) (DB::table('users')->orderBy('id')->value('id') ?? 1);
@@ -119,18 +123,12 @@ abstract class HallSchemaSeeder extends Seeder
 
     private function createHall(): Hall
     {
-        return app(HallService::class)->createHall([
-            'venue_id' => $this->resolveVenueId(),
-            'name' => $this->hallName(),
-            'description' => sprintf(
-                '%s: %s. Схема зала адаптирована для редактора и используется сеансами витрины.',
-                $this->venueDisplayName(),
-                $this->hallName(),
-            ),
-            'city' => SurgutVenuesSeeder::CITY,
-            'address' => $this->venueAddress(),
-            'status' => 'active',
-        ]);
+        // Площадка уже создана в resolveVenueId(); зал — это она же. Выставляем
+        // имя зала (hall_name) через обновление площадки, не создавая дубликат.
+        $venue = Venue::query()->findOrFail($this->resolveVenueId());
+        $venue->update(['hall_name' => $this->hallName()]);
+
+        return Hall::query()->where('venue_id', $venue->id)->firstOrFail();
     }
 
     /** Адаптированная под редактор схема (проверяется валидатором HallService). */

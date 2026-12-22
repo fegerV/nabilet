@@ -238,8 +238,8 @@ async function saveEdit(): Promise<void> {
           <template v-else>{{ rows.length }} залов</template>
         </p>
       </div>
-      <NButton variant="primary" @click="showCreate = !showCreate">
-        {{ showCreate ? 'Отмена' : 'Создать зал' }}
+      <NButton variant="primary" @click="router.push('/admin/venues')">
+        Создать площадку
       </NButton>
     </div>
 

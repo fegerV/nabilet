@@ -92,6 +92,16 @@ class EventResource extends JsonResource
                                 && ($i->status === InventoryItemStateMachine::AVAILABLE
                                     || ($i->type === 'standing' && ! in_array($i->status, [InventoryItemStateMachine::DISABLED, InventoryItemStateMachine::BLOCKED], true))))
                             ->sum(fn ($i) => (int) ($i->available_quantity ?? 0)),
+                    'total_seats' => $s->total_seats_count ?? $s->inventoryItems
+                        ->whereNotIn('status', [InventoryItemStateMachine::BLOCKED, InventoryItemStateMachine::DISABLED])
+                        ->sum(fn ($i) => (int) ($i->capacity ?? 0)),
+                    'totalSeats' => $s->total_seats_count ?? $s->inventoryItems
+                        ->whereNotIn('status', [InventoryItemStateMachine::BLOCKED, InventoryItemStateMachine::DISABLED])
+                        ->sum(fn ($i) => (int) ($i->capacity ?? 0)),
+                    'held_seats' => $s->held_seats_count ?? 0,
+                    'heldSeats' => $s->held_seats_count ?? 0,
+                    'sold_seats' => $s->sold_seats_count ?? 0,
+                    'soldSeats' => $s->sold_seats_count ?? 0,
                     'status' => $s->status,
                     // Серверный признак доступности продаж: учитывает статус
                     // мероприятия, статус сеанса, окно продаж, цену и остаток.

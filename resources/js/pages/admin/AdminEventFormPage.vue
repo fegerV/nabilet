@@ -156,6 +156,7 @@ const sessionFormError = ref<string | null>(null)
  * назначать (публикация проставляет момент сама — см. EventPublicationService).
  */
 const publishedAt = ref<string | null>(null)
+const eventTimezone = ref<string | null>(null)
 const sessionCount = ref<number | null>(null)
 
 /* ── Публикация ─────────────────────────────────────────────────────────── */
@@ -609,11 +610,13 @@ async function load(): Promise<void> {
     // Promise<{ data: D; meta? }>, поэтому D — сам объект события.
     const res = await get<Record<string, unknown>>(`/events/${eventId.value}`)
     resetForm(res.data)
+    eventTimezone.value = res.data.timezone != null ? String(res.data.timezone) : null
     serverUpdatedAt.value = res.data.updated_at != null ? String(res.data.updated_at) : null
     savedSnapshot.value = snapshotForm()
     created.value = true
     const primaryId = Number(res.data.primary_session_id ?? 0)
     if (primaryId > 0) createdSessionId.value = primaryId
+    if (step.value === 5) void loadSalesReadiness()
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -628,7 +631,10 @@ watch(
 
 watch(
   () => route.query.step,
-  () => { step.value = readStepFromRoute() },
+  () => {
+    step.value = readStepFromRoute()
+    if (step.value === 5 && eventId.value) void loadSalesReadiness()
+  },
 )
 
 onMounted(() => {
@@ -1079,6 +1085,34 @@ async function cancelFlow(): Promise<void> {
   await changePublication('cancel')
 }
 
+/** Перейти к месту, где исправляется конкретная проверка готовности. */
+function fixReadiness(key: string): void {
+  if (key === 'payment_configured') {
+    void router.push('/admin/payment-settings')
+    return
+  }
+  if (key === 'ticket_template_active') {
+    goToStep(4)
+    return
+  }
+  if (['has_venue', 'has_sessions', 'has_sellable_sessions', 'has_published_schema', 'has_inventory'].includes(key)) {
+    goToStep(2)
+    return
+  }
+  if (['all_prices_positive', 'sales_window_valid'].includes(key)) {
+    goToStep(3)
+    return
+  }
+  goToStep(salesReadiness.value?.steps?.[key] ?? 1)
+}
+
+function readinessActionLabel(key: string): string {
+  if (key === 'payment_configured') return 'Настроить платежи'
+  if (key === 'ticket_template_active') return 'Выбрать макет'
+  if (key === 'has_venue') return 'Указать площадку'
+  return 'Исправить'
+}
+
 /** Загрузить готовность к продажам. */
 async function loadSalesReadiness(): Promise<void> {
   if (!(isEdit.value || created.value) || !eventId.value) return
@@ -1421,7 +1455,7 @@ const publishedAtText = computed<string | null>(() => {
           <li v-for="s in sessions" :key="s.id" class="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5">
             <button type="button" class="min-w-0 flex-1 text-left" @click="openEditSession(s)">
               <span class="block text-sm font-medium text-content tabular-nums">
-                {{ dateFull(s.starts_at) }}, {{ time(s.starts_at) }}
+                {{ dateFull(s.starts_at, eventTimezone || undefined) }}, {{ time(s.starts_at, eventTimezone || undefined) }}
               </span>
               <span class="block truncate text-xs text-muted">
                 {{ venueNameOf(s) }}<template v-if="s.hall?.name"> · {{ s.hall.name }}</template>
@@ -1594,15 +1628,18 @@ const publishedAtText = computed<string | null>(() => {
           <NButton variant="secondary" size="sm" :loading="salesLoading" @click="loadSalesReadiness">Проверить готовность</NButton>
         </header>
         <template v-if="salesReadiness">
-          <ul class="space-y-1 text-sm">
+          <ul class="space-y-2 text-sm">
             <li v-for="(ok, key) in salesReadiness.checks" :key="key" :class="ok ? 'text-mint-400' : 'text-rose-400'">
-              {{ ok ? '✓' : '✗' }} {{ salesReadiness.labels?.[key] ?? key }}
+              <span>{{ ok ? '✓' : '✗' }} {{ salesReadiness.labels?.[key] ?? key }}</span>
               <button
                 v-if="!ok"
                 type="button"
                 class="ml-2 text-xs text-brand-500 hover:underline"
-                @click="goToStep(salesReadiness.steps?.[key] ?? 1)"
-              >Исправить</button>
+                @click="fixReadiness(key)"
+              >{{ readinessActionLabel(key) }}</button>
+              <span v-if="!ok && salesReadiness.messages?.[key]" class="mt-0.5 block text-xs text-muted">
+                {{ salesReadiness.messages?.[key] }}
+              </span>
             </li>
           </ul>
           <p v-if="salesReadiness.unpriced_items > 0" class="text-xs text-sun-400">

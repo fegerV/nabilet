@@ -67,40 +67,48 @@ class EventRepository
      */
     public function hydrateAvailableSeats(Collection $events): void
     {
+        $this->hydrateInventoryMetrics($events);
+    }
+
+    /**
+     * Реальные показатели инвентаря сеанса для каталога и админки.
+     *
+     * `total` — продаваемый инвентарь (без заблокированных/технических),
+     * `available` — свободные места, `held` — временно удержанные,
+     * `sold` — проданные (total - available - held).
+     */
+    public function hydrateInventoryMetrics(Collection $events): void
+    {
         $eventIds = $events->modelKeys();
 
         if ($eventIds === []) {
             return;
         }
 
-        $counts = DB::table('inventory_items')
+        $metrics = DB::table('inventory_items')
             ->join('sessions', 'sessions.id', '=', 'inventory_items.session_id')
             ->whereIn('sessions.event_id', $eventIds)
-            ->where('inventory_items.available_quantity', '>', 0)
-            // Стоячая зона после первой продажи получает статус `sold` — это
-            // статус позиции, а не «распродано целиком» (см.
-            // InventorySoldOnPaymentTest). Для неё решает остаток, иначе
-            // «Танцпол» на 800 человек выпадал из продажи после первого заказа.
-            ->where(function ($q) {
-                $q->where('inventory_items.status', InventoryItemStateMachine::AVAILABLE)
-                    ->orWhere(function ($standing) {
-                        $standing->where('inventory_items.type', 'standing')
-                            ->whereNotIn('inventory_items.status', [
-                                InventoryItemStateMachine::DISABLED,
-                                InventoryItemStateMachine::BLOCKED,
-                            ]);
-                    });
-            })
             ->groupBy('inventory_items.session_id')
-            // Сумма остатков, а не число строк: место — это 1, а стоячая зона —
-            // одна строка на всю вместимость. С COUNT зона на 800 человек
-            // давала «1 место», и карточка каталога писала «Нет мест».
-            ->select('inventory_items.session_id', DB::raw('SUM(inventory_items.available_quantity) as available_seats_count'))
-            ->pluck('available_seats_count', 'inventory_items.session_id');
+            ->select(
+                'inventory_items.session_id',
+                DB::raw("COALESCE(SUM(CASE WHEN inventory_items.status NOT IN ('blocked','disabled') THEN inventory_items.capacity ELSE 0 END), 0) as total_capacity"),
+                DB::raw("COALESCE(SUM(CASE WHEN inventory_items.status NOT IN ('blocked','disabled') THEN inventory_items.available_quantity ELSE 0 END), 0) as available_quantity"),
+                DB::raw("COALESCE(SUM(CASE WHEN inventory_items.status = 'held' THEN inventory_items.capacity ELSE 0 END), 0) as held_capacity")
+            )
+            ->get()
+            ->keyBy('session_id');
 
         foreach ($events as $event) {
             foreach ($event->sessions as $session) {
-                $session->available_seats_count = (int) ($counts[$session->id] ?? 0);
+                $row = $metrics->get($session->id);
+                $total = (int) ($row->total_capacity ?? 0);
+                $available = (int) ($row->available_quantity ?? 0);
+                $held = (int) ($row->held_capacity ?? 0);
+                $sold = max(0, $total - $available - $held);
+                $session->available_seats_count = $available;
+                $session->total_seats_count = $total;
+                $session->held_seats_count = $held;
+                $session->sold_seats_count = $sold;
             }
         }
     }

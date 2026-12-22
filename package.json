@@ -1,6 +1,6 @@
 {
   "name": "nabilet-ui",
-  "version": "1.17.14",
+  "version": "1.17.15",
   "private": true,
   "type": "module",
   "description": "NABILET Core — Vue-сборка: конструктор схем залов, конструктор билетов, дизайн-система интерфейсов",

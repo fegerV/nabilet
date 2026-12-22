@@ -84,7 +84,7 @@ class HallController extends Controller
             // `bail`/`integer` guard the BIGINT lookup: MySQL does not reject a
             // comparison against a string, it coerces it, so `exists` can match
             // `'1abc'` to row 1. See `CartController::addItem()` for the measurements.
-            'venue_id' => ['bail', 'required', 'integer', 'exists:venues,id'],
+            'venue_id' => ['bail', 'nullable', 'integer', 'exists:venues,id'],
             'name' => ['required', 'string', 'max:255'],
             'description' => ['nullable', 'string', 'max:2000'],
             'city' => ['nullable', 'string', 'max:150'],
@@ -116,9 +116,9 @@ class HallController extends Controller
             'address' => ['nullable', 'string', 'max:500'],
             'exterior_photo_url' => ['nullable', 'string', 'max:2048', 'url:https'],
             'interior_photo_url' => ['nullable', 'string', 'max:2048', 'url:https'],
-            'capacity' => ['sometimes', 'integer', 'min:0'],
-            'width' => ['sometimes', 'integer', 'min:0'],
-            'height' => ['sometimes', 'integer', 'min:0'],
+            'capacity' => ['sometimes', 'nullable', 'integer', 'min:0'],
+            'width' => ['sometimes', 'nullable', 'integer', 'min:0'],
+            'height' => ['sometimes', 'nullable', 'integer', 'min:0'],
         ]);
 
         $hall = $this->service->updateHall($hall, $validated);

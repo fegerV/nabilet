@@ -175,22 +175,13 @@ class HallService
 
     public function createHall(array $data): Hall
     {
-        // Seeder сначала создаёт площадку, затем «зал» с venue_id: в новой
-        // модели это тот же объект, просто обновляем hall_name.
+        // Площадка и зал — один объект (halls — VIEW над venues). Создавать
+        // «второй зал» для существующей площадки нельзя: это только переименовывало
+        // площадку. Настройка существующего зала делается через PUT /halls/{id}.
         if (! empty($data['venue_id'])) {
-            $venue = \Nabilet\Modules\Venues\Models\Venue::query()->findOrFail($data['venue_id']);
-            if (! empty($data['name'])) {
-                $venue->update(['hall_name' => $data['name']]);
-            }
-
-            return (new Hall())->forceFill([
-                'id' => $venue->id,
-                'public_id' => $venue->public_id,
-                'venue_id' => $venue->id,
-                'name' => $data['name'] ?? $venue->name,
-                'organization_id' => $venue->organization_id,
-                'status' => $venue->status,
-            ]);
+            throw new ValidationError([
+                'venue_id' => ['Площадка уже имеет зал. Используйте редактирование зала, а не создание нового.'],
+            ], 'Hall already exists for this venue');
         }
 
         // Зал — это площадка (halls заменён VIEW). Создаём площадку и

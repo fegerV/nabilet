@@ -8,6 +8,14 @@
         <testsuite name="Feature">
             <directory>tests/Feature</directory>
         </testsuite>
+        <!-- Эти 4 Unit-файла требуют PHPUnit и не исполняются tests/run.php.
+             Остальные tests/Unit — самодостаточные тесты ядра. -->
+        <testsuite name="Unit (framework)">
+            <file>tests/Unit/AchievementPolicyTest.php</file>
+            <file>tests/Unit/BackupRestoreGuardTest.php</file>
+            <file>tests/Unit/BackupRestoreStatusTest.php</file>
+            <file>tests/Unit/CimdNetworkPolicyTest.php</file>
+        </testsuite>
     </testsuites>
     <php>
         <!-- Full Feature suite inspects generated image payloads through fileinfo.
@@ -57,5 +65,8 @@
         <!-- Большинство Feature-тестов пишут системные настройки от имени
              арендаторского admin; старое поведение явно включается в тестах. -->
         <env name="NABILET_SINGLE_TENANT_ADMIN" value="true" force="true"/>
+        <!-- Изоляция от локального .env: иначе список платформенных админов
+             отключает single_tenant_admin и ломает Feature-тесты. -->
+        <env name="NABILET_PLATFORM_ADMINS" value="" force="true"/>
     </php>
 </phpunit>

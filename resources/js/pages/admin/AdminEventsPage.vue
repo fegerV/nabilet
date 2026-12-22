@@ -28,7 +28,8 @@ interface ApiEvent {
   status: string
   category?: { name?: string } | string | null
   venue?: { name?: string; city?: string } | string | null
-  sessions?: Array<{ id: number; starts_at?: string; hall?: string; available_seats?: number }>
+  timezone?: string
+  sessions?: Array<{ id: number; starts_at?: string; hall?: string; available_seats?: number; total_seats?: number; sold_seats?: number }>
   short_description?: string | null
 }
 
@@ -44,15 +45,17 @@ const FILTERS = [
   { value: 'all', label: 'Все' },
   { value: 'published', label: 'В продаже' },
   { value: 'draft', label: 'Черновики' },
-  { value: 'on_sale', label: 'Без мест' },
+  { value: 'no_inventory', label: 'Без мест' },
 ]
 
-/** Заполняемость считаем по первому сеансу: это и есть «как идёт продажа». */
+/** Заполняемость считаем по первому сеансу: проданные места / продаваемый инвентарь. */
 function occupancy(event: ApiEvent): number {
   const session = event.sessions?.[0]
   if (!session) return 0
-  const capacity = Math.max(session.available_seats ?? 1, 1) * 4
-  return Math.min(100, Math.round(((capacity - (session.available_seats ?? capacity)) / capacity) * 100))
+  const total = Math.max(session.total_seats ?? 0, 0)
+  if (total <= 0) return 0
+  const sold = Math.max(session.sold_seats ?? 0, 0)
+  return Math.min(100, Math.round((sold / total) * 100))
 }
 
 function venueName(venue: ApiEvent['venue']): string {
@@ -69,7 +72,9 @@ const rows = computed(() => {
   const q = search.value.trim().toLowerCase()
   return events.value
     .filter((event) => {
-      const byStatus = filter.value === 'all' || event.status === filter.value
+      const totalInventory = (event.sessions ?? []).reduce((sum, s) => sum + (s.total_seats ?? 0), 0)
+      const byStatus = filter.value === 'all'
+        || (filter.value === 'no_inventory' ? totalInventory === 0 : event.status === filter.value)
       const byQuery = !q || event.title.toLowerCase().includes(q) || venueName(event.venue).toLowerCase().includes(q)
       return byStatus && byQuery
     })
@@ -84,6 +89,7 @@ const rows = computed(() => {
       occupancy: occupancy(event),
       firstSession: event.sessions?.[0],
       firstSessionStartsAt: event.sessions?.[0]?.starts_at ?? '',
+      timezone: event.timezone,
     }))
 })
 
@@ -165,7 +171,7 @@ function openDuplicate(row: { id: string; title: string }): void {
           </span>
           <span class="block truncate text-2xs text-subtle">
             {{ row.category }}
-            <template v-if="row.firstSession"> · {{ dateFull(row.firstSessionStartsAt) }}, {{ time(row.firstSessionStartsAt) }}</template>
+                         <template v-if="row.firstSession"> · {{ dateFull(row.firstSessionStartsAt, row.timezone) }}, {{ time(row.firstSessionStartsAt, row.timezone) }}</template>
           </span>
         </template>
         <template #cell-venue="{ row }">

@@ -13,6 +13,7 @@ import { useRoute, useRouter } from 'vue-router'
 import NButton from '@/components/ui/NButton.vue'
 import NCheckbox from '@/components/ui/NCheckbox.vue'
 import NInput from '@/components/ui/NInput.vue'
+import NSelect from '@/components/ui/NSelect.vue'
 import { useUiStore } from '@/stores/ui'
 import { get, send } from '@/lib/api'
 import { fetchInventory, type InventoryItem } from '@/lib/inventory'
@@ -367,8 +368,98 @@ function fillCurrent(): void {
   for (const r of rows.value) r.priceRub = String(minorToRub(r.currentMinor))
 }
 
-watch(() => route.params.id, () => void load())
-onMounted(load)
+/* ── Тарифные шаблоны ─────────────────────────────────────────────────
+ * Шаблон хранит цены по сектору+номеру ряда и названию стоячей зоны,
+ * поэтому применяется к любому сеансу этого зала, включая новую дату.
+ */
+interface PriceTemplate {
+  id: string
+  name: string
+  rows: Array<{ kind: string; sector: string; row_number: string; zone_name: string; price_amount: number }>
+}
+
+const templates = ref<PriceTemplate[]>([])
+const templateId = ref('')
+const templateName = ref('')
+const templateBusy = ref(false)
+const templateError = ref<string | null>(null)
+const templateNotice = ref<string | null>(null)
+const templateOptions = computed(() => templates.value.map((t) => ({ value: t.id, label: t.name })))
+
+async function loadTemplates(): Promise<void> {
+  try {
+    const res = await get<PriceTemplate[]>('/price-templates')
+    templates.value = res.data ?? []
+    if (!templates.value.some((t) => t.id === templateId.value)) {
+      templateId.value = templates.value[0]?.id ?? ''
+    }
+  } catch (e) {
+    templateError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
+async function saveTemplate(): Promise<void> {
+  const name = templateName.value.trim()
+  if (!name || templateBusy.value) {
+    templateError.value = name ? null : 'Укажите название тарифа.'
+    return
+  }
+  templateBusy.value = true
+  templateError.value = null
+  templateNotice.value = null
+  try {
+    await send<PriceTemplate>('/price-templates', 'POST', { name, session_id: sessionId.value })
+    templateName.value = ''
+    await loadTemplates()
+    templateNotice.value = `Тариф «${name}» сохранён по текущим ценам сеанса.`
+  } catch (e) {
+    templateError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    templateBusy.value = false
+  }
+}
+
+async function applyTemplate(): Promise<void> {
+  if (!templateId.value || templateBusy.value) return
+  templateBusy.value = true
+  templateError.value = null
+  templateNotice.value = null
+  try {
+    const res = await send<{ matched_rows: number; unmatched_rows: number }>(
+      `/price-templates/${templateId.value}/apply`, 'POST', { session_id: sessionId.value },
+    )
+    await load()
+    const d = res.data
+    templateNotice.value = `Тариф применён: ${rowsLabel(d.matched_rows)}`
+      + (d.unmatched_rows > 0 ? `; ${d.unmatched_rows} строк(и) шаблона не найдены в этом зале.` : '.')
+  } catch (e) {
+    templateError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    templateBusy.value = false
+  }
+}
+
+async function deleteTemplate(): Promise<void> {
+  if (!templateId.value || templateBusy.value) return
+  const current = templates.value.find((t) => t.id === templateId.value)
+  if (!window.confirm(`Удалить тариф «${current?.name ?? templateId.value}»?`)) return
+  templateBusy.value = true
+  templateError.value = null
+  templateNotice.value = null
+  try {
+    await send(`/price-templates/${templateId.value}`, 'DELETE')
+    templateId.value = ''
+    await loadTemplates()
+    templateNotice.value = 'Тариф удалён.'
+  } catch (e) {
+    templateError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    templateBusy.value = false
+  }
+}
+
+watch(() => route.params.id, () => { void load(); void loadTemplates() })
+onMounted(() => { void load(); void loadTemplates() })
 </script>
 
 <template>
@@ -401,6 +492,35 @@ onMounted(load)
 
       <div class="rounded-xl bg-surface-2/60 px-3.5 py-3">
         <NCheckbox v-model="sessionOnly" label="Только этот сеанс" description="Цены не записываются в сетку зала — будущие сеансы сохранят базовые цены схемы. Снимите, чтобы задать цены залу «на все даты»." />
+      </div>
+
+      <div class="space-y-3 rounded-xl bg-surface-2/60 px-3.5 py-3">
+        <div class="text-sm font-medium text-content">Тарифный шаблон</div>
+        <p class="text-xs text-muted">
+          Сохраните текущие цены сеанса как именованный тариф и применяйте его к другим сеансам этого зала.
+          Применение меняет цены только этого сеанса: сетка зала, холды и проданные места не затрагиваются.
+        </p>
+        <div class="flex flex-wrap items-end gap-2">
+          <div class="min-w-[220px] flex-1">
+            <NInput v-model="templateName" label="Название тарифа" placeholder="Например, Партер / Балкон / Галёрка" />
+          </div>
+          <NButton type="button" variant="secondary" :loading="templateBusy" @click="saveTemplate">
+            Сохранить текущие цены
+          </NButton>
+        </div>
+        <div v-if="templates.length > 0" class="flex flex-wrap items-end gap-2">
+          <div class="min-w-[220px] flex-1">
+            <NSelect v-model="templateId" label="Сохранённый тариф" :options="templateOptions" />
+          </div>
+          <NButton type="button" variant="accent" :loading="templateBusy" @click="applyTemplate">
+            Применить тариф
+          </NButton>
+          <NButton type="button" variant="ghost" :loading="templateBusy" @click="deleteTemplate">
+            Удалить
+          </NButton>
+        </div>
+        <p v-if="templateError" class="text-xs text-rose-400">{{ templateError }}</p>
+        <p v-if="templateNotice" class="text-xs text-mint-400">{{ templateNotice }}</p>
       </div>
 
       <!-- Визуальный редактор цен: карта зала, выделение рядов, массовое назначение. -->

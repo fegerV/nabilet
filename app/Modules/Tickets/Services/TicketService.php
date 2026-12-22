@@ -128,7 +128,10 @@ class TicketService
                 // текущего заказа/сеанса; подписанный QR не пересоздаётся.
                 $designSnapshot = $this->snapshotDesign((int) $eventId, (int) $sessionId, $order);
 
-                for ($i = 0; $i < max(1, (int) $item->quantity); $i++) {
+                // Количество фиксируем до цикла: update ниже меняет quantity на 1.
+                $quantity = max(1, (int) $item->quantity);
+
+                for ($i = 0; $i < $quantity; $i++) {
                     $seq++;
                     $publicId = PublicId::generate();
                     $snapshot = $item->seat_snapshot_json ?? [];
@@ -169,11 +172,31 @@ class TicketService
                     $orderItem = $item;
                     if ($i > 0) {
                         $copy = $item->toArray();
-                        unset($copy['id']);
+                        // Копия ещё не выпущена: билетные поля заполнит update ниже.
+                        foreach ([
+                            'id', 'public_id', 'ticket_number', 'ticket_index',
+                            'qr_version', 'qr_token_hash', 'qr_payload', 'holder_name',
+                            'ticket_status', 'issued_at', 'used_at', 'refunded_at',
+                            'revoked_at', 'revoked_reason',
+                        ] as $ticketField) {
+                            unset($copy[$ticketField]);
+                        }
+                        // Один билет = одна позиция: цена за место та же, сумма — за один билет.
+                        $copy['quantity'] = 1;
+                        $copy['total_amount'] = (int) $copy['unit_price'];
+                        // toArray() отдаёт даты и JSON-массивы не в том виде, который ждёт query builder.
+                        $copy['created_at'] = now()->format('Y-m-d H:i:s');
+                        foreach (['template_snapshot_json', 'seat_snapshot_json'] as $jsonField) {
+                            if (isset($copy[$jsonField]) && is_array($copy[$jsonField])) {
+                                $copy[$jsonField] = json_encode($copy[$jsonField], JSON_UNESCAPED_UNICODE);
+                            }
+                        }
                         $newItemId = DB::table('order_items')->insertGetId($copy);
                         $orderItem = OrderItem::query()->findOrFail($newItemId);
                     }
-                    $ticketNumber = sprintf('TCK-%s-%03d', strtoupper(substr($order->public_id, 0, 8)), $seq);
+                    // Полный public_id заказа: 8 символов ULID совпадают у заказов
+                    // в одном ~256-мс окне и ломают UNIQUE(ticket_number).
+                    $ticketNumber = sprintf('TCK-%s-%03d', strtoupper((string) $order->public_id), $seq);
                     $qrHash = Sha256Hex::of($signed['token']);
                     $issuedAt = now();
                     $holder = $order->customer_name ?? $order->customer_email;
@@ -194,6 +217,7 @@ class TicketService
                         'ticket_status' => TicketStateMachine::ISSUED,
                         'issued_at' => $issuedAt,
                         'quantity' => 1,
+                        'total_amount' => (int) $item->unit_price,
                     ]);
 
                     $tickets[] = $orderItem;

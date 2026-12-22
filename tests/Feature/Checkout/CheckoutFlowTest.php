@@ -67,7 +67,9 @@ final class CheckoutFlowTest extends TestCase
         $event = $this->postJson('/api/v1/events', [
             'title' => 'Концерт для сквозной проверки',
             'slug' => 'e2e-concert-' . Str::lower(Str::random(8)),
-            'starts_at' => '2026-12-20 19:00:00',
+            // Дата обязана быть в будущем относительно запуска теста: зашитая
+            // дата однажды уже прошла, и readiness честно отказал в запуске продаж.
+            'starts_at' => now()->addDays(10)->format('Y-m-d H:i:s'),
             'venue_id' => $venueId,
             'schema_version_id' => $schemaVersionId,
         ])->assertCreated();

@@ -81,20 +81,51 @@ export function dateLong(iso: string): string {
   return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`
 }
 
-export function dateFull(iso: string): string {
+export function dateFull(iso: string, timeZone?: string): string {
+  if (timeZone) {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return ''
+    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, weekday: 'short', day: 'numeric', month: 'long' })
+    // Match existing output shape: «пн, 9 октября»
+    const parts = fmt.formatToParts(d)
+    const wd = parts.find((p) => p.type === 'weekday')?.value ?? ''
+    const day = parts.find((p) => p.type === 'day')?.value ?? ''
+    const month = parts.find((p) => p.type === 'month')?.value ?? ''
+    return `${wd}, ${day} ${month}`
+  }
   const d = new Date(iso)
   return `${WEEKDAYS[d.getDay()]}, ${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`
 }
 
 /** «25 декабря, 19:00» — дата + время (для таблиц заказов/сеансов). */
-export function dateTime(iso: string): string {
+export function dateTime(iso: string, timeZone?: string): string {
   if (!iso) return '—'
+  if (timeZone) {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return '—'
+    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', hour12: false })
+    const parts = fmt.formatToParts(d)
+    const day = parts.find((p) => p.type === 'day')?.value ?? ''
+    const month = parts.find((p) => p.type === 'month')?.value ?? ''
+    const hour = parts.find((p) => p.type === 'hour')?.value ?? ''
+    const minute = parts.find((p) => p.type === 'minute')?.value ?? ''
+    return `${day} ${month}, ${hour}:${minute}`
+  }
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return '—'
   return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-export function time(iso: string): string {
+export function time(iso: string, timeZone?: string): string {
+  if (timeZone) {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return ''
+    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false })
+    const parts = fmt.formatToParts(d)
+    const hour = parts.find((p) => p.type === 'hour')?.value ?? ''
+    const minute = parts.find((p) => p.type === 'minute')?.value ?? ''
+    return `${hour}:${minute}`
+  }
   const d = new Date(iso)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
@@ -138,16 +169,38 @@ function pad2(n: number): string {
 }
 
 /** «9 октября 2026» — дата с годом (библиотека файлов). Пустая → ''. */
-export function formatDate(iso: string | null | undefined): string {
+export function formatDate(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return ''
+  if (timeZone) {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return ''
+    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, day: 'numeric', month: 'long', year: 'numeric' })
+    const parts = fmt.formatToParts(d)
+    const day = parts.find((p) => p.type === 'day')?.value ?? ''
+    const month = parts.find((p) => p.type === 'month')?.value ?? ''
+    const year = parts.find((p) => p.type === 'year')?.value ?? ''
+    return `${day} ${month} ${year}`
+  }
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
   return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]} ${d.getFullYear()}`
 }
 
 /** «9 октября 2026, 19:30» — дата с годом и временем (карточка мероприятия). */
-export function formatDateTimeLong(iso: string | null | undefined): string {
+export function formatDateTimeLong(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '—'
+  if (timeZone) {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return '—'
+    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+    const parts = fmt.formatToParts(d)
+    const day = parts.find((p) => p.type === 'day')?.value ?? ''
+    const month = parts.find((p) => p.type === 'month')?.value ?? ''
+    const year = parts.find((p) => p.type === 'year')?.value ?? ''
+    const hour = parts.find((p) => p.type === 'hour')?.value ?? ''
+    const minute = parts.find((p) => p.type === 'minute')?.value ?? ''
+    return `${day} ${month} ${year}, ${hour}:${minute}`
+  }
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return '—'
   return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]} ${d.getFullYear()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`

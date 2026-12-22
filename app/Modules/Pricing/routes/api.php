@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
+use Nabilet\Modules\Pricing\Http\Controllers\PriceTemplateController;
 use Nabilet\Modules\Pricing\Http\Controllers\PromoCodeController;
 
 // Подключается централизованно из routes/api.php — префикс /api/v1 уже задан
@@ -40,4 +41,14 @@ Route::prefix('promo-codes')->group(function (): void {
         Route::delete('/{promoCode}', [PromoCodeController::class, 'destroy'])
             ->where('promoCode', '[0-9A-Za-z]+');
     });
+});
+
+// Тарифные шаблоны: сохраняемый набор цен рядов/зон для повторного применения.
+Route::prefix('price-templates')->middleware(['auth:api', 'admin'])->group(function (): void {
+    Route::get('/', [PriceTemplateController::class, 'index']);
+    Route::post('/', [PriceTemplateController::class, 'store']);
+    Route::post('/{template}/apply', [PriceTemplateController::class, 'apply'])
+        ->where('template', '[0-9A-Za-z]+');
+    Route::delete('/{template}', [PriceTemplateController::class, 'destroy'])
+        ->where('template', '[0-9A-Za-z]+');
 });
