@@ -44,11 +44,11 @@ const chosen = computed(() => {
     const found = catalog.events.find((e) => e.id === eventId.value || e.slug === eventId.value)
     if (found) {
       const startsAt = found.sessions?.[0]?.startsAt ?? found.sessions?.[0]?.starts_at ?? ''
-      return { event: found, startsAt }
+      return { event: found, startsAt, timezone: found.timezone ?? found.sessions?.[0]?.timezone ?? undefined }
     }
   }
   const next = catalog.nextSession
-  if (next) return { event: next.event, startsAt: next.startsAt }
+  if (next) return { event: next.event, startsAt: next.startsAt, timezone: next.event.timezone ?? undefined }
   return null
 })
 
@@ -112,7 +112,7 @@ function open(): void {
           {{ chosen.event.title }}
         </p>
         <p v-if="chosen?.startsAt" class="mt-0.5 text-sm text-muted">
-          {{ dateFull(chosen.startsAt) }} · {{ time(chosen.startsAt) }}
+          {{ dateFull(chosen.startsAt, chosen.timezone) }} · {{ time(chosen.startsAt, chosen.timezone) }}
         </p>
       </div>
 

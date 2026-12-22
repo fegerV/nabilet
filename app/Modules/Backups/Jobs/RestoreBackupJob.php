@@ -24,11 +24,15 @@ use Nabilet\Modules\Backups\Services\BackupRestoreStatus;
  * На время деструктивной фазы включается режим обслуживания, чтобы продажи и
  * webhook'и не писали в БД во время её замены.
  *
- * До первой записи: общий лок с обновлениями, проверка возможностей хостинга
- * и проверенная страховочная копия БД. Журнал и статус лежат на диске в
- * `storage/framework/backups`, то есть переживают накат БД и перезапуск
- * воркера. Если сбой случился после наката, но до конца замены файлов,
- * БД откатывается из страховочной копии.
+ * Порядок важен: СНАЧАЛА захватывается общий эксклюзивный лок с обновлениями,
+ * и только под ним читается журнал, начинается статус и идёт восстановление.
+ * Параллельное задание, не получившее лок, не меняет статус активного
+ * восстановления и ничего не пишет на диск — оно только пишет в лог.
+ *
+ * До первой записи: проверка возможностей хостинга и проверенная страховочная
+ * копия БД. Журнал и статус лежат на диске в `storage/framework/backups`, то
+ * есть переживают накат БД и перезапуск воркера. Если сбой случился после
+ * наката, но до конца замены файлов, БД откатывается из страховочной копии.
  *
  * Безопасность: при ошибке без успешного отката режим обслуживания ОСТАЁТСЯ
  * включённым — система не должна работать на возможно несогласованных данных.
@@ -54,6 +58,32 @@ final class RestoreBackupJob implements ShouldQueue
         BackupRestoreStatus $status,
         BackupRestoreGuard $guard,
     ): void {
+        // Весь жизненный цикл — под общим локом. `null` означает, что лок занят
+        // обновлением или другим восстановлением: статус и журнал не трогаем,
+        // чтобы не перезаписать состояние активной операции.
+        $outcome = $guard->runExclusive(function () use ($service, $status, $guard): array {
+            return $this->runLocked($service, $status, $guard);
+        });
+
+        if ($outcome === null) {
+            Log::warning('Restore skipped: global lock is busy', [
+                'file' => $this->file,
+                'target' => $this->target,
+                'user_id' => $this->userId,
+            ]);
+        }
+    }
+
+    /**
+     * Восстановление под уже захваченным общим локом.
+     *
+     * @return array{ok: bool, maintenance: bool}
+     */
+    private function runLocked(
+        BackupRestoreService $service,
+        BackupRestoreStatus $status,
+        BackupRestoreGuard $guard,
+    ): array {
         $stages = $this->stages();
         $needsDatabase = $this->target !== 'files';
 
@@ -70,13 +100,14 @@ final class RestoreBackupJob implements ShouldQueue
                 $resumeFiles = true;
                 $runId = (string) ($journal['run_id'] ?? $runId);
             } elseif ($dbState === 'running' || $dbState === 'failed') {
+                $reason = 'Предыдущее восстановление прервано во время наката базы. Повторный автоматический накат запрещён.';
+                $guard->finishJournal(false, null, $reason);
                 $status->begin($this->file, $this->target, $stages);
-                $status->finish(false, [
-                    'error' => 'Предыдущее восстановление прервано во время наката базы. Повторный автоматический накат запрещён.',
+                $status->fail($reason, [
                     'next_action' => 'Проверьте состояние базы и страховочную копию в журнале восстановления, затем запустите восстановление вручную.',
                 ]);
 
-                return;
+                return ['ok' => false, 'maintenance' => false];
             }
         }
 
@@ -89,141 +120,122 @@ final class RestoreBackupJob implements ShouldQueue
             'resume_files' => $resumeFiles,
         ]);
 
-        // Общий лок с обновлениями: обновление и восстановление не должны
-        // менять данные одновременно; он же защищает от двойного клика.
-        $outcome = $guard->runExclusive(function () use (
-            $service, $status, $guard, $needsDatabase, $resumeFiles, $runId,
-        ): array {
-            $guard->beginJournal($runId, $this->file, $this->target, ['resume_files' => $resumeFiles]);
+        $guard->beginJournal($runId, $this->file, $this->target, ['resume_files' => $resumeFiles]);
 
-            $preflight = $guard->preflight($needsDatabase && ! $resumeFiles);
-            $failedChecks = array_values(array_filter($preflight['checks'], static fn (array $c): bool => ! $c['ok']));
-            if ($preflight['ok'] !== true) {
-                $reason = 'Предполётная проверка не пройдена: ' . implode('; ', array_map(
-                    static fn (array $c): string => $c['name'] . ' (' . $c['detail'] . ')',
-                    $failedChecks,
-                ));
+        $preflight = $guard->preflight($needsDatabase && ! $resumeFiles);
+        $failedChecks = array_values(array_filter($preflight['checks'], static fn (array $c): bool => ! $c['ok']));
+        if ($preflight['ok'] !== true) {
+            $reason = 'Предполётная проверка не пройдена: ' . implode('; ', array_map(
+                static fn (array $c): string => $c['name'] . ' (' . $c['detail'] . ')',
+                $failedChecks,
+            ));
+            $guard->finishJournal(false, null, $reason);
+            $status->fail($reason, [
+                'next_action' => 'Устраните причину (PHP CLI, mysql/mysqldump, место на диске) и повторите восстановление.',
+            ]);
+
+            return ['ok' => false, 'maintenance' => false];
+        }
+
+        // Страховочная копия создаётся ДО первой записи и проверяется.
+        $safety = null;
+        if ($needsDatabase && ! $resumeFiles) {
+            try {
+                $safety = $guard->createSafetyDump($runId);
+                $guard->markStage('safety', 'done', 'страховочная копия БД проверена');
+            } catch (\Throwable $e) {
+                $reason = 'Страховочная копия базы не создана, восстановление не начиналось: ' . $e->getMessage();
                 $guard->finishJournal(false, null, $reason);
-                $status->finish(false, [
-                    'error' => $reason,
-                    'next_action' => 'Устраните причину (PHP CLI, mysql/mysqldump, место на диске) и повторите восстановление.',
+                $status->fail($reason, [
+                    'next_action' => 'Проверьте mysqldump и свободное место на диске, затем повторите.',
                 ]);
 
                 return ['ok' => false, 'maintenance' => false];
             }
+        }
 
-            // Страховочная копия создаётся ДО первой записи и проверяется.
-            $safety = null;
-            if ($needsDatabase && ! $resumeFiles) {
-                try {
-                    $safety = $guard->createSafetyDump($runId);
-                    $guard->markStage('safety', 'done', 'страховочная копия БД проверена');
-                } catch (\Throwable $e) {
-                    $reason = 'Страховочная копия базы не создана, восстановление не начиналось: ' . $e->getMessage();
-                    $guard->finishJournal(false, null, $reason);
-                    $status->finish(false, [
-                        'error' => $reason,
-                        'next_action' => 'Проверьте mysqldump и свободное место на диске, затем повторите.',
-                    ]);
+        /** @var MaintenanceMode $maintenance */
+        $maintenance = app(MaintenanceMode::class);
+        $maintenance->activate([
+            'secret' => bin2hex(random_bytes(32)),
+            'time' => time(),
+            'message' => 'Восстановление из резервной копии. Пожалуйста, подождите.',
+            'retry' => 30,
+        ]);
 
-                    return ['ok' => false, 'maintenance' => false];
-                }
+        $dbWritten = $resumeFiles;
+        $filesWritten = false;
+        $report = static function (string $stage, int $percent, string $state, string $detail = '')
+            use ($status, $guard, &$dbWritten, &$filesWritten): void {
+            if ($stage === BackupRestoreStatus::STAGE_DATABASE && $state === 'running') {
+                $dbWritten = true;
+            }
+            if ($stage === BackupRestoreStatus::STAGE_FILES && $state === 'running') {
+                $filesWritten = true;
+            }
+            $guard->markStage($stage, $state, $detail);
+            $status->progress($stage, $state, $percent, $detail);
+        };
+
+        try {
+            $result = $service->restore(
+                $this->file,
+                $resumeFiles ? 'files' : $this->target,
+                $report,
+            );
+
+            $status->progress(BackupRestoreStatus::STAGE_CACHE, 'running', 0, 'Очистка кешей');
+            foreach (['cache:clear', 'config:clear', 'route:clear', 'view:clear'] as $command) {
+                Artisan::call($command);
+            }
+            $status->progress(BackupRestoreStatus::STAGE_CACHE, 'done', 100, 'Кеши сброшены');
+        } catch (\Throwable $e) {
+            $lastError = $e->getMessage();
+            $rollback = 'not_needed';
+            if ($dbWritten && $safety !== null) {
+                $rollback = $guard->rollbackDatabase($safety['path']) ? 'ok' : 'failed';
             }
 
-            /** @var MaintenanceMode $maintenance */
-            $maintenance = app(MaintenanceMode::class);
-            $maintenance->activate([
-                'secret' => bin2hex(random_bytes(32)),
-                'time' => time(),
-                'message' => 'Восстановление из резервной копии. Пожалуйста, подождите.',
-                'retry' => 30,
-            ]);
-
-            $dbWritten = $resumeFiles;
-            $filesWritten = false;
-            $lastError = '';
-            $report = static function (string $stage, int $percent, string $state, string $detail = '')
-                use ($status, $guard, &$dbWritten, &$filesWritten): void {
-                if ($stage === BackupRestoreStatus::STAGE_DATABASE && $state === 'running') {
-                    $dbWritten = true;
-                }
-                if ($stage === BackupRestoreStatus::STAGE_FILES && $state === 'running') {
-                    $filesWritten = true;
-                }
-                $guard->markStage($stage, $state, $detail);
-                $status->progress($stage, $state, $percent, $detail);
-            };
-
-            try {
-                $result = $service->restore(
-                    $this->file,
-                    $resumeFiles ? 'files' : $this->target,
-                    $report,
-                );
-
-                $status->progress(BackupRestoreStatus::STAGE_CACHE, 'running', 0, 'Очистка кешей');
-                foreach (['cache:clear', 'config:clear', 'route:clear', 'view:clear'] as $command) {
-                    Artisan::call($command);
-                }
-                $status->progress(BackupRestoreStatus::STAGE_CACHE, 'done', 100, 'Кеши сброшены');
-            } catch (\Throwable $e) {
-                $lastError = $e->getMessage();
-                $rollback = 'not_needed';
-                if ($dbWritten && $safety !== null) {
-                    $rollback = $guard->rollbackDatabase($safety['path']) ? 'ok' : 'failed';
-                }
-
-                Log::error('Restore failed', [
-                    'file' => $this->file,
-                    'target' => $this->target,
-                    'exception' => $lastError,
-                    'rollback' => $rollback,
-                ]);
-                $guard->finishJournal(false, $safety, $lastError . '; rollback=' . $rollback);
-
-                // Откат вернул согласованное состояние и файлы не трогались —
-                // можно снять обслуживание. Иначе оставляем паузу и даём действие.
-                $maintenanceOff = $rollback === 'ok' && ! $filesWritten;
-                if ($maintenanceOff) {
-                    $maintenance->deactivate();
-                }
-                $status->finish(false, [
-                    'error' => $lastError,
-                    'rollback' => $rollback,
-                    'safety_backup' => $safety['name'] ?? null,
-                    'next_action' => $maintenanceOff
-                        ? 'База возвращена к состоянию до восстановления. Повторите операцию с другой копией.'
-                        : 'Сайт остался в режиме обслуживания. Проверьте журнал и страховочную копию, затем снимите обслуживание или повторите восстановление.',
-                ]);
-
-                return ['ok' => false, 'maintenance' => ! $maintenanceOff];
-            }
-
-            $maintenance->deactivate();
-            $guard->finishJournal(true, $safety);
-            $status->finish(true, $result + [
-                'safety_backup' => $safety['name'] ?? null,
-                'verification' => 'restore_completed_and_verified',
-            ]);
-            Log::channel('security')->info('Restore finished', [
+            Log::error('Restore failed', [
                 'file' => $this->file,
                 'target' => $this->target,
-                'user_id' => $this->userId,
-                'run_id' => $runId,
-                'result' => $result,
+                'exception' => $lastError,
+                'rollback' => $rollback,
+            ]);
+            $guard->finishJournal(false, $safety, $lastError . '; rollback=' . $rollback);
+
+            // Откат вернул согласованное состояние и файлы не трогались —
+            // можно снять обслуживание. Иначе оставляем паузу и даём действие.
+            $maintenanceOff = $rollback === 'ok' && ! $filesWritten;
+            if ($maintenanceOff) {
+                $maintenance->deactivate();
+            }
+            $status->fail($lastError, [
+                'rollback' => $rollback,
+                'safety_backup' => $safety['name'] ?? null,
+                'next_action' => $maintenanceOff
+                    ? 'База возвращена к состоянию до восстановления. Повторите операцию с другой копией.'
+                    : 'Сайт остался в режиме обслуживания. Проверьте журнал и страховочную копию, затем снимите обслуживание или повторите восстановление.',
             ]);
 
-            return ['ok' => true, 'maintenance' => false];
-        });
-
-        if ($outcome === null) {
-            // Лок занят обновлением или параллельным восстановлением.
-            $status->finish(false, [
-                'error' => 'Одновременно выполняется обновление или другое восстановление.',
-                'next_action' => 'Дождитесь завершения текущей операции и повторите.',
-            ]);
-            Log::warning('Restore skipped: global lock is busy', ['file' => $this->file]);
+            return ['ok' => false, 'maintenance' => ! $maintenanceOff];
         }
+
+        $maintenance->deactivate();
+        $guard->finishJournal(true, $safety);
+        $status->finish(true, $result + [
+            'safety_backup' => $safety['name'] ?? null,
+            'verification' => 'restore_completed_and_verified',
+        ]);
+        Log::channel('security')->info('Restore finished', [
+            'file' => $this->file,
+            'target' => $this->target,
+            'user_id' => $this->userId,
+            'run_id' => $runId,
+            'result' => $result,
+        ]);
+
+        return ['ok' => true, 'maintenance' => false];
     }
 
     /** @return list<array{string, string}> */

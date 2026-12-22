@@ -39,6 +39,9 @@ jobs:
           coverage: none
           tools: none
 
+      - name: No secrets in tracked files
+        run: php tools/verify-secrets.php
+
       - name: Syntax lint
         run: php tools/lint.php
 

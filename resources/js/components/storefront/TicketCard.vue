@@ -154,7 +154,7 @@ const qrCaption = computed(
 
           <p class="mt-3 flex items-center gap-1.5 text-sm text-content">
             <span aria-hidden="true" class="text-brand-400">◷</span>
-            <template v-if="ticket.sessionAt">{{ dateFull(ticket.sessionAt) }}, {{ time(ticket.sessionAt) }}</template>
+            <template v-if="ticket.sessionAt">{{ dateFull(ticket.sessionAt, ticket.timezone ?? undefined) }}, {{ time(ticket.sessionAt, ticket.timezone ?? undefined) }}</template>
             <template v-else>Дата и время не указаны</template>
           </p>
         </div>

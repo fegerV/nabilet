@@ -17,6 +17,7 @@ interface RawTicket {
   eventTitle: string
   venue: string
   sessionAt: string | null
+  timezone?: string | null
   sector: string
   row: number
   seat: number
@@ -41,6 +42,7 @@ function normalize(raw: RawTicket): TicketCard {
     eventTitle: raw.eventTitle,
     venue: raw.venue,
     sessionAt: raw.sessionAt ?? '',
+    timezone: raw.timezone ?? null,
     sector: raw.sector,
     row: Number(raw.row) || 0,
     seat: Number(raw.seat) || 0,

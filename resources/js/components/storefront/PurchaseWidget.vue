@@ -78,6 +78,8 @@ const props = defineProps<{
   sessions: WidgetSession[]
   /** Активный сеанс (v-model). */
   sessionId: string
+  /** Часовой пояс мероприятия — контекст показа местного времени. */
+  timezone?: string
 }>()
 
 const emit = defineEmits<{ 'update:sessionId': [id: string] }>()
@@ -324,9 +326,9 @@ async function signOut(): Promise<void> {
         ]"
         @click="switchTo(String(session.id))"
       >
-        <span class="block font-medium">{{ dateFull(startsAtOf(session)) }}</span>
+        <span class="block font-medium">{{ dateFull(startsAtOf(session), timezone) }}</span>
         <span class="mt-0.5 block text-xs">
-          {{ time(startsAtOf(session)) }} ·
+          {{ time(startsAtOf(session), timezone) }} ·
           {{ availableOf(session) === 0 ? 'нет мест' : seatsLabel(availableOf(session)) }}
         </span>
       </button>

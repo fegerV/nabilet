@@ -25,7 +25,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { plural, rowsLabel, seatsLabel, ticketsLabel, formatDate, formatDateTimeLong, formatMonthYear, formatDateTimeShort, humanSize } from '@/lib/format'
+import { plural, rowsLabel, seatsLabel, ticketsLabel, dateFull, dateTime, time, formatDate, formatDateTimeLong, formatMonthYear, formatDateTimeShort, humanSize } from '@/lib/format'
 
 describe('plural', () => {
   /**
@@ -215,6 +215,46 @@ describe('один владелец склонения', () => {
     it('formatDateTimeShort — «09.10.2026, 19:30»', () => {
       expect(formatDateTimeShort(ISO)).toBe('09.10.2026, 19:30')
       expect(formatDateTimeShort('')).toBe('—')
+    })
+
+    it('хранит настенное время мероприятия и не сдвигает его в пояс браузера или сервера', () => {
+      // API отдаёт местное время с поясом сервера (+03:00), а мероприятие может
+      // быть в другом поясе. Показ должен остаться 19:30 в любом случае.
+      const stored = '2026-10-09T19:30:00+03:00'
+      expect(dateFull(stored, 'Europe/Moscow')).toBe('пт, 9 октября')
+      expect(dateFull(stored, 'Asia/Yekaterinburg')).toBe('пт, 9 октября')
+      expect(dateTime(stored, 'Asia/Yekaterinburg')).toBe('9 октября, 19:30')
+      expect(time(stored, 'Europe/Moscow')).toBe('19:30')
+      expect(time(stored, 'Asia/Yekaterinburg')).toBe('19:30')
+      expect(formatDate(stored, 'Asia/Yekaterinburg')).toBe('9 октября 2026')
+      expect(formatDateTimeLong(stored, 'Europe/Moscow')).toBe('9 октября 2026, 19:30')
+      expect(formatDateTimeLong(stored, 'Asia/Yekaterinburg')).toBe('9 октября 2026, 19:30')
+      expect(formatMonthYear(stored, 'UTC')).toBe('октябрь 2026')
+      expect(formatDateTimeShort(stored, 'Asia/Yekaterinburg')).toBe('09.10.2026, 19:30')
+    })
+
+    it('истинный UTC-момент переводится в часовой пояс мероприятия', () => {
+      // Строка с Z — UTC-момент; пояс мероприятия определяет показ.
+      const instant = '2026-10-09T16:30:00Z'
+      expect(time(instant, 'UTC')).toBe('16:30')
+      expect(time(instant, 'Europe/Moscow')).toBe('19:30')
+      expect(time(instant, 'Asia/Yekaterinburg')).toBe('21:30')
+      expect(formatDateTimeLong(instant, 'Europe/Moscow')).toBe('9 октября 2026, 19:30')
+      expect(formatDateTimeLong(instant, 'Asia/Yekaterinburg')).toBe('9 октября 2026, 21:30')
+      expect(formatDate(instant, 'UTC')).toBe('9 октября 2026')
+      expect(formatMonthYear(instant, 'Asia/Yekaterinburg')).toBe('октябрь 2026')
+      expect(formatDateTimeShort(instant, 'Europe/Moscow')).toBe('09.10.2026, 19:30')
+      expect(dateTime(instant, 'Asia/Yekaterinburg')).toBe('9 октября, 21:30')
+      // Без пояса момент остаётся UTC, а не поясом браузера.
+      expect(time(instant)).toBe('16:30')
+      expect(formatDateTimeLong(instant)).toBe('9 октября 2026, 16:30')
+    })
+
+    it('пояс мероприятия по умолчанию не зависит от локального пояса раннера', () => {
+      // Полночь по UTC в Якутске — уже следующие сутки; граница суток важна.
+      expect(dateFull('2026-12-31T20:00:00Z', 'Asia/Yakutsk')).toBe('пт, 1 января')
+      expect(formatDate('2026-12-31T20:00:00Z', 'Asia/Yakutsk')).toBe('1 января 2027')
+      expect(formatDateTimeShort('2026-12-31T20:00:00Z', 'Europe/Moscow')).toBe('31.12.2026, 23:00')
     })
 
     it('нигде больше нет разбросанных форматтеров дат', () => {

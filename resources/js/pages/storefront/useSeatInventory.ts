@@ -84,6 +84,7 @@ export function useSeatInventory() {
   /* Событие и сессия приходят из API (передаём через query от EventPage). */
   const eventTitle = ref('Мероприятие')
   const sessionStartsAt = ref('')
+  const sessionTimeZone = ref<string | undefined>(undefined)
   const sessionHall = ref('')
   /**
    * Площадка сеанса. Раньше в подписи был только зал («Основной зал»), а это
@@ -130,8 +131,9 @@ export function useSeatInventory() {
     try {
       const { data } = await get<{
         title?: string
+        timezone?: string | null
         venue?: { name?: string; city?: string } | string | null
-        sessions?: Array<{ id: string; starts_at?: string; hall?: string }>
+        sessions?: Array<{ id: string; starts_at?: string; timezone?: string | null; hall?: string }>
       }>(`/events/by-slug/${encodeURIComponent(slug)}`)
 
       const ev = data.sessions ?? []
@@ -139,6 +141,7 @@ export function useSeatInventory() {
 
       eventTitle.value = data.title ?? eventTitle.value
       sessionStartsAt.value = s?.starts_at ?? ''
+      sessionTimeZone.value = s?.timezone ?? data.timezone ?? undefined
       sessionHall.value = s?.hall ?? ''
 
       const venue = data.venue
@@ -154,7 +157,7 @@ export function useSeatInventory() {
   const sessionLabel = computed(() => {
     const where = [sessionVenue.value, sessionHall.value].filter(Boolean).join(', ')
     const when = sessionStartsAt.value
-      ? `${dateFull(sessionStartsAt.value)}, ${time(sessionStartsAt.value)}`
+      ? `${dateFull(sessionStartsAt.value, sessionTimeZone.value)}, ${time(sessionStartsAt.value, sessionTimeZone.value)}`
       : ''
     return [where, when].filter(Boolean).join(' · ')
   })
@@ -249,6 +252,7 @@ export function useSeatInventory() {
     stageSide,
     eventTitle,
     sessionStartsAt,
+    sessionTimeZone,
     sessionHall,
     sessionVenue,
     sessionVenueCity,

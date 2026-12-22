@@ -47,6 +47,7 @@ interface SessionItem {
   id: string
   starts_at?: string
   startsAt?: string
+  timezone?: string | null
   hall?: string
   hall_name?: string
   available_seats?: number
@@ -73,6 +74,7 @@ interface EventDetail {
   organization?: { name?: string } | null
   venue?: { name?: string; city?: string } | null
   price_from_minor?: number
+  timezone?: string | null
   /** Дополнительные фото и видео: приходят в этом же ответе, см. showBySlug. */
   gallery?: GalleryItem[]
   /**
@@ -476,7 +478,7 @@ const widgetSessions = computed<WidgetSession[]>(() =>
           <p class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
             <span v-if="activeSession" class="flex items-center gap-1.5">
               <span class="text-brand-400" aria-hidden="true">◷</span>
-              {{ dateFull(startsAtOf(activeSession)) }}, {{ time(startsAtOf(activeSession)) }}
+              {{ dateFull(startsAtOf(activeSession), event?.timezone ?? undefined) }}, {{ time(startsAtOf(activeSession), event?.timezone ?? undefined) }}
             </span>
             <span v-if="event.venue?.name" class="flex items-center gap-1.5">
               <span class="text-brand-400" aria-hidden="true">⌖</span>
@@ -527,7 +529,7 @@ const widgetSessions = computed<WidgetSession[]>(() =>
         снова упиралась бы в ширину колонки.
       -->
       <div class="mt-8">
-        <PurchaseWidget v-model:session-id="activeSessionId" :sessions="widgetSessions" />
+        <PurchaseWidget v-model:session-id="activeSessionId" :sessions="widgetSessions" :timezone="event?.timezone ?? undefined" />
       </div>
 
       <!--

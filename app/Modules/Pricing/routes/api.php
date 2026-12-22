@@ -47,6 +47,7 @@ Route::prefix('promo-codes')->group(function (): void {
 Route::prefix('price-templates')->middleware(['auth:api', 'admin'])->group(function (): void {
     Route::get('/', [PriceTemplateController::class, 'index']);
     Route::post('/', [PriceTemplateController::class, 'store']);
+    Route::post('/copy', [PriceTemplateController::class, 'copy']);
     Route::post('/{template}/apply', [PriceTemplateController::class, 'apply'])
         ->where('template', '[0-9A-Za-z]+');
     Route::delete('/{template}', [PriceTemplateController::class, 'destroy'])
