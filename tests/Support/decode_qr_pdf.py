@@ -16,12 +16,20 @@ except ImportError:
 doc = fitz.open(sys.argv[1])
 if doc.page_count == 0:
     sys.exit(4)
-pix = doc[0].get_pixmap(matrix=fitz.Matrix(3, 3), alpha=False)
-raw = numpy.frombuffer(pix.samples, dtype='uint8').reshape(pix.height, pix.width, pix.n)
-image = cv2.cvtColor(raw[:, :, :3], cv2.COLOR_RGB2BGR)
-if image is None:
-    sys.exit(5)
-decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(image)
+
+# OpenCV QRCodeDetector чувствителен к размеру модуля после растеризации:
+# на 3x код может не находиться, а на 6x тот же PDF читается. Пробуем
+# несколько масштабов, но всегда декодируем именно отрисованную страницу.
+decoded = ''
+for scale in (3, 4, 5, 6):
+    pix = doc[0].get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    raw = numpy.frombuffer(pix.samples, dtype='uint8').reshape(pix.height, pix.width, pix.n)
+    image = cv2.cvtColor(raw[:, :, :3], cv2.COLOR_RGB2BGR)
+    if image is None:
+        sys.exit(5)
+    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(image)
+    if decoded:
+        break
 if not decoded:
     sys.exit(6)
 sys.stdout.write(decoded)
