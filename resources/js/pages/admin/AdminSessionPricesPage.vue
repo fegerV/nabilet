@@ -64,6 +64,24 @@ interface RowEntry {
 const sessionId = computed(() => props.sessionId ?? Number(route.params.id))
 const session = ref<ApiSession | null>(null)
 const rows = ref<RowEntry[]>([])
+
+/* ── Копирование цен из другого сеанса этого же мероприятия ───────────── */
+interface SessionOption {
+  id: number
+  starts_at: string
+  hall?: { name?: string } | null
+}
+const availableSessions = ref<SessionOption[]>([])
+
+function unwrapList<T>(payload: unknown): T[] {
+  if (Array.isArray(payload)) return payload as T[]
+  const inner = (payload as { data?: unknown } | null)?.data
+  return Array.isArray(inner) ? (inner as T[]) : []
+}
+const copySourceSessionId = ref('')
+const copyingPrices = ref(false)
+const copyError = ref<string | null>(null)
+const copyNotice = ref<string | null>(null)
 const inventory = ref<InventoryItem[]>([])
 const loading = ref(true)
 const loadError = ref<string | null>(null)
@@ -177,6 +195,9 @@ const estimatedRevenueMinor = computed(() =>
   }, 0),
 )
 
+const globalMinPrice = computed(() => (rows.value.length ? Math.min(...rows.value.map((r) => r.currentMinor)) : 0))
+const globalMaxPrice = computed(() => (rows.value.length ? Math.max(...rows.value.map((r) => r.currentMinor)) : 0))
+
 async function applySelected(): Promise<void> {
   if (saving.value || selectedRows.value.size === 0) return
   const minor = toMinor(bulkPriceRub.value)
@@ -230,6 +251,7 @@ async function load(): Promise<void> {
     // sesRes.data уже является сеансом.
     session.value = sesRes.data
     inventory.value = (inv.items ?? []) as InventoryItem[]
+    void loadAvailableSessions()
 
     // Группировка мест по рядам / стоячим зонам.
     //
@@ -366,6 +388,64 @@ async function apply(): Promise<void> {
 /** Быстрое заполнение всех полей текущими ценами (чтобы править от них). */
 function fillCurrent(): void {
   for (const r of rows.value) r.priceRub = String(minorToRub(r.currentMinor))
+}
+
+/* ── Копирование цен из другого сеанса ─────────────────────────────────── */
+async function loadAvailableSessions(): Promise<void> {
+  const ev = session.value?.event_id
+  if (!ev) return
+  try {
+    const res = await get<unknown>(`/sessions?event_id=${ev}&per_page=100`)
+    const list = unwrapList<SessionOption>((res as { data: unknown }).data)
+    availableSessions.value = list.filter((s) => s.id !== sessionId.value)
+    if (!availableSessions.value.some((s) => String(s.id) === copySourceSessionId.value)) {
+      copySourceSessionId.value = availableSessions.value[0] ? String(availableSessions.value[0].id) : ''
+    }
+  } catch {
+    availableSessions.value = []
+  }
+}
+
+async function copyPricesFromSession(): Promise<void> {
+  if (!copySourceSessionId.value || copyingPrices.value) return
+  copyingPrices.value = true
+  copyError.value = null
+  copyNotice.value = null
+  try {
+    const srcInv = await fetchInventory(Number(copySourceSessionId.value))
+    const items = (srcInv.items ?? []) as InventoryItem[]
+    // Собираем цену по ряду/стоячей зоне из исходного сеанса.
+    const byKey = new Map<string, number>()
+    for (const it of items) {
+      const isStanding = it.type === 'standing' || it.standing_zone_id != null
+      const keyId = isStanding ? Number(it.standing_zone_id ?? 0) : Number(it.seat?.row_id ?? 0)
+      if (!keyId) continue
+      const k = `${isStanding ? 'z' : 'r'}${keyId}`
+      if (!byKey.has(k)) byKey.set(k, Number(it.price_amount ?? 0))
+    }
+    const payloadRows = rows.value
+      .map((r) => {
+        const k = `${r.kind === 'standing' ? 'z' : 'r'}${r.id}`
+        const price = byKey.get(k)
+        if (price === undefined) return null
+        return {
+          ...(r.kind === 'standing' ? { standing_zone_id: r.id } : { row_id: r.id }),
+          price_amount: price,
+        }
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+    if (payloadRows.length === 0) {
+      copyError.value = 'В исходном сеансе нет совпадающих рядов.'
+      return
+    }
+    await send(`/inventory/sessions/${sessionId.value}/prices`, 'PATCH', { rows: payloadRows, session_only: true })
+    copyNotice.value = `Скопировано цен: ${payloadRows.length}.`
+    await load()
+  } catch (e) {
+    copyError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    copyingPrices.value = false
+  }
 }
 
 /* ── Тарифные шаблоны ─────────────────────────────────────────────────
@@ -523,6 +603,21 @@ onMounted(() => { void load(); void loadTemplates() })
         <p v-if="templateNotice" class="text-xs text-mint-400">{{ templateNotice }}</p>
       </div>
 
+      <!-- Копирование цен из другого сеанса этого же мероприятия. -->
+      <div v-if="availableSessions.length > 0" class="space-y-2 rounded-xl bg-surface-2/60 px-3.5 py-3">
+        <div class="text-sm font-medium text-content">Копировать цены из другого сеанса</div>
+        <div class="flex flex-wrap items-end gap-2">
+          <div class="min-w-[220px] flex-1">
+            <NSelect v-model="copySourceSessionId" label="Исходный сеанс" :options="availableSessions.map((s) => ({ value: String(s.id), label: `#${s.id} · ${s.starts_at}${s.hall?.name ? ' · ' + s.hall.name : ''}` }))" />
+          </div>
+          <NButton type="button" variant="secondary" :loading="copyingPrices" @click="copyPricesFromSession">
+            Скопировать цены
+          </NButton>
+        </div>
+        <p v-if="copyError" class="text-xs text-rose-400">{{ copyError }}</p>
+        <p v-if="copyNotice" class="text-xs text-mint-400">{{ copyNotice }}</p>
+      </div>
+
       <!-- Визуальный редактор цен: карта зала, выделение рядов, массовое назначение. -->
       <div v-if="seatItems.length > 0 || standingItems.length > 0" class="rounded-xl bg-surface-2/60 p-3">
         <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -579,7 +674,7 @@ onMounted(() => { void load(); void loadTemplates() })
         </div>
         <div v-if="visualError" class="mt-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">{{ visualError }}</div>
         <div class="mt-2 text-xs text-muted">
-          Выручка при текущих ценах: {{ money(estimatedRevenueMinor) }} · выделено рядов: {{ selectedRows.size }}
+          Выручка при текущих ценах: {{ money(estimatedRevenueMinor) }} · мин. цена: {{ money(globalMinPrice) }} · макс. цена: {{ money(globalMaxPrice) }} · выделено рядов: {{ selectedRows.size }}
         </div>
       </div>
 
