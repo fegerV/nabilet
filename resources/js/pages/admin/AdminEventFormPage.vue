@@ -679,6 +679,30 @@ const selectedHallPublicId = computed<string | null>(() => {
   return hall?.public_id ? String(hall.public_id) : null
 })
 
+/** Есть ли у выбранного зала опубликованная схема. null — не проверяли/нет зала. */
+const hallSchemaStatus = ref<'unknown' | 'published' | 'missing'>('unknown')
+const hallSchemaChecking = ref(false)
+
+async function checkHallSchema(publicId: string | null): Promise<void> {
+  if (!publicId) {
+    hallSchemaStatus.value = 'unknown'
+    return
+  }
+  hallSchemaChecking.value = true
+  try {
+    await get<unknown>(`/halls/${publicId}/schema`)
+    hallSchemaStatus.value = 'published'
+  } catch {
+    hallSchemaStatus.value = 'missing'
+  } finally {
+    hallSchemaChecking.value = false
+  }
+}
+
+watch(selectedHallPublicId, (pid) => {
+  void checkHallSchema(pid)
+}, { immediate: true })
+
 async function nextStep(): Promise<void> {
   if (saving.value) return
   if (!validate()) {
@@ -733,8 +757,14 @@ async function createPrimarySession(): Promise<void> {
     ui.notify('mint', 'Сеанс создан', 'Назначьте цены и переходите к билету.')
     goToStep(3)
   } catch (err) {
-    sessionFormError.value = err instanceof Error ? err.message : String(err)
-    error.value = sessionFormError.value
+    const msg = err instanceof Error ? err.message : String(err)
+    sessionFormError.value = msg
+    error.value = msg
+    // Структурированная ошибка отсутствующей/неопубликованной схемы: показываем
+    // предупреждение и ведём в конструктор, а не общее сообщение на английском.
+    if (err instanceof ApiError && err.details && (err.details as Record<string, unknown>).schema_version_id) {
+      hallSchemaStatus.value = 'missing'
+    }
   } finally {
     saving.value = false
   }
@@ -1346,6 +1376,18 @@ const publishedAtText = computed<string | null>(() => {
           </div>
 
           <NSelect v-model="sessionDraft.hall_id" label="Зал" :options="hallOptions" :disabled="!sessionDraft.venue_id || venueHasNoHalls" />
+
+          <div v-if="selectedHallPublicId && hallSchemaStatus === 'missing'" class="rounded-lg border border-sun-500/30 bg-sun-500/10 px-3 py-2 text-xs leading-relaxed text-sun-400">
+            У выбранного зала нет опубликованной схемы — без неё сеанс не создастся.
+            <button
+              type="button"
+              class="ml-1 underline font-medium"
+              @click="router.push(`/admin/halls/${selectedHallPublicId}/editor?return=${encodeURIComponent(route.fullPath)}`)"
+            >
+              Создать схему зала
+            </button>
+            — нарисуйте и опубликуйте её, затем вернитесь сюда: черновик мероприятия уже сохранён.
+          </div>
 
           <NSelect
             v-model="sessionDraft.schema_version_id"

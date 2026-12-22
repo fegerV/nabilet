@@ -16,7 +16,7 @@
  *     удаление сектора через отмену, а не «ой, сейчас перерисую».
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter, useRoute } from 'vue-router'
 import Konva from 'konva'
 import NButton from '@/components/ui/NButton.vue'
 import NInput from '@/components/ui/NInput.vue'
@@ -224,6 +224,7 @@ const lastSavedLabel = computed(() => {
 /* ── API-подключение: зал по publicId из роута ────────────────────── */
 
 const route = useRoute()
+const router = useRouter()
 /** publicId зала берём из пути /admin/halls/:publicId/editor. */
 const hallPublicId = ref<string | null>(null)
 /** id черновика на сервере (null — ещё не создан). */
@@ -1625,6 +1626,13 @@ function publish(): void {
         `Версия ${publishedNo} опубликована`,
         'Схема стала неизменяемой: правки создадут новую версию',
       )
+      // Возврат к мероприятию после публикации схемы (сценарий создания
+      // мероприятия без готовой схемы): черновик мероприятия уже сохранён,
+      // данные восстанавливаются из localStorage на странице мероприятия.
+      const returnUrl = route.query.return
+      if (typeof returnUrl === 'string' && returnUrl) {
+        setTimeout(() => router.push(returnUrl), 600)
+      }
     } catch (e) {
       autosave.value = 'error'
       autosaveErrorKind.value = 'network'
