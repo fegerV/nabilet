@@ -276,14 +276,53 @@ final class PriceTemplateTest extends TestCase
             'Копирование цен не должно менять сетку зала'
         );
 
-        // Новая версия схемы зала: новые id секторов/рядов/мест, те же названия
-        // и номера. Сопоставление должно идти по названию сектора и номеру ряда.
-        $schemaV2 = $this->qaCreatePublishedSchema($orgA, $fixture['venue_id'], $fixture['hall_id'], [
-            ['name' => 'Партер', 'code' => 'parter', 'price' => 1_500_000, 'from_row' => 1, 'to_row' => 8, 'seats_per_row' => 20],
-            ['name' => 'Балкон', 'code' => 'balcony', 'price' => 1_000_000, 'from_row' => 9, 'to_row' => 14, 'seats_per_row' => 20],
-            ['name' => 'Галёрка', 'code' => 'gallery', 'price' => 600_000, 'from_row' => 15, 'to_row' => 20, 'seats_per_row' => 20],
-        ]);
+        // Новая версия схемы зала через штатный HTTP-поток (черновик →
+        // публикация): новые id секторов/рядов/мест, те же названия и номера.
+        // Сопоставление должно идти по названию сектора и номеру ряда.
+        $sectorsV2 = [];
+        $zones = [
+            ['name' => 'Партер', 'code' => 'parter', 'price' => 1_500_000, 'from_row' => 1, 'to_row' => 8],
+            ['name' => 'Балкон', 'code' => 'balcony', 'price' => 1_000_000, 'from_row' => 9, 'to_row' => 14],
+            ['name' => 'Галёрка', 'code' => 'gallery', 'price' => 600_000, 'from_row' => 15, 'to_row' => 20],
+        ];
+        foreach ($zones as $sectorIndex => $zone) {
+            $seats = [];
+            for ($row = $zone['from_row']; $row <= $zone['to_row']; $row++) {
+                for ($number = 1; $number <= 20; $number++) {
+                    $seats[] = [
+                        'id' => 'v2-' . $sectorIndex . '-' . $row . '-' . $number,
+                        'row' => $row,
+                        'number' => $number,
+                        'x' => ($number - 1) * 24,
+                        'y' => ($row - $zone['from_row']) * 24,
+                    ];
+                }
+            }
+            $sectorsV2[] = [
+                'name' => $zone['name'],
+                'code' => $zone['code'],
+                'type' => 'seated',
+                'x' => 0,
+                'y' => $sectorIndex * 300,
+                'width' => 900,
+                'height' => 300,
+                'priceMinor' => $zone['price'],
+                'seats' => $seats,
+            ];
+        }
+        $hallPublicId = (string) DB::table('halls')->where('id', $fixture['hall_id'])->value('public_id');
+        $draftV2 = $this->postJson("/api/v1/halls/{$hallPublicId}/schema-versions/draft", [
+            'payload' => [
+                'canvas' => ['width' => 1200, 'height' => 900],
+                'sectors' => $sectorsV2,
+                'staticObjects' => [],
+            ],
+        ])->assertSuccessful();
+        $schemaV2 = (int) $draftV2->json('data.id');
         self::assertNotSame($fixture['schema_version_id'], $schemaV2);
+        $this->postJson("/api/v1/halls/{$hallPublicId}/schema-versions/{$schemaV2}/publish", [
+            'base_revision' => 1,
+        ])->assertSuccessful();
 
         $third = $this->postJson('/api/v1/sessions', [
             'event_id' => $fixture['event_id'],

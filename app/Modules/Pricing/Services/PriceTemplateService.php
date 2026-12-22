@@ -267,9 +267,18 @@ final class PriceTemplateService
             $rowNumber = $row['row_number'] ?? null;
             $zoneName = $row['zone_name'] ?? null;
             $price = $row['price_amount'] ?? null;
-            if (! is_string($kind) || $kind === '' || ! is_string($sector) || $sector === ''
-                || ! is_string($rowNumber) || $rowNumber === '' || ! is_string($zoneName) || $zoneName === ''
+            // У рядного места нет стоячей зоны (`zone_name = ''`), у стоячей
+            // зоны нет сектора и номера ряда (`sector = row_number = ''`) —
+            // это штатный формат снимка, а не повреждение записи.
+            if (! is_string($kind) || ! in_array($kind, ['seat', 'standing'], true)
+                || ! is_string($sector) || ! is_string($rowNumber) || ! is_string($zoneName)
                 || ! is_int($price)) {
+                throw new ValidationError(['templates' => ['Повреждена строка тарифного шаблона.']]);
+            }
+            if ($kind === 'seat' && (trim($sector) === '' || trim($rowNumber) === '')) {
+                throw new ValidationError(['templates' => ['Повреждена строка тарифного шаблона.']]);
+            }
+            if ($kind === 'standing' && trim($zoneName) === '') {
                 throw new ValidationError(['templates' => ['Повреждена строка тарифного шаблона.']]);
             }
             $normalizedRows[] = [
