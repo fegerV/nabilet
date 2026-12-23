@@ -224,4 +224,30 @@ final class PullDecision
     {
         return new self(self::ACTION_REFUSE, $code, $message);
     }
+
+    /**
+     * Конфликт постановки в очередь после принятого решения — не ошибка запуска.
+     *
+     * Между `PullDecision` и `UpdateOrchestrator::start()` другой процесс может
+     * занять глобальную блокировку или успеть создать активное обновление.
+     * Оркестратор сообщает причину в `ConflictError::$context['reason']`;
+     * параллельный запуск обязан завершиться штатным `skip` (код выхода 0),
+     * а не `refuse` (код выхода 1), иначе каждый пересекающийся крон выглядит
+     * как поломка обновления. Неизвестная причина остаётся `null` и
+     * обрабатывается вызывающим как настоящая ошибка запуска.
+     */
+    public static function fromStartConflict(string $reason): ?self
+    {
+        return match ($reason) {
+            'lock_busy' => self::skip(
+                self::CODE_LOCK_BUSY,
+                'Другой процесс уже работает с обновлением.',
+            ),
+            'active_update' => self::skip(
+                self::CODE_UPDATE_ACTIVE,
+                'Обновление уже выполняется.',
+            ),
+            default => null,
+        };
+    }
 }

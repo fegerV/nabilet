@@ -212,6 +212,25 @@ final class PullDeployDomainTest extends TestCase
         $this->assertSame(PullDecision::CODE_UPDATE_ACTIVE, $active->code);
     }
 
+    public function testStartConflictRaceIsSkippedWithItsOwnCode(): void
+    {
+        // Гонка после решения: лок/активное обновление появились до `start()`.
+        // Оба случая — штатный skip с кодом выхода 0, а не PULL_START_FAILED.
+        $busy = PullDecision::fromStartConflict('lock_busy');
+        $this->assertNotNull($busy);
+        $this->assertSame(PullDecision::ACTION_SKIP, $busy->action);
+        $this->assertSame(PullDecision::CODE_LOCK_BUSY, $busy->code);
+
+        $active = PullDecision::fromStartConflict('active_update');
+        $this->assertNotNull($active);
+        $this->assertSame(PullDecision::ACTION_SKIP, $active->action);
+        $this->assertSame(PullDecision::CODE_UPDATE_ACTIVE, $active->code);
+
+        // Неизвестная причина не маскируется под параллельный запуск.
+        $this->assertNull(PullDecision::fromStartConflict(''));
+        $this->assertNull(PullDecision::fromStartConflict('unexpected'));
+    }
+
     public function testPausedAndDisabledPullDoNothing(): void
     {
         $paused = PullDecision::decide($this->context(['paused' => true]));

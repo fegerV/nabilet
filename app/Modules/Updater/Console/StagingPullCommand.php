@@ -6,6 +6,7 @@ namespace Nabilet\Modules\Updater\Console;
 
 use Illuminate\Console\Command;
 use Nabilet\Core\Errors\AppError;
+use Nabilet\Core\Errors\ConflictError;
 use Nabilet\Modules\System\Services\InstalledRelease;
 use Nabilet\Modules\Updater\Domain\PullDecision;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
@@ -98,16 +99,11 @@ final class StagingPullCommand extends Command
                 }
             }
 
-            $readinessProblems = [];
-            $readinessReport = [];
-            if (! $checkOnly) {
-                $readinessReport = $readiness->check($manifest);
-                foreach ($readinessReport['problems'] as $problem) {
-                    $readinessProblems[] = (string) $problem;
-                }
-            }
-
-            $decision = PullDecision::decide([
+            // Предварительное решение без проверок хостинга: тяжёлую пробу
+            // квоты (запись требуемого объёма) выполняем только для реального
+            // кандидата на установку, а не на каждом пятиминутном кроне, когда
+            // обновление уже идёт, подтяжка выключена или лента недоступна.
+            $decisionContext = [
                 'environment' => (string) config('app.env', 'production'),
                 'channel' => (string) config('updates.channel', 'stable'),
                 // Диагностические режимы работают и на паузе/при выключенной
@@ -122,8 +118,25 @@ final class StagingPullCommand extends Command
                 'dry_run' => $diagnostic,
                 'manifest' => $manifest,
                 'installed' => $installedRelease->identity(),
-                'readiness_problems' => $readinessProblems,
-            ]);
+                'readiness_problems' => [],
+            ];
+            $decision = PullDecision::decide($decisionContext);
+
+            $readinessReport = [];
+            $readinessProblems = [];
+            $candidate = $decision->action === PullDecision::ACTION_APPLY
+                || ($diagnostic && $decision->code === PullDecision::CODE_DRY_RUN_READY);
+            if (! $checkOnly && $candidate) {
+                $readinessReport = $readiness->check($manifest);
+                foreach ($readinessReport['problems'] as $problem) {
+                    $readinessProblems[] = (string) $problem;
+                }
+                if ($readinessProblems !== []) {
+                    $decision = PullDecision::decide(
+                        ['readiness_problems' => $readinessProblems] + $decisionContext,
+                    );
+                }
+            }
 
             $updateId = null;
             if ($decision->action === PullDecision::ACTION_APPLY && $manifest instanceof ReleaseManifest) {
@@ -133,6 +146,24 @@ final class StagingPullCommand extends Command
                         'source' => SystemUpdate::SOURCE_FEED,
                     ], 0);
                     $updateId = (int) $update->id;
+                } catch (ConflictError $e) {
+                    // Гонка между решением и `start()`: другой процесс занял
+                    // глобальный лок или успел создать активное обновление.
+                    // Это штатный `skip`, а не `PULL_START_FAILED`: иначе кроны
+                    // каждые 5 минут загораживали бы друг друга ошибкой.
+                    $conflict = $e->errorCode === 'UPDATE_IN_PROGRESS'
+                        ? PullDecision::fromStartConflict((string) ($e->context['reason'] ?? ''))
+                        : null;
+                    if ($conflict !== null) {
+                        return $this->finish($conflict, $manifest, $readinessReport);
+                    }
+
+                    report($e);
+
+                    return $this->finish(PullDecision::refuse(
+                        'PULL_START_FAILED',
+                        'Не удалось поставить обновление в очередь: ' . mb_substr($e->getMessage(), 0, 300),
+                    ), $manifest, $readinessReport);
                 } catch (\Throwable $e) {
                     report($e);
 

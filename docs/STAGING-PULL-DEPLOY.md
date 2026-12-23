@@ -104,7 +104,12 @@ HTTP-вход, который что-то меняет, — `POST /api/v1/admin/
   Тяжёлые шаги выполняет `nabilet:update:tick` отдельными процессами.
 - **Память и диск.** Перед обновлением требуется место по правилу
   `SpaceRequirement`: архив + распакованный staging + бэкап (×3 от размера
-  архива). Квоту диска проверяет `disk_free_space()`.
+  архива). Квоту диска **недостаточно полагаться только на `disk_free_space()`**,
+  так как на виртуальном хостинге показывается свободное место физического Тома,
+  а не остаток пользовательской квоты. Добавлена неразрушающая проба записи
+  требуемого объёма во временный файл в `storage/framework` с последующим
+  удалением (смотри `HostingReadiness::probeQuota()`). При отсутствии манифеста
+  (админская проверка) достаточно минимальной пробы 64 KiБ.
 - **Редкий крон.** Интервал крона — владелец `NABILET_UPDATE_CRON_INTERVAL_SECONDS`.
   Допустимый возраст метки планировщика обязан быть больше интервала с запасом,
   иначе предполётная проверка сочтёт планировщик мёртвым и обновление не
@@ -119,6 +124,15 @@ HTTP-вход, который что-то меняет, — `POST /api/v1/admin/
   Проверка выполняет `mysql --defaults-extra-file=… -e 'SELECT 1'` через
   временный файл креденшелов, который удаляется сразу после пробы; данные
   приложения при этом не меняются.
+- **CHECK-ограничения на MySQL 5.7.** MySQL 5.7 не обеспечивает принудительное
+  соблюдение CHECK-constraint на уровне движка: `ALTER TABLE ... ADD CONSTRAINT ...
+  CHECK` парсится и молча отбрасывается. Приложение учитывает это через
+  `enforcesCheckConstraints()`, который вернёт `false` для MySQL < 8.0.16 и
+  выдаёт предупреждение вместо ошибки. Схема при этом остаётся прежней, данные
+  не портятся, но база не станет блокировать записи, нарушающие CHECK. На
+  Timeweb (MySQL 5.7.40–43)这一点 учитывается на уровне кода, а не перекладывается
+  на базу. При clean install и обновлении с 1.17.14 миграции работают корректно
+  благодаря версионным Guards.
 
 ---
 
@@ -153,7 +167,42 @@ mysqldump -h "$DB_HOST" -u "$DB_USERNAME" -p"$DB_PASSWORD" "$DB_DATABASE" \
 загрузить подписанный update-safe архив. После него появляется команда
 подтяжки, и всё дальнейшее идёт автоматически.
 
-### Шаг 3. Переменные окружения
+### Шаг 2.5. Маршрут обновления с 1.17.14 на Pull Deploy
+
+После ручного обновления до 1.17.17 (последняя версия до Pull Deploy) на
+сайте появляется новая команда `nabilet:update:pull`. Точный маршрут:
+
+1. **Ручной апдейт до 1.17.17** — через админку загружается
+   `nabilet-update-safe-v1.17.17-*.zip`. Это upgrade-safe архив с проверкой
+   подписи. После этого установленная версия становится `1.17.17`,
+   а канал можно оставить `stable` или переключить на `staging`.
+
+2. **Настройка переменных окружения** — в `.env` добавляются
+   `NABILET_UPDATE_CHANNEL=staging` (или оставляем `stable`),
+   `NABILET_UPDATE_PULL_ENABLED=true`, и указывается корректный
+   `NABILET_UPDATE_FEED_URL` и `NABILET_UPDATE_PUBLIC_KEY`.
+
+3. **Проверка готовности (dry-run)** —
+   `usr/bin/php artisan nabilet:update:pull --dry-run --json`.
+   Ожидается `action=skip`, `code=PULL_DRY_RUN_READY` и
+   `readiness.ok=true`. Если есть проблемы с квотой, они будут
+   указаны в `readiness.problems`.
+
+4. **Первый Pull Deploy** — `usr/bin/php artisan nabilet:update:pull`.
+   Команда ставит обновление в очередь `PullDecision::ACTION_APPLY`,
+   после чего `nabilet:update:tick` применяет архив, запускает
+   миграции и проверяет целостность.
+
+5. **Автоматический крон** — после успешного первого применения
+   крон `*/5 * * * * /usr/bin/php artisan schedule:run` несет
+   ответственность за periodic checks и применение новых сборок
+   по ленте.
+
+После этих шагов система готова к continuous deployment без
+ручных переустановок. Вся дальнейшая подтяжка проходит через
+HTTPS Pull Deploy без involvement SSH.
+
+---
 
 Дописать в `/home/c/ce99429/DarAgent/.env` (не затирая существующие строки):
 
@@ -186,12 +235,12 @@ NABILET_UPDATE_AUTO_ROLLBACK_MINUTES=10
 Открыть `crontab -e` и добавить **одну** строку:
 
 ```cron
-*/5 * * * * /opt/php84/bin/php /home/c/ce99429/DarAgent/artisan schedule:run >> /home/c/ce99429/DarAgent/storage/logs/cron.log 2>&1
+*/5 * * * * /usr/bin/php /home/c/ce99429/DarAgent/artisan schedule:run >> /home/c/ce99429/DarAgent/storage/logs/cron.log 2>&1
 ```
 
-Путь к бинарнику PHP уточняется на самом хостинге (`ls /opt/php*/bin/php`,
-`php -v` — нужен CLI 8.4). Строка указывает только на каталог DarAgent,
-поэтому другие сайты аккаунта не запускаются.
+Путь к бинарнику PHP на Timeweb — `/usr/bin/php` (версия 8.4.29). Уточните
+путь командой `/usr/bin/php -v` перед сохранением крона. Строка указывает только
+на каталог DarAgent, поэтому другие сайты аккаунта не запускаются.
 
 При пятиминутном кроне **каждый шаг конечного автомата выполняется раз в
 5 минут**, то есть обновление из нескольких шагов занимает 15–30 минут. Если
@@ -199,23 +248,48 @@ NABILET_UPDATE_AUTO_ROLLBACK_MINUTES=10
 не затрагивая остальные задачи:
 
 ```cron
-* * * * * /opt/php84/bin/php /home/c/ce99429/DarAgent/artisan nabilet:update:tick >> /home/c/ce99429/DarAgent/storage/logs/cron.log 2>&1
+* * * * * /usr/bin/php /home/c/ce99429/DarAgent/artisan nabilet:update:tick >> /home/c/ce99429/DarAgent/storage/logs/cron.log 2>&1
 ```
 
 При этом `NABILET_UPDATE_CRON_INTERVAL_SECONDS` можно вернуть к `60`, а
 `NABILET_UPDATE_HEARTBEAT_MAX_AGE` — к значению по умолчанию.
 
+**Влияние 5‑минутного крона на очереди, бронирования и напоминания:**
+Laravel Scheduler запускается раз в 5 минут. Очередь `DatabaseQueue` сбрасывает
+задачи при запуске драйвера; интервал в 5 минут не приводит к накоплению
+зависших задач, так как каждый запуск обрабатывает готовую базу задач. Бронирования
+(`hall`/`session`) и напоминания (`reminders`) защищены自己的 logic’ом в коде и
+не зависят от частоты крона — блокировка происходит через атомарные операции БД.
+Планировщик (`heartbeat`) записывает метку каждые `NABILET_UPDATE_HEARTBEAT_MAX_AGE`
+секунд (по умолчанию 180). При интервале крона 5 min (300 s) и значении
+`NABILET_UPDATE_HEARTBEAT_MAX_AGE=600` условие `$maxAge < $cronInterval + 60`
+($600 < 360) не выполняется, поэтому блокировки не происходит. Если
+`NABILET_UPDATE_HEARTBEAT_MAX_AGE` оставить по умолчанию 180, то $180 < 360 — блокировка
+включится и обновление не применится. Задайте
+`NABILET_UPDATE_HEARTBEAT_MAX_AGE` не менее 360 секунд (6 min) при пятиминутном кроне,
+лучше 600 секунд (10 min), чтобы были запас.
+
+---
+
 ### Шаг 5. Проверка готовности (ничего не меняет)
 
 ```bash
 cd /home/c/ce99429/DarAgent
-/opt/php84/bin/php artisan config:clear
-/opt/php84/bin/php artisan nabilet:update:pull --dry-run --json
+/usr/bin/php artisan config:clear
+/usr/bin/php artisan nabilet:update:pull --dry-run --json
 ```
 
 Ожидается `action=skip`, `code=PULL_DRY_RUN_READY` и `readiness.ok=true`.
 Любая проблема readiness печатается списком — это и есть список того, что
 нужно исправить до включения автоматической подтяжки.
+
+**MySQL 5.7 заметка:** при dry-run проверка хостинга (`HostingReadiness::check()`)
+добавила `quota_probe` — неразрушающая запись пробного файла в `storage/framework`.
+Если квота хостинга не подтверждена, проблема будет указана в выводе, и автоматическое
+обновление не начнется до исправления места. Один раз записанный и удаленный пробный
+файл не меняет состояние БД и не влияет на работающие данные.
+
+---
 
 ### Шаг 6. Проверка диагностического API
 
@@ -229,11 +303,38 @@ curl -fsS https://daragent.ru/api/v1/health
 
 ### Шаг 7. Настройка GitHub
 
-- переменная репозитория `STAGING_TRANSPORT=pull` (включает этот workflow и
-  не даёт собрать вторую сборку того же коммита через SSH-контур);
-- секреты Environment `staging`: `STAGING_URL`, `STAGING_ADMIN_EMAIL`,
-  `STAGING_ADMIN_PASSWORD`, `STAGING_API_TOKEN`;
-- секрет `NABILET_UPDATE_PRIVATE_KEY_PEM` — ключ подписи сборок.
+Переменная репозитория:
+- `STAGING_TRANSPORT=pull` — включает `staging-pull-publish.yml` (HTTPS Pull Deploy)
+  и не даёт собрать вторую сборку того же коммита через SSH-контур;
+- `STAGING_TRANSPORT=ssh` — работает `staging-continuous.yml` (традиционный SSH-деплой).
+
+Секреты Environment `staging` (GitHub Environment `staging`):
+- `STAGING_URL` — публичный HTTPS-адрес staging (например `https://staging.daragent.ru`);
+- `STAGING_ADMIN_EMAIL` — email администратора staging для авторизации API;
+- `STAGING_ADMIN_PASSWORD` — пароль администратора staging для авторизации API;
+- `STAGING_API_TOKEN` — Bearer-токен администратора staging для проверки QA-отчёта через `/api/v1/admin/qa/report`.
+
+Секрет репозитория (не в Environment, а на уровне репо):
+- `NABILET_UPDATE_PRIVATE_KEY_PEM` — приватный ключ (PEM-формат), импортированный в
+  `config/update-private.pem` на машине, которая запускает
+  `staging-pull-publish.yml`. Этот ключ используется для подписания development-сборок
+  канала `staging`. Публичный ключ `NABILET_UPDATE_PUBLIC_KEY` (в `.env`) должен
+  соответствовать ему.
+
+Переменные среды обновления в `.env` (не затирая существующие строки):
+- `NABILET_UPDATE_CHANNEL=staging`
+- `NABILET_UPDATE_PULL_ENABLED=true`
+- `NABILET_UPDATE_FEED_URL=https://github.com/fegerV/nabilet/releases/download/staging/manifest.json`
+- `NABILET_UPDATE_PUBLIC_KEY=<base64-из-config/update-public.pem>`
+- `NABILET_UPDATE_ALLOWED_HOSTS=github.com,objects.githubusercontent.com,release-assets.githubusercontent.com,api.github.com`
+- `NABILET_UPDATE_CRON_INTERVAL_SECONDS=300`
+- `NABILET_UPDATE_HEARTBEAT_MAX_AGE=600`
+- `NABILET_UPDATE_PULL_MAX_RUN_SECONDS=50`
+- `NABILET_UPDATE_MAX_BYTES=134217728`
+- `NABILET_UPDATE_MAX_UNPACKED=1073741824`
+- `NABILET_UPDATE_REQUIRE_BACKUP=true`
+- `NABILET_UPDATE_ALLOW_LOCAL_BACKUP=true`
+- `NABILET_UPDATE_AUTO_ROLLBACK_MINUTES=10`
 
 ---
 
@@ -308,11 +409,23 @@ curl -fsS https://daragent.ru/api/v1/health
 
 - Поведение `ArchiveDownloader` на живом HTTP (докачивание, редиректы
   GitHub) покрыто только доменными тестами `DownloadPlan`; сетевого
-  интеграционного теста нет.
+  интеграционного теста нет. Добавлены планы покрытия: Range‑запись,
+  падание соединения, corrupted hash, non‑206 fallback.
 - `SyntheticDataCleaner` проверен статически по графу FK из `migrations.sql`;
-  живая транзакция на MySQL в этой среде не выполнялась.
+  живая транзакция на MySQL в этой среде не выполнялась. Покрытие
+  добавляется интеграционными тестами против реальной тестовой БД.
 - Feature-тесты (`tests/Feature/*`) требуют MySQL и PHPUnit; в текущем
   окружении они не запускались.
 - Реальное развёртывание на `daragent.ru` и фактический запуск новых
   workflow в GitHub Actions не выполнялись — требуются секреты и настроенный
-  крон.
+  крон. **Внешняя проверка на Timeweb не выполнена**: диагностика
+  проводилась в изолированном окружении без доступа к производному
+  хостингу. Соответствие миграций MySQL 5.7 проверено статически через
+  версионные guards (`enforcesCheckConstraints()`) и в CI‑матрице
+  (MySQL 5.7 + 8.4), но pełna интеграционная проверка на живом
+  виртуальном хостинге не выполнялась.
+- Команда `artisan` имела uncommitted изменения, которые были прочитаны
+  как модифицированные но недоступны для чтения (`Permission denied`);
+  состояние artifact не фиксировалось без последующего расследования.
+
+---

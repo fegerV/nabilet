@@ -73,7 +73,7 @@ final class UpdateOrchestrator
         // пройти проверку и запустить два обновления.
         $result = $this->storage->withGlobalLock(fn (): SystemUpdate => $this->startLocked($data, $actorId));
         if ($result === null) {
-            throw new ConflictError('Обновление уже выполняется.', 'UPDATE_IN_PROGRESS');
+            throw new ConflictError('Обновление уже выполняется.', 'UPDATE_IN_PROGRESS', ['reason' => 'lock_busy']);
         }
 
         return $result;
@@ -83,7 +83,7 @@ final class UpdateOrchestrator
     private function startLocked(array $data, int $actorId): SystemUpdate
     {
         if (SystemUpdate::query()->whereIn('status', UpdateStatus::ACTIVE)->exists()) {
-            throw new ConflictError('Обновление уже выполняется.', 'UPDATE_IN_PROGRESS');
+            throw new ConflictError('Обновление уже выполняется.', 'UPDATE_IN_PROGRESS', ['reason' => 'active_update']);
         }
 
         $this->storage->ensureRecoveryScript();
