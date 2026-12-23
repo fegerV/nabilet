@@ -1,3 +1,18 @@
+## [1.17.17] - 2026-12-23
+
+### Added
+
+- Автоматический staging-деплой (`.github/workflows/deploy-staging.yml`): ручной запуск, гейты CI для точного SHA, сборка и проверка update-safe ZIP, доставка по SSH/SCP, бэкап перед обновлением, применение через конечный автомат обновления, health/API-smoke и браузерный smoke, отчёт-артефакт. Секреты только `STAGING_*`, production не затрагивается.
+- CLI-постановка обновления `nabilet:update:apply`: проверка подписанного манифеста или SHA-256, версия из `release.json` в архиве, только постановка в очередь (файлы и миграции выполняет штатный updater).
+- QA Center: `GET /api/v1/admin/qa/report` — обезличенный JSON-отчёт (версия, commit, БД, модули, маршруты, cron/очередь, обновления, свежие ошибки с `request_id`, QA-запуски) и кнопка «Экспорт JSON-отчёта» в админке.
+- Срок действия agent/QA-токенов: `expires_in_days` в `POST /api/v1/admin/agent/tokens` и `--days` в `nabilet:agent-token` (1..365 дней).
+- Гейт `tools/verify-staging-deploy.php` в CI; документация `docs/DEPLOY-STAGING.md`; аудит соответствия программе стабилизации `docs/testing/AUDIT-2026-12-23.md`.
+
+### Changed
+
+- Диагностика: свежие ошибки в отчёте содержат `request_id` для корреляции фронтенда и бэкенда.
+- Тесты: регрессия OAuth 2.1 на повторный вход после одобрения (повторный GET/POST не порождает `authorize.session_lost`).
+
 ## [1.17.16] - 2026-12-22
 
 ### Fixed
