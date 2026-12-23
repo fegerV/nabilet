@@ -13,17 +13,7 @@ declare(strict_types=1);
 // пересоздавайте этот файл перед запуском стенда.
 
 $base = __DIR__;
-$uriPath = rawurldecode((string) (parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/'));
-// Подкаталог: роутер лежит в <docroot>/sub/router-smoke.php, поэтому
-// REQUEST_URI начинается с /sub. Отрезаем префикс перед проверкой файлов
-// относительно $base, но НЕ трогаем $_SERVER['SCRIPT_NAME'] — Laravel берёт
-// из него baseUrl (/sub), чтобы <base href>, API и роутер работали в /sub/.
-$scriptDir = str_replace('\\', '/', (string) (dirname($_SERVER['SCRIPT_NAME'] ?? '') ?: ''));
-$prefix = rtrim($scriptDir, '/');
-$path = $uriPath;
-if ($prefix !== '' && $prefix !== '/' && ($path === $prefix || str_starts_with($path, $prefix . '/'))) {
-    $path = substr($path, strlen($prefix)) ?: '/';
-}
+$path = rawurldecode((string) (parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/'));
 
 // 1. Dotfiles (FilesMatch "^\.")
 // /.well-known/* is explicitly allowed by the shipped .htaccess (OAuth
