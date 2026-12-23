@@ -7,6 +7,7 @@ namespace Nabilet\Modules\Updater\Services;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Nabilet\Core\Errors\AppError;
+use Nabilet\Modules\System\Services\InstalledRelease;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
 
 /**
@@ -103,7 +104,8 @@ final class UpdateFeed
             ];
         }
 
-        if (! $manifest->appliesTo($current)) {
+        $accepts = app(InstalledRelease::class)->accepts($manifest);
+        if (! $accepts) {
             return [
                 'check_status' => version_compare($manifest->version, $current, '<=') ? 'current' : 'incompatible',
                 'checked_at' => now()->toIso8601String(),
@@ -127,6 +129,7 @@ final class UpdateFeed
                 'from_versions' => $manifest->fromVersions,
                 'size_bytes' => $manifest->sizeBytes,
                 'commit_sha' => $manifest->commit,
+                'build_number' => $manifest->buildNumber,
             ],
             'feed_configured' => true,
         ];

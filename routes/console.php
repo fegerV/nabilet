@@ -154,3 +154,15 @@ Schedule::command('events:sync-status')->hourly()->withoutOverlapping(30);
  */
 Schedule::command('nabilet:update:tick')->everyMinute()->withoutOverlapping(5);
 
+/*
+ * HTTPS Pull Deploy: раз в 5 минут проверяет канал обновлений и, если есть
+ * подписанная применимая сборка, ставит её в очередь. Само обновление выполняет
+ * `nabilet:update:tick` — здесь только решение и постановка, поэтому запуск
+ * укладывается в лимиты виртуального хостинга.
+ *
+ * Включается только при `NABILET_UPDATE_PULL_ENABLED=true`: по умолчанию
+ * автоматическая подтяжка выключена, а приостановка из админки хранится в
+ * `storage/app/updates/pull-paused` (см. `PullState`).
+ */
+Schedule::command('nabilet:update:pull')->everyFiveMinutes()->withoutOverlapping(4);
+

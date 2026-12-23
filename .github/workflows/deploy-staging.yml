@@ -15,6 +15,12 @@ name: Deploy staging
 # `nabilet:update:apply` запускается только с `--manifest` и
 # `--require-signature`. Незаметного перехода на неподписанное обновление нет.
 #
+# Стабильная версия продукта (config/nabilet.php) НЕ повышается при каждом
+# деплое: staging получает подписанную development-сборку канала `staging` с
+# монотонным номером сборки (`github.run_id`) и коммитом. Повторная установка
+# той же сборки и откат на более старую сборку запрещены подписью V2 и
+# проверкой `appliesToBuild()`. Development-сборки не принимаются на production.
+#
 # Последовательность: resolve SHA → гейты CI для этого SHA → lock-файлы →
 # типы/тесты → сборка frontend → подписанный update-safe ZIP → SCP на сервер →
 # бэкап → безопасное обновление через конечный автомат → health check →
@@ -77,6 +83,7 @@ jobs:
       sha: ${{ steps.meta.outputs.sha }}
       checksum: ${{ steps.package.outputs.checksum }}
       archive: ${{ steps.package.outputs.archive }}
+      build_number: ${{ steps.package.outputs.build_number }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -134,30 +141,43 @@ jobs:
           echo "NABILET_UPDATE_PRIVATE_KEY=$RUNNER_TEMP/update-private-key.pem" >> "$GITHUB_ENV"
           echo "UPDATE_PUBLIC_KEY=$PWD/config/update-public.pem" >> "$GITHUB_ENV"
 
-      - name: Build update-safe ZIP and verify signed artifact
+      - name: Build signed development build (staging channel) and verify artifact
         id: package
         shell: bash
         run: |
           set -euo pipefail
           SHA='${{ steps.meta.outputs.sha }}'
           V=$(node -p 'require("./package.json").version')
+          # Монотонный номер сборки в рамках репозитория: github.run_id
+          # строго возрастает между любыми запусками workflow этого репо,
+          # поэтому последовательные деплои staging не требуют повышения
+          # стабильной версии продукта и защищены от повтора/отката.
+          BUILD_NUMBER='${{ github.run_id }}'
           php tools/verify-release-version.php --version="$V" --allow-unreleased
           export GITHUB_SHA="$SHA"
-          php scripts/build-hosting-zip.php --version="$V" --update-safe --output-dir=staging-artifact
+          php scripts/build-hosting-zip.php \
+            --version="$V" \
+            --update-safe \
+            --channel=staging \
+            --build-number="$BUILD_NUMBER" \
+            --output-dir=staging-artifact
           ZIP=$(find staging-artifact -maxdepth 1 -name 'nabilet-update-safe-*.zip' | head -n 1)
           MANIFEST=staging-artifact/manifest.json
           test -n "$ZIP"
           test -f "$MANIFEST"
-          # Fail closed: подпись обязательна и проверяется до упаковки в артефакт.
+          # Fail closed: подпись V2, канал и номер сборки проверяются до публикации.
           php tools/verify-release-artifact.php \
             --manifest="$MANIFEST" \
             --expected-version="$V" \
             --expected-commit="$SHA" \
+            --expected-channel=staging \
+            --expected-build-number="$BUILD_NUMBER" \
             --public-key="$UPDATE_PUBLIC_KEY" \
             --check-signature
           php -r '$m=json_decode((string) file_get_contents($argv[1]), true); if (!is_array($m) || (string) ($m["signature"] ?? "") === "") { fwrite(STDERR, "unsigned manifest\n"); exit(1); } echo "manifest signature present\n";' "$MANIFEST"
           SUM=$(sha256sum "$ZIP" | awk '{print $1}')
           echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           echo "archive=$(basename "$ZIP")" >> "$GITHUB_OUTPUT"
           echo "checksum=$SUM" >> "$GITHUB_OUTPUT"
 
@@ -266,6 +286,7 @@ jobs:
           SITE_ROOT: ${{ secrets.STAGING_SITE_ROOT }}
           ARCHIVE: ${{ needs.package.outputs.archive }}
           CHECKSUM: ${{ needs.package.outputs.checksum }}
+          BUILD_NUMBER: ${{ needs.package.outputs.build_number }}
         run: |
           set -e
           remote() {
@@ -275,8 +296,9 @@ jobs:
           }
           REMOTE_DIR="$SITE_ROOT/storage/app/updates/incoming"
           # Манифест обязателен: apply-on-server.sh требует подпись и отказывается
-          # применять архив без неё (--require-signature).
-          remote "bash '$REMOTE_DIR/apply-on-server.sh' '$SITE_ROOT' '$REMOTE_DIR/$ARCHIVE' '$CHECKSUM' '$REMOTE_DIR/manifest.json'"
+          # применять архив без неё (--require-signature). Ожидаемые канал и номер
+          # сборки передаются в nabilet:update:apply для защиты от подмены.
+          remote "bash '$REMOTE_DIR/apply-on-server.sh' '$SITE_ROOT' '$REMOTE_DIR/$ARCHIVE' '$CHECKSUM' '$REMOTE_DIR/manifest.json' staging '$BUILD_NUMBER'"
 
       - name: API smoke (health, storefront, QA report)
         env:
@@ -289,7 +311,9 @@ jobs:
             "${{ needs.package.outputs.version }}" \
             "${{ needs.package.outputs.sha }}" \
             "" \
-            staging-report.json
+            staging-report.json \
+            staging \
+            "${{ needs.package.outputs.build_number }}"
 
       - name: Install browser for read-only smoke
         run: |
@@ -306,6 +330,7 @@ jobs:
         env:
           VERSION: ${{ needs.package.outputs.version }}
           SHA: ${{ needs.package.outputs.sha }}
+          BUILD_NUMBER: ${{ needs.package.outputs.build_number }}
           REF: ${{ inputs.ref }}
           CHECKSUM: ${{ needs.package.outputs.checksum }}
           OUTCOME: ${{ job.status }}
@@ -317,9 +342,11 @@ jobs:
             echo "- result: **$OUTCOME**"
             echo "- requested ref: \`$REF\`"
             echo "- resolved commit: \`$SHA\`"
-            echo "- version: \`$VERSION\`"
+            echo "- base version: \`$VERSION\` (stable product version unchanged)"
+            echo "- channel: \`staging\`"
+            echo "- build number: \`$BUILD_NUMBER\`"
             echo "- archive sha256: \`$CHECKSUM\`"
-            echo "- manifest signature: required and verified"
+            echo "- manifest signature: V2 required and verified"
             echo "- finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo ""
             if [ -f staging-report.json ]; then
@@ -338,6 +365,8 @@ jobs:
           report.update({
               'requested_ref': os.environ.get('REF', ''),
               'version': os.environ.get('VERSION', ''),
+              'channel': 'staging',
+              'build_number': int(os.environ.get('BUILD_NUMBER') or 0),
               'commit': os.environ.get('SHA', ''),
               'archive_sha256': os.environ.get('CHECKSUM', ''),
               'manifest_signed': True,

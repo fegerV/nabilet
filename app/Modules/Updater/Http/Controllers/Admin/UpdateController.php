@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Nabilet\Core\Errors\ValidationError;
+use Nabilet\Modules\System\Services\InstalledRelease;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
 use Nabilet\Modules\Updater\Models\SystemUpdate;
 use Nabilet\Modules\Updater\Services\ArchiveDownloader;
@@ -81,8 +82,8 @@ final class UpdateController extends Controller
             }
             // Подпись и совместимость проверяются до сохранения файла.
             $this->verifier->verify($manifest);
-            if (! $manifest->appliesTo((string) config('nabilet.version', '0.0.0'))) {
-                throw new ValidationError(['manifest' => ['Релиз не применим к установленной версии.']]);
+            if (! app(InstalledRelease::class)->accepts($manifest)) {
+                throw new ValidationError(['manifest' => ['Релиз не применим к установленной сборке.']]);
             }
         }
 

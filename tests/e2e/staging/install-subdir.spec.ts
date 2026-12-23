@@ -12,7 +12,7 @@ import { qaMeta, stagingUrl, uiAdmin } from './helpers'
 test.describe('subdirectory install', () => {
   test.skip(!stagingUrl() || !stagingUrl().includes('/nabilet'), 'Требуется QA_BASE_URL с подкаталогом /nabilet/')
 
-  test('@staging-subdir app, assets, API and admin work under /nabilet/', async ({ page, request }, info) => {
+  test('[staging-subdir.install] @staging-subdir app, assets, API and admin work under /nabilet/', async ({ page, request }, info) => {
     const url = stagingUrl()
     qaMeta(info, {
       id: 'staging-subdir.install',

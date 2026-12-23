@@ -24,8 +24,17 @@ final class HealthEndpointTest extends TestCase
 {
     use RefreshDatabase;
 
-    /** Ключи схемы `HealthResponse` из спеки. */
-    private const HEALTH_KEYS = ['status', 'database', 'redis', 'queue', 'version', 'commit', 'timestamp'];
+    /**
+     * Ключи схемы `HealthResponse` из спеки.
+     *
+     * `channel` и `build_number` — часть объявленной схемы, а не «дополнительная
+     * информация»: по ним HTTPS Pull Deploy подтверждает, что на стенде стоит
+     * именно та подписанная сборка, прежде чем запускать Playwright.
+     */
+    private const HEALTH_KEYS = [
+        'status', 'database', 'redis', 'queue',
+        'version', 'commit', 'channel', 'build_number', 'timestamp',
+    ];
 
     private function route(string $uri): \Illuminate\Routing\Route
     {

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
+use Nabilet\Modules\Updater\Http\Controllers\Admin\StagingStatusController;
 use Nabilet\Modules\Updater\Http\Controllers\Admin\UpdateController;
 
 /*
@@ -23,4 +24,17 @@ Route::prefix('admin/system/update')
         Route::post('/cancel', [UpdateController::class, 'cancel']);
         Route::post('/rollback', [UpdateController::class, 'rollback']);
         Route::get('/history', [UpdateController::class, 'history']);
+
+        /*
+         * HTTPS Pull Deploy: наблюдение за автоматическим контуром.
+         *
+         * Только чтение и переключение паузы. Ни одного эндпоинта, который
+         * запускал бы консольную команду или принимал архив: подтяжку
+         * выполняет `nabilet:update:pull` по крону, а решение о постановке
+         * обновления в очередь принимает он же.
+         */
+        Route::get('/staging', [StagingStatusController::class, 'status']);
+        Route::post('/staging/refresh', [StagingStatusController::class, 'refresh']);
+        Route::post('/staging/pause', [StagingStatusController::class, 'pause']);
+        Route::post('/staging/resume', [StagingStatusController::class, 'resume']);
     });

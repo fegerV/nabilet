@@ -155,6 +155,32 @@ check('separate previous-version upgrade job', str_contains($workflow, 'upgrade:
     && str_contains($workflow, 'upgrade-recovery.spec.ts'));
 check('gate is wired into ci.yml', str_contains($ci, 'php tools/verify-staging-qa.php'));
 
+// ── Continuous staging, single-test rerun, synthetic cleanup, AI analysis ──
+$continuous = (string) @file_get_contents($root . '/.github/workflows/staging-continuous.yml');
+$helpers = (string) @file_get_contents($root . '/tests/e2e/staging/helpers.ts');
+$cleanupCommand = (string) @file_get_contents($root . '/app/Modules/QA/Console/CleanupSyntheticCommand.php');
+$bootstrap = (string) @file_get_contents($root . '/bootstrap/app.php');
+$verifyCleanup = (string) @file_get_contents($root . '/scripts/qa/verify-synthetic-cleanup.php');
+$aiDocs = (string) @file_get_contents($root . '/docs/QA-AI-ANALYSIS.md');
+
+check('workflow_call trigger for continuous QA', str_contains($workflow, 'workflow_call:'));
+check('single failed test rerun via rerun_test / --grep', str_contains($workflow, 'rerun_test')
+    && str_contains($workflow, '--grep "$QA_RERUN_TEST"'));
+check('QA test titles embed IDs for exact rerun', str_contains((string) @file_get_contents($root . '/tests/e2e/staging/functional.spec.ts'), '[staging-functional.storefront]'));
+check('synthetic orgs are logged immediately for abnormal termination', str_contains($helpers, 'recordSyntheticOrganization') && str_contains($helpers, 'appendFileSync'));
+check('synthetic cleanup command forbids production', str_contains($cleanupCommand, "environment('production')"));
+check('synthetic cleanup matches strict QA Staging prefix', str_contains($cleanupCommand, 'QA Staging'));
+check('synthetic cleanup command is registered', str_contains($bootstrap, 'CleanupSyntheticCommand::class'));
+check('cleanup verification covers every created stamp', str_contains($verifyCleanup, 'created_stamps') && str_contains($verifyCleanup, 'leftovers'));
+check('QA workflow verifies cleanup with if: always()', str_contains($workflow, 'if: always()') && str_contains($workflow, 'verify-synthetic-cleanup.php'));
+check('issue creator adds logs, artifacts and rerun hint', str_contains($issues, '#artifacts') && str_contains($issues, 'Повтор одного теста'));
+check('continuous workflow exists and calls staging-qa', str_contains($continuous, 'uses: ./.github/workflows/staging-qa.yml')
+    && str_contains($continuous, 'secrets: inherit'));
+check('QA artifact security gate exists and is wired', str_contains($ci, 'php tools/verify-qa-artifacts.php')
+    && is_file($root . '/tools/verify-qa-artifacts.php'));
+check('docs explain ChatGPT/Codex QA analysis via GitHub', str_contains($aiDocs, 'GitHub MCP')
+    && str_contains($aiDocs, 'Codex CLI') && str_contains($aiDocs, 'nabilet-qa-report-v1'));
+
 echo "\n", str_repeat('-', 70), "\n";
 printf("Passed: %d, failed: %d\n", $passed, $failed);
 if ($failed > 0) {

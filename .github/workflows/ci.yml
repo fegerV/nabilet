@@ -60,6 +60,15 @@ jobs:
       - name: Staging QA invariants
         run: php tools/verify-staging-qa.php
 
+      - name: Signed development build invariants
+        run: php tools/verify-dev-build.php
+
+      - name: QA artifacts storage security
+        run: php tools/verify-qa-artifacts.php
+
+      - name: HTTPS Pull Deploy invariants
+        run: php tools/verify-pull-deploy.php
+
       - name: Syntax lint
         run: php tools/lint.php
 

@@ -22,6 +22,17 @@ final class ManifestVerifier
         $this->verifySignature($manifest);
         $this->verifyPlatform($manifest);
 
+        // Development-сборки (channel=staging) на production запрещены безусловно:
+        // даже если на продакшн-сервере ошибочно выставят NABILET_UPDATE_CHANNEL=staging,
+        // подписанный dev-артефакт будет отвергнут. Защита не зависит от конфигурации.
+        if ($manifest->isDevelopment() && app()->environment('production')) {
+            throw new AppError(
+                'Установка development-сборок на production запрещена.',
+                'UPDATE_DEV_BUILD_ON_PRODUCTION',
+                422,
+            );
+        }
+
         if ($manifest->channel !== (string) config('updates.channel', 'stable')) {
             throw new AppError(
                 'Релиз предназначен для другого канала обновлений.',

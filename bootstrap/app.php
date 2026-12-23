@@ -180,6 +180,17 @@ return Application::configure(basePath: dirname(__DIR__))
         // staging. Только ставит задачу в тот же конечный автомат; шаги
         // выполняются отдельными процессами `nabilet:update:tick`.
         \Nabilet\Modules\Updater\Console\UpdateApplyCommand::class,
+        // HTTPS Pull Deploy: проверка канала обновлений и постановка подписанного
+        // обновления в очередь без входящего SSH. Регистрация обязательна по той
+        // же причине, что и выше: модульные провайдеры не бутятся, а команды вне
+        // `app/Console/Commands/` Laravel не находит сам.
+        \Nabilet\Modules\Updater\Console\StagingPullCommand::class,
+        // Очистка синтетических данных staging-QA (включая остатки после
+        // аварийного завершения тестов). Запрещена на production; удаляет
+        // строго организации с префиксом `QA Staging <stamp>` и их потомков
+        // в порядке, совместимом с FK. Регистрация обязательна по той же
+        // причине: модульные провайдеры не бутятся.
+        \Nabilet\Modules\QA\Console\CleanupSyntheticCommand::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         // ── Global stack, in order ───────────────────────────────────────────

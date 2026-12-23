@@ -8,7 +8,7 @@ import { apiAdmin, qaMeta, stagingUrl } from './helpers'
 test.describe('staging oauth / MCP diagnostics', () => {
   test.skip(!stagingUrl(), 'QA_BASE_URL / STAGING_URL не заданы')
 
-  test('@staging-oauth MCP metadata and protected resource', async ({ request }, info) => {
+  test('[staging-oauth.metadata] @staging-oauth MCP metadata and protected resource', async ({ request }, info) => {
     const url = stagingUrl()
     qaMeta(info, {
       id: 'staging-oauth.metadata',
@@ -32,7 +32,7 @@ test.describe('staging oauth / MCP diagnostics', () => {
     expect(pr.authorization_servers).toEqual([url])
   })
 
-  test('@staging-oauth MCP endpoint rejects unauthenticated calls and QA diagnostics are available', async ({ request }, info) => {
+  test('[staging-oauth.mcp-diagnostics] @staging-oauth MCP endpoint rejects unauthenticated calls and QA diagnostics are available', async ({ request }, info) => {
     const url = stagingUrl()
     qaMeta(info, {
       id: 'staging-oauth.mcp-diagnostics',
