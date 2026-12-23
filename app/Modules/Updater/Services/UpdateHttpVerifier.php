@@ -67,12 +67,25 @@ final class UpdateHttpVerifier
         }
         foreach (['/', '/admin'] as $path) {
             $body = $read($path)->body();
-            preg_match_all('~(?:src|href)=["\'](/assets/[^"\']+\.(?:js|css))["\']~', $body, $matches);
-            if ($matches[1] === []) {
+            // Сборка с Vite `base: './'` отдаёт `./assets/...`, а старые сборки —
+            // `/assets/...`. Обе формы допустимы; относительные пути раскрываем
+            // через `<base href>` (корень `/`, подкаталог `/sub/`).
+            preg_match_all('~(?:src|href)=["\']((?:\./|/)?assets/[^"\']+\.(?:js|css))["\']~', $body, $matches);
+            $assets = array_unique($matches[1]);
+            if ($assets === []) {
                 throw new AppError('Страница не содержит сборку интерфейса: ' . $path, 'UPDATE_HTTP_ASSETS_MISSING', 503);
             }
-            foreach (array_unique($matches[1]) as $asset) {
-                $response = $read($asset);
+            $baseHref = '/';
+            if (preg_match('~<base\s+href=["\']([^"\']+)["\']~i', $body, $baseMatch) === 1
+                && str_starts_with($baseMatch[1], '/')
+                && ! str_starts_with($baseMatch[1], '//')) {
+                $baseHref = $baseMatch[1];
+            }
+            foreach ($assets as $asset) {
+                $assetPath = str_starts_with($asset, '/')
+                    ? $asset
+                    : rtrim($baseHref, '/') . '/' . substr($asset, 2);
+                $response = $read($assetPath);
                 if (str_contains(strtolower((string) $response->header('Content-Type')), 'text/html')) {
                     throw new AppError('Вместо ресурса интерфейса получена HTML-страница.', 'UPDATE_HTTP_ASSETS_INVALID', 503);
                 }
