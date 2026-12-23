@@ -176,6 +176,10 @@ return Application::configure(basePath: dirname(__DIR__))
         // очереди выходит через --max-time=50, а обновление идёт дольше. Без
         // явной регистрации `schedule:run` упадёт на неизвестной команде.
         \Nabilet\Modules\Updater\Console\UpdateTickCommand::class,
+        // Постановка обновления из локального архива для SSH-развёртывания
+        // staging. Только ставит задачу в тот же конечный автомат; шаги
+        // выполняются отдельными процессами `nabilet:update:tick`.
+        \Nabilet\Modules\Updater\Console\UpdateApplyCommand::class,
     ])
     ->withMiddleware(function (Middleware $middleware): void {
         // ── Global stack, in order ───────────────────────────────────────────

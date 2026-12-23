@@ -152,6 +152,62 @@ final class OAuthBrowserFlowTest extends TestCase
         ])->assertOk()->assertJsonStructure(['access_token']);
     }
 
+    /**
+     * Регрессия сценария «authorize.approved → session_lost»: после успешного
+     * одобрения повторный GET/POST с тем же nonce (обновление страницы,
+     * двойной клик, ретрай MCP-клиента) не должен писать session_lost —
+     * транзакция живёт на сервере, а не в PHP-сессии. Даже после потери
+     * сессии (новый процесс/другой воркер) запрос находит транзакцию и
+     * отвечает «уже обработан», а не «сессия потеряна».
+     */
+    public function test_approved_authorization_does_not_record_session_lost_on_revisit(): void
+    {
+        list($client, $verifier, $challenge) = $this->newClient();
+
+        $params = [
+            'client_id' => (string) $client['client_id'],
+            'redirect_uri' => self::REDIRECT,
+            'response_type' => 'code',
+            'code_challenge' => $challenge,
+            'code_challenge_method' => 'S256',
+            'resource' => OAuthIssuer::resource(),
+            'scope' => 'mcp:read offline_access',
+            'state' => 'regression-state',
+        ];
+        $response = $this->get('/oauth/authorize?' . http_build_query($params))->assertOk();
+        preg_match('/name="nonce" value="([a-f0-9]{32})"/', (string) $response->getContent(), $match);
+        $nonce = $match[1];
+
+        $this->post('/oauth/authorize/login', [
+            'nonce' => $nonce,
+            'email' => self::EMAIL,
+            'password' => self::PASSWORD,
+        ])->assertRedirect();
+
+        $location = $this->post('/oauth/authorize', [
+            'nonce' => $nonce,
+            'decision' => 'approve',
+        ])->assertRedirect()->headers->get('Location');
+        parse_str((string) parse_url((string) $location, PHP_URL_QUERY), $query);
+        $this->assertNotEmpty($query['code'] ?? '');
+        $this->assertSame(1, (int) DB::table('oauth_audit')->where('event', 'authorize.approved')->count());
+
+        // Повторный GET с тем же nonce после одобрения.
+        $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
+        $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.session_lost')->count());
+
+        // «Новый процесс»: PHP-сессия потеряна, но серверная транзакция — нет.
+        $this->flushSession();
+        $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
+        $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.session_lost')->count());
+
+        // Повторная отправка approve без сессии: редирект login_required,
+        // второй код не выпускается и session_lost не пишется.
+        $this->post('/oauth/authorize', ['nonce' => $nonce, 'decision' => 'approve'])->assertRedirect();
+        $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.session_lost')->count());
+        $this->assertSame(1, (int) DB::table('oauth_audit')->where('event', 'authorize.approved')->count());
+    }
+
     private function newClient(): array
     {
         $response = $this->postJson('/oauth/register', [

@@ -202,6 +202,7 @@ final class AgentAdminController extends Controller
             'email' => ['nullable', 'email', 'max:255'],
             'abilities' => ['required', 'array', 'min:1', 'max:8'],
             'abilities.*' => ['string', 'max:64'],
+            'expires_in_days' => ['nullable', 'integer', 'min:1', 'max:365'],
         ]);
 
         $owner = $this->resolveOwner($request, $validated['email'] ?? null);
@@ -221,12 +222,19 @@ final class AgentAdminController extends Controller
 
         $this->guardSystemRead($request->user(), $abilities, $owner);
 
-        $token = $owner->createToken((string) $validated['name'], $abilities);
+        // Срок действия необязателен (обратная совместимость), но если задан —
+        // Sanctum сам перестаёт принимать токен после expires_at. Для QA-токенов
+        // с agent:tests:read/run это ограничивает окно доступа staging.
+        $expiresAt = isset($validated['expires_in_days'])
+            ? now()->addDays((int) $validated['expires_in_days'])
+            : null;
+        $token = $owner->createToken((string) $validated['name'], $abilities, $expiresAt);
 
         return response()->json(['data' => [
             'id' => (int) $token->accessToken->id,
             'name' => (string) $validated['name'],
             'abilities' => $abilities,
+            'expires_at' => $expiresAt?->toIso8601String(),
             'token' => $token->plainTextToken,
         ]], 201);
     }

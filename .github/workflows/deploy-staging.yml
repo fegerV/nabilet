@@ -1,0 +1,301 @@
+name: Deploy staging
+
+# Ручное развёртывание staging по SSH. Production этот workflow не трогает:
+# адрес и доступы берутся только из секретов STAGING_*, а запуск — только
+# workflow_dispatch (без push/расписания).
+#
+# Последовательность: точный commit SHA → гейты CI → lock-файлы → типы/тесты →
+# сборка frontend → update-safe ZIP → SCP на сервер → бэкап → безопасное
+# обновление через конечный автомат → health check → API-smoke → браузерный
+# smoke → отчёт.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref или commit SHA для развёртывания на staging'
+        required: true
+        default: 'main'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    name: Mandatory gates (same commit)
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Build update-safe artifact
+    needs: gates
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha: ${{ steps.meta.outputs.sha }}
+      checksum: ${{ steps.package.outputs.checksum }}
+      signed: ${{ steps.sign.outputs.signed }}
+      archive: ${{ steps.package.outputs.archive }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring, openssl, pdo, pdo_mysql, curl, zip
+          coverage: none
+          tools: composer:v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Resolve commit SHA
+        id: meta
+        shell: bash
+        run: |
+          set -e
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies from lock files
+        run: npm ci --no-audit --no-fund
+
+      - name: Static analysis and tests (frontend)
+        run: |
+          npm run typecheck
+          npm run test
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Sign manifest when a release key is configured
+        id: sign
+        shell: bash
+        env:
+          PRIVATE_KEY_PEM: ${{ secrets.NABILET_UPDATE_PRIVATE_KEY_PEM }}
+        run: |
+          set -e
+          if [ -n "$PRIVATE_KEY_PEM" ]; then
+            printf '%s' "$PRIVATE_KEY_PEM" > "$RUNNER_TEMP/update-private-key.pem"
+            chmod 600 "$RUNNER_TEMP/update-private-key.pem"
+            echo "NABILET_UPDATE_PRIVATE_KEY=$RUNNER_TEMP/update-private-key.pem" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Ключ подписи не задан: staging применит архив по SHA-256 без подписи манифеста."
+          fi
+
+      - name: Build update-safe ZIP and verify artifact
+        id: package
+        shell: bash
+        run: |
+          set -e
+          SHA='${{ steps.meta.outputs.sha }}'
+          V=$(node -p 'require("./package.json").version')
+          php tools/verify-release-version.php --version="$V" --allow-unreleased
+          export GITHUB_SHA="$SHA"
+          php scripts/build-hosting-zip.php --version="$V" --update-safe --output-dir=staging-artifact
+          ZIP=$(find staging-artifact -maxdepth 1 -name 'nabilet-update-safe-*.zip' | head -n 1)
+          test -n "$ZIP"
+          php tools/verify-release-artifact.php \
+            --manifest=staging-artifact/manifest.json \
+            --expected-version="$V" \
+            --expected-commit="$SHA"
+          SUM=$(sha256sum "$ZIP" | awk '{print $1}')
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "archive=$(basename "$ZIP")" >> "$GITHUB_OUTPUT"
+          echo "checksum=$SUM" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-artifact
+          path: staging-artifact/*
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy to staging over SSH
+    needs: [package]
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-artifact
+          path: staging-artifact
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring, openssl, curl
+          coverage: none
+          tools: none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Validate staging secrets
+        env:
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+          SITE_ROOT: ${{ secrets.STAGING_SITE_ROOT }}
+          URL: ${{ secrets.STAGING_URL }}
+        run: |
+          set -e
+          for name in SSH_HOST SSH_USER SSH_PRIVATE_KEY SSH_KNOWN_HOSTS SITE_ROOT URL; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Не задан обязательный секрет STAGING_${name}"
+              exit 1
+            fi
+          done
+
+      - name: Configure SSH key and known hosts
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/ssh"
+          chmod 700 "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/deploy_key"
+          chmod 600 "$RUNNER_TEMP/ssh/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          chmod 644 "$RUNNER_TEMP/ssh/known_hosts"
+
+      - name: Deliver artifact over SCP
+        env:
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
+          SITE_ROOT: ${{ secrets.STAGING_SITE_ROOT }}
+        run: |
+          set -e
+          remote() {
+            ssh -i "$RUNNER_TEMP/ssh/deploy_key" -p "${SSH_PORT:-22}" \
+              -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+              -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" "$@"
+          }
+          copy() {
+            scp -i "$RUNNER_TEMP/ssh/deploy_key" -P "${SSH_PORT:-22}" \
+              -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+              -o StrictHostKeyChecking=yes "$@"
+          }
+          REMOTE_DIR="$SITE_ROOT/storage/app/updates/incoming"
+          remote "mkdir -p '$REMOTE_DIR'"
+          copy staging-artifact/*.zip staging-artifact/manifest.json \
+            scripts/deploy/apply-on-server.sh "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
+
+      - name: Backup and safe update on staging
+        env:
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
+          SITE_ROOT: ${{ secrets.STAGING_SITE_ROOT }}
+          ARCHIVE: ${{ needs.package.outputs.archive }}
+          CHECKSUM: ${{ needs.package.outputs.checksum }}
+          SIGNED: ${{ needs.package.outputs.signed }}
+        run: |
+          set -e
+          remote() {
+            ssh -i "$RUNNER_TEMP/ssh/deploy_key" -p "${SSH_PORT:-22}" \
+              -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+              -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" "$@"
+          }
+          REMOTE_DIR="$SITE_ROOT/storage/app/updates/incoming"
+          if [ "$SIGNED" = "true" ]; then
+            remote "bash '$REMOTE_DIR/apply-on-server.sh' '$SITE_ROOT' '$REMOTE_DIR/$ARCHIVE' '$CHECKSUM' '$REMOTE_DIR/manifest.json'"
+          else
+            remote "bash '$REMOTE_DIR/apply-on-server.sh' '$SITE_ROOT' '$REMOTE_DIR/$ARCHIVE' '$CHECKSUM'"
+          fi
+
+      - name: API smoke (health, storefront, QA report)
+        env:
+          STAGING_URL: ${{ secrets.STAGING_URL }}
+          STAGING_API_TOKEN: ${{ secrets.STAGING_API_TOKEN }}
+        run: |
+          set -e
+          php scripts/deploy/staging-smoke.php \
+            "$STAGING_URL" \
+            "${{ needs.package.outputs.version }}" \
+            "${{ needs.package.outputs.sha }}" \
+            "" \
+            staging-report.json
+
+      - name: Install browser for read-only smoke
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Browser smoke (OAuth metadata, read-only)
+        env:
+          E2E_BASE_URL: ${{ secrets.STAGING_URL }}
+        run: npx playwright test tests/e2e/oauth-connection.spec.ts --grep "OAuth metadata advertises"
+
+      - name: Publish deployment report
+        if: always()
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          SHA: ${{ needs.package.outputs.sha }}
+          CHECKSUM: ${{ needs.package.outputs.checksum }}
+          SIGNED: ${{ needs.package.outputs.signed }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          set -e
+          {
+            echo "## Staging deploy"
+            echo ""
+            echo "- result: **$OUTCOME**"
+            echo "- version: \`$VERSION\`"
+            echo "- commit: \`$SHA\`"
+            echo "- archive sha256: \`$CHECKSUM\`"
+            echo "- manifest signed: \`$SIGNED\`"
+            echo "- finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo ""
+            if [ -f staging-report.json ]; then
+              echo "### API smoke"
+              echo '```json'
+              cat staging-report.json
+              echo '```'
+            else
+              echo "API smoke report was not produced (deployment stopped earlier)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          import json, os, pathlib
+          path = pathlib.Path('staging-report.json')
+          report = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'ok': False, 'checks': []}
+          report.update({
+              'version': os.environ.get('VERSION', ''),
+              'commit': os.environ.get('SHA', ''),
+              'archive_sha256': os.environ.get('CHECKSUM', ''),
+              'signed': os.environ.get('SIGNED', '') == 'true',
+              'job_status': os.environ.get('OUTCOME', ''),
+          })
+          path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: staging-report-${{ needs.package.outputs.sha }}
+          path: |
+            staging-report.json
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 14

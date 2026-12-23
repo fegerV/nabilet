@@ -11,6 +11,7 @@ Route::prefix('admin/qa')
     ->middleware(['auth:api', 'admin', \Nabilet\Core\Http\Middleware\EnsurePlatformAdmin::class])
     ->group(function (): void {
         Route::get('/environment', [QAController::class, 'environment']);
+        Route::get('/report', [QAController::class, 'report']);
         Route::get('/scenarios', [QAController::class, 'scenarios']);
         Route::get('/runs', [QAController::class, 'runs']);
         Route::post('/runs', [QAController::class, 'run']);

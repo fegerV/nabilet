@@ -163,6 +163,38 @@ final class AgentPermissionSplitTest extends TestCase
             ->where('name', 'for-other')->count());
     }
 
+    public function test_platform_admin_can_issue_expiring_qa_token(): void
+    {
+        $owner = $this->staff('sysadmin@example.test');
+
+        $response = $this->actingAs($owner, 'api')->postJson('/api/v1/admin/agent/tokens', [
+            'name' => 'qa-ci',
+            'abilities' => [AgentCapabilities::READ, AgentCapabilities::TESTS_READ],
+            'expires_in_days' => 7,
+        ])->assertStatus(201);
+
+        $this->assertNotNull($response->json('data.expires_at'), 'expires_at должен возвращаться при выдаче');
+        $token = (string) $response->json('data.token');
+        $row = DB::table('personal_access_tokens')->where('name', 'qa-ci')->first();
+        $this->assertNotNull($row);
+        $this->assertNotNull($row->expires_at, 'Срок действия должен сохраняться в personal_access_tokens');
+
+        $this->actingAs($owner, 'api')->postJson('/api/v1/admin/agent/tokens', [
+            'name' => 'qa-too-long',
+            'abilities' => [AgentCapabilities::TESTS_READ],
+            'expires_in_days' => 366,
+        ])->assertStatus(422);
+        $this->assertSame(0, (int) DB::table('personal_access_tokens')->where('name', 'qa-too-long')->count());
+
+        // Истёкший токен перестаёт приниматься MCP-сервером.
+        DB::table('personal_access_tokens')->where('id', $row->id)->update(['expires_at' => now()->subMinute()]);
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $this->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 777, 'method' => 'tools/list', 'params' => [],
+        ], ['Authorization' => 'Bearer ' . $token, 'Accept' => 'application/json, text/event-stream'])
+            ->assertStatus(401);
+    }
+
     /** @param list<string> $abilities @return array<string, string> */
     private function headers(\Nabilet\Modules\Core\Users\Models\User $user, array $abilities): array
     {
