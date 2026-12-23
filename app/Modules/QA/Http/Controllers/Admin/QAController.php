@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Nabilet\Core\Errors\ValidationError;
+use Nabilet\Modules\Agent\Services\AgentDiagnostics;
 use Nabilet\Modules\QA\Jobs\RunTestScenarioJob;
 use Nabilet\Modules\QA\Jobs\RunTestSuiteJob;
 use Nabilet\Modules\QA\Services\TestRunner;
@@ -30,6 +31,35 @@ final class QAController extends Controller
     public function environment(): JsonResponse
     {
         return response()->json(['data' => $this->runner->sandboxEnvironment()]);
+    }
+
+    /**
+     * Единый обезличенный JSON-отчёт для экспорта из QA Center.
+     *
+     * Собирается из того же `AgentDiagnostics`, что и MCP-отчёт, чтобы не
+     * держать вторую копию правил маскирования. Дополнительно добавляет
+     * состояние модулей, маршрутов и результаты QA-запусков (уже
+     * прогнанные через `TestRunStore::sanitize`). Отдаётся файлом и не
+     * кешируется: конфигурация и версия меняются после обновлений.
+     */
+    public function report(AgentDiagnostics $diagnostics): JsonResponse
+    {
+        $report = $diagnostics->systemDiagnosticReport();
+        $report['modules'] = $diagnostics->moduleStatus();
+        $report['routes'] = $diagnostics->routeStatus();
+        $report['qa'] = [
+            'sandbox' => $this->runner->sandboxEnvironment(),
+            'scenarios' => TestScenarioRegistry::all(),
+            'runs' => TestRunStore::sanitize(TestRunStore::all(20)),
+        ];
+        $report['exported_at'] = now()->toIso8601String();
+        $report['note'] = 'Отчёт обезличен: секреты, токены и персональные данные исключены.';
+
+        return response()->json($report, 200, [
+            'Content-Disposition' => 'attachment; filename="nabilet-qa-report-'
+                . gmdate('Ymd-His') . '.json"',
+            'Cache-Control' => 'no-store, no-cache, must-revalidate',
+        ]);
     }
 
     private function assertRateLimit(): void

@@ -82,6 +82,32 @@ class AgentTokenCommandTest extends TestCase
         $this->assertSame(1, $this->tokenCount($user));
     }
 
+    public function test_expiring_token_sets_expires_at_and_invalid_days_is_refused(): void
+    {
+        $user = $this->seedStaffUser();
+
+        $this->artisan('nabilet:agent-token', [
+            'email' => self::EMAIL,
+            '--abilities' => 'agent:tests:read',
+            '--days' => '7',
+        ])->assertExitCode(0);
+
+        $row = DB::table('personal_access_tokens')
+            ->where('tokenable_type', $user::class)
+            ->where('tokenable_id', $user->id)
+            ->first();
+        $this->assertNotNull($row);
+        $this->assertNotNull($row->expires_at, '--days должен записывать expires_at');
+        $this->assertTrue(strtotime((string) $row->expires_at) > time() + 6 * 86400);
+
+        $this->artisan('nabilet:agent-token', [
+            'email' => self::EMAIL,
+            '--abilities' => 'agent:tests:read',
+            '--days' => '0',
+        ])->assertExitCode(1);
+        $this->assertSame(1, $this->tokenCount($user));
+    }
+
     private function tokenCount(object $user): int
     {
         return (int) DB::table('personal_access_tokens')

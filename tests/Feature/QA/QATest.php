@@ -109,6 +109,7 @@ final class QATest extends TestCase
     public function test_admin_qa_routes_require_platform_admin(): void
     {
         $this->getJson('/api/v1/admin/qa/scenarios')->assertStatus(401);
+        $this->getJson('/api/v1/admin/qa/report')->assertStatus(401);
 
         $orgId = (int) \Illuminate\Support\Facades\DB::table('organizations')->insertGetId([
             'public_id' => (string) \Illuminate\Support\Str::ulid()->toBase32(),
@@ -122,6 +123,30 @@ final class QATest extends TestCase
         $this->actingAs(\Nabilet\Modules\Core\Users\Models\User::query()->findOrFail($userId), 'api')
             ->getJson('/api/v1/admin/qa/scenarios')
             ->assertStatus(403);
+        $this->getJson('/api/v1/admin/qa/report')->assertStatus(403);
+    }
+
+    public function test_platform_admin_can_export_sanitized_qa_report(): void
+    {
+        $orgId = $this->organization();
+        $this->actingAsStaff($orgId);
+
+        $response = $this->getJson('/api/v1/admin/qa/report')->assertOk();
+        $disposition = (string) $response->headers->get('Content-Disposition');
+        $this->assertStringContainsString('attachment', $disposition);
+        $this->assertStringContainsString('nabilet-qa-report-', $disposition);
+
+        $report = $response->json();
+        $this->assertIsArray($report);
+        foreach (['version', 'commit_sha', 'database', 'modules', 'routes', 'cron', 'queue', 'updates', 'tests', 'qa'] as $key) {
+            $this->assertArrayHasKey($key, $report, 'В отчёте нет раздела ' . $key);
+        }
+        $this->assertArrayHasKey('sandbox', $report['qa']);
+        $this->assertArrayHasKey('scenarios', $report['qa']);
+        $this->assertArrayHasKey('runs', $report['qa']);
+
+        $json = (string) json_encode($report, JSON_UNESCAPED_UNICODE);
+        $this->assertStringNotContainsString((string) config('app.key'), $json, 'APP_KEY не должен попадать в отчёт');
     }
 
     public function test_platform_admin_can_run_a_diagnostic_scenario(): void

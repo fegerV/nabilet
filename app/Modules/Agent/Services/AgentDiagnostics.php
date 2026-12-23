@@ -154,6 +154,9 @@ final class AgentDiagnostics
                 // дополнительно не даёт агенту случайно получить длинный дамп.
                 'message' => $message,
                 'error_id' => substr(Sha256Hex::of($date . '|' . $level . '|' . $message), 0, 12),
+                // Идентификатор запроса связывает ошибку frontend/API с серверным
+                // логом; это не персональные данные и не секрет.
+                'request_id' => (string) ($entry['request_id'] ?? ''),
             ];
         }
 

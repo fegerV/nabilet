@@ -36,6 +36,7 @@ class IssueAgentTokenCommand extends Command
         {email : E-mail staff-пользователя, от имени которого работает агент}
         {--name=AI agent : Название токена (видно владельцу в списке)}
          {--abilities=agent:read : Список полномочий через запятую}
+        {--days= : Срок действия токена в днях (1..365; по умолчанию бессрочно)}
         {--revoke-all : Отозвать ВСЕ agent-токены и выйти (для инцидента; новый не выпускается)}
         {--rotate : Отозвать прежние agent-токены и выпустить новый}
         {--list : Только показать активные agent-токены, ничего не выпускать}';
@@ -107,14 +108,27 @@ class IssueAgentTokenCommand extends Command
 
             return self::FAILURE;
         }
-        $token = $user->createToken($name, $abilities);
+
+        $daysOption = $this->option('days');
+        $expiresAt = null;
+        if ($daysOption !== null && $daysOption !== '') {
+            if (preg_match('/^\d+$/', (string) $daysOption) !== 1 || (int) $daysOption < 1 || (int) $daysOption > 365) {
+                $this->error('--days должен быть целым числом от 1 до 365.');
+
+                return self::FAILURE;
+            }
+            $expiresAt = now()->addDays((int) $daysOption);
+        }
+
+        $token = $user->createToken($name, $abilities, $expiresAt);
 
         $this->info('Токен выпущен. Скопируйте его СЕЙЧАС — позже он не показывается:');
         $this->line('');
         $this->line($token->plainTextToken);
         $this->line('');
         $this->line(sprintf(
-            'Подключение агента: URL https://ваш-домен/mcp, заголовок Authorization: Bearer <токен>.',
+            'Подключение агента: URL https://ваш-домен/mcp, заголовок Authorization: Bearer <токен>. Срок действия: %s.',
+            $expiresAt !== null ? $expiresAt->toIso8601String() : 'бессрочно',
         ));
 
         return self::SUCCESS;

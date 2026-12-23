@@ -148,6 +148,24 @@ async function cleanupRun(run: RunInfo): Promise<void> {
   }
 }
 
+async function exportReport(): Promise<void> {
+  try {
+    const report = await get<Record<string, unknown>>('/admin/qa/report')
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `nabilet-qa-report-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    ui.notify('mint', 'Отчёт экспортирован', 'JSON-файл загружен')
+  } catch (err) {
+    ui.notify('rose', 'Не удалось получить отчёт', err instanceof Error ? err.message : String(err))
+  }
+}
+
 function toggleDetails(run: RunInfo): void {
   expanded.value = expanded.value === run.id ? null : run.id
 }
@@ -181,7 +199,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mx-auto max-w-[1100px]">
-    <NPageHeader title="Центр тестирования" subtitle="Сценарии диагностики и sandbox-тесты для системного администратора." />
+    <NPageHeader title="Центр тестирования" subtitle="Сценарии диагностики и sandbox-тесты для системного администратора.">
+      <template #actions>
+        <NButton variant="secondary" @click="exportReport">Экспорт JSON-отчёта</NButton>
+      </template>
+    </NPageHeader>
 
     <p v-if="error" role="alert" class="surface-card mt-5 border-rose-500/30 px-4 py-3 text-sm text-rose-400">{{ error }}</p>
 
