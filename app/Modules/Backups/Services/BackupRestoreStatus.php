@@ -16,6 +16,12 @@ namespace Nabilet\Modules\Backups\Services;
  * `failed` после, а проценты внутри файлового этапа считаются от реально
  * извлечённых файлов. Статус переживает перезагрузку страницы — он лежит на
  * диске, а не в памяти очереди.
+ *
+ * Внутренний статус — не HTTP-ответ: контроллер отдаёт его внутри `{"data": ...}`,
+ * где `error` — человекочитаемая строка причины, а `next_action`/`rollback`/
+ * `safety_backup` — рекомендации администратору. Это не §66 error envelope,
+ * поэтому запись статуса идёт только через методы этого класса, а не сборкой
+ * массива `'error' => '…'` в задании.
  */
 final class BackupRestoreStatus
 {
@@ -60,6 +66,10 @@ final class BackupRestoreStatus
             'finished_at' => null,
             'result' => null,
             'error' => null,
+            'next_action' => null,
+            'rollback' => null,
+            'safety_backup' => null,
+            'verification' => null,
             'progress' => [
                 'percent' => 0,
                 'stage' => $stages[0][0] ?? null,
@@ -111,6 +121,10 @@ final class BackupRestoreStatus
             'finished_at' => $current['finished_at'] ?? null,
             'result' => $current['result'] ?? null,
             'error' => $current['error'] ?? null,
+            'next_action' => $current['next_action'] ?? null,
+            'rollback' => $current['rollback'] ?? null,
+            'safety_backup' => $current['safety_backup'] ?? null,
+            'verification' => $current['verification'] ?? null,
             'progress' => [
                 'percent' => $overall,
                 'stage' => $stage,
@@ -123,16 +137,52 @@ final class BackupRestoreStatus
     /** @param array<string, mixed> $result */
     public function finish(bool $ok, array $result): void
     {
+        if (! $ok) {
+            $this->fail((string) ($result['error'] ?? 'Неизвестная ошибка'), $result);
+
+            return;
+        }
+
         $current = $this->read() ?? [];
         $progress = $current['progress'] ?? [];
         $this->write([
-            'state' => $ok ? 'done' : 'failed',
+            'state' => 'done',
             'file' => (string) ($current['file'] ?? ''),
             'target' => (string) ($current['target'] ?? ''),
             'started_at' => (string) ($current['started_at'] ?? now()->toIso8601String()),
             'finished_at' => now()->toIso8601String(),
-            'result' => $ok ? $result : null,
-            'error' => $ok ? null : (string) ($result['error'] ?? 'Неизвестная ошибка'),
+            'result' => $result,
+            'error' => null,
+            'next_action' => $result['next_action'] ?? null,
+            'rollback' => $result['rollback'] ?? null,
+            'safety_backup' => $result['safety_backup'] ?? null,
+            'verification' => $result['verification'] ?? null,
+            'progress' => is_array($progress) ? $progress : [],
+        ]);
+    }
+
+    /**
+     * Завершить восстановление ошибкой, сохранив рекомендации администратору:
+     * `next_action`, состояние отката базы и имя страховочной копии.
+     *
+     * @param array<string, mixed> $details
+     */
+    public function fail(string $error, array $details = []): void
+    {
+        $current = $this->read() ?? [];
+        $progress = $current['progress'] ?? [];
+        $this->write([
+            'state' => 'failed',
+            'file' => (string) ($current['file'] ?? ''),
+            'target' => (string) ($current['target'] ?? ''),
+            'started_at' => (string) ($current['started_at'] ?? now()->toIso8601String()),
+            'finished_at' => now()->toIso8601String(),
+            'result' => null,
+            'error' => $error,
+            'next_action' => isset($details['next_action']) ? (string) $details['next_action'] : null,
+            'rollback' => isset($details['rollback']) ? (string) $details['rollback'] : null,
+            'safety_backup' => isset($details['safety_backup']) ? (string) $details['safety_backup'] : null,
+            'verification' => null,
             'progress' => is_array($progress) ? $progress : [],
         ]);
     }

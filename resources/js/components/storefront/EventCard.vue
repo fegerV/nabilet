@@ -94,6 +94,10 @@ const venueCity = computed(() =>
 const sessionStartsAt = computed(
   () => nextSession.value?.startsAt ?? nextSession.value?.starts_at ?? ''
 )
+/** Пояс мероприятия — контекст показа местного времени сеанса. */
+const eventTimezone = computed(
+  () => nextSession.value?.timezone ?? props.event.timezone ?? undefined
+)
 
 /* ── «♡ Избранное» ─────────────────────────────────────────────────────────
  * Адресуем мероприятие `public_id`: внутри `EventResource` есть и внутренний
@@ -179,7 +183,7 @@ async function onFavorite(): Promise<void> {
 
       <div v-if="nextSession" class="absolute inset-x-0 bottom-0 p-3 text-white">
         <p class="text-2xs font-medium uppercase tracking-wide text-white/80">
-          {{ dateFull(sessionStartsAt) }} · {{ time(sessionStartsAt) }}
+          {{ dateFull(sessionStartsAt, eventTimezone) }} · {{ time(sessionStartsAt, eventTimezone) }}
         </p>
         <p v-if="priceFromMinor !== null" class="mt-0.5 text-base font-semibold tabular-nums">
           от {{ money(priceFromMinor) }}

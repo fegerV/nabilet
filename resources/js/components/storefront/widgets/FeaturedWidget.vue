@@ -84,8 +84,8 @@ function open(slug: string | undefined, id: string): void {
           <span class="block truncate text-sm font-semibold text-content">{{ event.title }}</span>
           <span class="mt-1 block text-xs text-muted">
             <template v-if="event.sessions?.length">
-              {{ dateFull(event.sessions[0]?.startsAt ?? event.sessions[0]?.starts_at ?? '') }} ·
-              {{ time(event.sessions[0]?.startsAt ?? event.sessions[0]?.starts_at ?? '') }}
+              {{ dateFull(event.sessions[0]?.startsAt ?? event.sessions[0]?.starts_at ?? '', event.timezone ?? event.sessions[0]?.timezone ?? undefined) }} ·
+              {{ time(event.sessions[0]?.startsAt ?? event.sessions[0]?.starts_at ?? '', event.timezone ?? event.sessions[0]?.timezone ?? undefined) }}
             </template>
           </span>
           <span class="mt-2 block text-sm font-semibold tabular-nums text-content">

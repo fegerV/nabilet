@@ -412,34 +412,23 @@ async function copyPricesFromSession(): Promise<void> {
   copyError.value = null
   copyNotice.value = null
   try {
-    const srcInv = await fetchInventory(Number(copySourceSessionId.value))
-    const items = (srcInv.items ?? []) as InventoryItem[]
-    // Собираем цену по ряду/стоячей зоне из исходного сеанса.
-    const byKey = new Map<string, number>()
-    for (const it of items) {
-      const isStanding = it.type === 'standing' || it.standing_zone_id != null
-      const keyId = isStanding ? Number(it.standing_zone_id ?? 0) : Number(it.seat?.row_id ?? 0)
-      if (!keyId) continue
-      const k = `${isStanding ? 'z' : 'r'}${keyId}`
-      if (!byKey.has(k)) byKey.set(k, Number(it.price_amount ?? 0))
-    }
-    const payloadRows = rows.value
-      .map((r) => {
-        const k = `${r.kind === 'standing' ? 'z' : 'r'}${r.id}`
-        const price = byKey.get(k)
-        if (price === undefined) return null
-        return {
-          ...(r.kind === 'standing' ? { standing_zone_id: r.id } : { row_id: r.id }),
-          price_amount: price,
-        }
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null)
-    if (payloadRows.length === 0) {
-      copyError.value = 'В исходном сеансе нет совпадающих рядов.'
-      return
-    }
-    await send(`/inventory/sessions/${sessionId.value}/prices`, 'PATCH', { rows: payloadRows, session_only: true })
-    copyNotice.value = `Скопировано цен: ${payloadRows.length}.`
+    // Цены считает и сопоставляет сервер: мода по ряду/зоне исходного сеанса,
+    // сопоставление по сектору, номеру ряда и названию зоны. Клиент не берёт
+    // цену первого места и не шлёт ручной массив цен.
+    const res = await send<{
+      matched_rows: number
+      unmatched_rows: number
+      items_kept_individual: number
+    }>('/price-templates/copy', 'POST', {
+      source_session_id: Number(copySourceSessionId.value),
+      target_session_id: sessionId.value,
+    })
+    const d = res.data
+    copyNotice.value = `Скопировано цен: ${d.matched_rows}.`
+      + (d.unmatched_rows > 0 ? ` Не найдено строк: ${d.unmatched_rows}.` : '')
+      + (d.items_kept_individual > 0
+        ? ` Сохранены индивидуальные цены: ${d.items_kept_individual}.`
+        : '')
     await load()
   } catch (e) {
     copyError.value = e instanceof Error ? e.message : String(e)

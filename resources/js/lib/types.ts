@@ -109,6 +109,8 @@ export interface EventCard {
   priceFromMinor?: number
   price_from_minor?: number
   status: EventStatus
+  /** IANA-пояс мероприятия: контекст показа местного времени (wall-clock). */
+  timezone?: string | null
   sessionsCount?: number
   sessions_count?: number
   /** Сеансы: то, что реально покупает пользователь. */
@@ -116,6 +118,7 @@ export interface EventCard {
     id: string
     startsAt?: string
     starts_at?: string
+    timezone?: string | null
     hall?: string
     hall_name?: string
     availableSeats?: number
@@ -154,6 +157,7 @@ export interface TicketCard {
   eventTitle: string
   venue: string
   sessionAt: string
+  timezone?: string | null
   sector: string
   row: number
   seat: number

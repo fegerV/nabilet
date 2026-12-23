@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nabilet\Modules\Pricing\Services;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Nabilet\Core\Errors\NotFoundError;
 use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Modules\Core\Settings\SettingsStore;
@@ -12,18 +13,24 @@ use Nabilet\Modules\Events\Models\Session;
 use Nabilet\Modules\Inventory\Services\InventoryService;
 
 /**
- * Сохраняемые тарифные шаблоны: именованный набор цен рядов и стоячих зон.
+ * Тарифные шаблоны: снимок цен рядов и стоячих зон сеанса для повторного
+ * применения на других сеансах этого зала.
  *
- * Хранятся в `settings` (scope = price_templates:{organizationId}) — отдельная
- * таблица не нужна. Шаблон не привязан к id конкретного сеанса: ряд описан
- * сектором и номером, стоячая зона — названием. Поэтому его можно применить к
- * другому сеансу того же зала, в том числе после публикации новой версии схемы.
- * Применение меняет только цены сеанса (session_only = true): сетка зала,
- * проданные места и холды не затрагиваются.
+ * Хранятся в `settings` (scope = price_templates:{organizationId}) и не зависят
+ * от id конкретных рядов: привязка идёт по названию сектора и номеру ряда
+ * (или названию стоячей зоны), поэтому шаблон переживает новую версию схемы
+ * зала и применяется к любому сеансу с тем же залом.
+ *
+ * Цена строки — самое частое значение среди мест ряда (мода), а не цена первого
+ * места: VIP-место в начале ряда не должно становиться «базовой» ценой всего
+ * ряда. Индивидуальные цены мест (VIP) и занятые позиции (проданные билеты,
+ * действующие брони) при применении не перезаписываются — это гарантирует
+ * InventoryService::updateRowPrices().
  */
 final class PriceTemplateService
 {
     private const KEY = 'templates';
+    private const MAX_TEMPLATES = 100;
 
     private SettingsStore $store;
 
@@ -40,11 +47,24 @@ final class PriceTemplateService
     {
         $raw = $this->store->values($this->scope($organizationId))[self::KEY] ?? [];
 
-        return is_array($raw) ? array_values(array_filter($raw, 'is_array')) : [];
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $templates = [];
+        foreach ($raw as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $templates[] = $this->normalizeTemplate($item);
+        }
+
+        return $templates;
     }
 
     /**
-     * Снять текущие цены сеанса в шаблон. Одноимённый шаблон обновляется.
+     * Сохранить текущие цены сеанса как именованный тариф. Одноимённый тариф
+     * заменяется (id сохраняется), чтобы двойное сохранение не плодило копии.
      *
      * @return array{id: string, name: string, rows: list<array{kind: string, sector: string, row_number: string, zone_name: string, price_amount: int}>, created_at: string}
      */
@@ -63,7 +83,7 @@ final class PriceTemplateService
 
         $templates = $this->all($organizationId);
         $template = [
-            'id' => (string) \Illuminate\Support\Str::ulid()->toBase32(),
+            'id' => (string) Str::ulid()->toBase32(),
             'name' => $name,
             'rows' => $rows,
             'created_at' => now()->toIso8601String(),
@@ -71,15 +91,15 @@ final class PriceTemplateService
 
         $replaced = false;
         foreach ($templates as $index => $existing) {
-            if (mb_strtolower(trim((string) ($existing['name'] ?? ''))) === mb_strtolower($name)) {
-                $template['id'] = (string) ($existing['id'] ?? $template['id']);
+            if (mb_strtolower($existing['name']) === mb_strtolower($name)) {
+                $template['id'] = $existing['id'];
                 $templates[$index] = $template;
                 $replaced = true;
                 break;
             }
         }
         if (! $replaced) {
-            if (count($templates) >= 100) {
+            if (count($templates) >= self::MAX_TEMPLATES) {
                 throw new ValidationError(['name' => ['Достигнут предел 100 тарифных шаблонов.']]);
             }
             $templates[] = $template;
@@ -95,7 +115,7 @@ final class PriceTemplateService
         $templates = $this->all($organizationId);
         $kept = array_values(array_filter(
             $templates,
-            static fn (array $t): bool => (string) ($t['id'] ?? '') !== $templateId,
+            static fn (array $t): bool => $t['id'] !== $templateId,
         ));
         if (count($kept) === count($templates)) {
             throw new NotFoundError('PriceTemplate', $templateId);
@@ -105,8 +125,9 @@ final class PriceTemplateService
     }
 
     /**
-     * Применить шаблон к сеансу: цены меняются только у свободных мест этого
-     * сеанса; строкам, которых нет в зале, шаблон не мешает.
+     * Применить тариф к сеансу: цены меняются только у свободных мест без
+     * индивидуальной цены; сетка зала, VIP-места, проданные билеты и брони не
+     * затрагиваются.
      *
      * @return array<string, mixed>
      */
@@ -114,7 +135,7 @@ final class PriceTemplateService
     {
         $template = null;
         foreach ($this->all($organizationId) as $candidate) {
-            if ((string) ($candidate['id'] ?? '') === $templateId) {
+            if ($candidate['id'] === $templateId) {
                 $template = $candidate;
                 break;
             }
@@ -124,36 +145,81 @@ final class PriceTemplateService
         }
 
         $this->findSession($organizationId, $sessionId);
+        $result = $this->applyRows($sessionId, $template['rows']);
+        $result['template_id'] = $templateId;
+
+        return $result;
+    }
+
+    /**
+     * Скопировать цены другого сеанса в целевой сеанс.
+     *
+     * Бизнес-логика та же, что у тарифного шаблона: снимок рядов исходного
+     * сеанса (мода по ряду/зоне, не первое место) → сопоставление с целевым
+     * сеансом по сектору, номеру ряда и названию стоячей зоны. Цены меняются
+     * только у свободных мест без индивидуальной цены и только в этом сеансе.
+     *
+     * @return array<string, mixed>
+     */
+    public function copyFromSession(int $organizationId, int $sourceSessionId, int $targetSessionId): array
+    {
+        $this->findSession($organizationId, $sourceSessionId);
+        $this->findSession($organizationId, $targetSessionId);
+
+        if ($sourceSessionId === $targetSessionId) {
+            throw new ValidationError(['source_session_id' => ['Исходный и целевой сеанс должны быть разными.']]);
+        }
+
+        $rows = $this->snapshotRows($sourceSessionId);
+        if ($rows === []) {
+            throw new ValidationError(['source_session_id' => ['В исходном сеансе нет инвентаря для копирования цен.']]);
+        }
+
+        $result = $this->applyRows($targetSessionId, $rows);
+        $result['source_session_id'] = $sourceSessionId;
+        $result['target_session_id'] = $targetSessionId;
+
+        return $result;
+    }
+
+    /**
+     * Общий путь применения снимка цен (тариф или копирование) к сеансу.
+     *
+     * @param  list<array{kind: string, sector: string, row_number: string, zone_name: string, price_amount: int}>  $rows
+     * @return array<string, mixed>
+     */
+    private function applyRows(int $sessionId, array $rows): array
+    {
         $index = $this->targetIndex($sessionId);
         $payload = [];
         $unmatched = 0;
 
-        foreach ((array) ($template['rows'] ?? []) as $entry) {
-            if (! is_array($entry)) {
-                continue;
-            }
-            $kind = (string) ($entry['kind'] ?? '');
+        foreach ($rows as $entry) {
             $key = $this->key(
-                $kind,
-                (string) ($entry['sector'] ?? ''),
-                (string) ($entry['row_number'] ?? ''),
-                (string) ($entry['zone_name'] ?? ''),
+                $entry['kind'],
+                $entry['sector'],
+                $entry['row_number'],
+                $entry['zone_name'],
             );
             if (! isset($index[$key])) {
                 $unmatched++;
                 continue;
             }
 
-            $price = max(0, (int) ($entry['price_amount'] ?? 0));
-            $payload[] = $index[$key] + ['price_amount' => $price];
+            $price = max(0, $entry['price_amount']);
+            $target = $index[$key];
+            if (isset($target['row_id'])) {
+                $payload[] = ['row_id' => $target['row_id'], 'price_amount' => $price];
+            } else {
+                $payload[] = ['standing_zone_id' => $target['standing_zone_id'], 'price_amount' => $price];
+            }
         }
 
         if ($payload === []) {
-            throw new ValidationError(['template' => ['Тариф не подходит к залу этого сеанса: совпадений по рядам и зонам нет.']]);
+            throw new ValidationError(['session_id' => ['Ни одна строка тарифа не найдена в этом сеансе: проверьте названия секторов и рядов.']]);
         }
 
         $result = $this->inventory->updateRowPrices($sessionId, $payload, true);
-        $result['template_id'] = $templateId;
         $result['matched_rows'] = count($payload);
         $result['unmatched_rows'] = $unmatched;
 
@@ -174,6 +240,71 @@ final class PriceTemplateService
     }
 
     /**
+     * Нормализация и проверка сохранённого шаблона.
+     *
+     * @param array<string, mixed> $item
+     * @return array{id: string, name: string, rows: list<array{kind: string, sector: string, row_number: string, zone_name: string, price_amount: int}>, created_at: string}
+     */
+    private function normalizeTemplate(array $item): array
+    {
+        $id = $item['id'] ?? null;
+        $name = $item['name'] ?? null;
+        $rows = $item['rows'] ?? null;
+        $createdAt = $item['created_at'] ?? null;
+
+        if (! is_string($id) || $id === '' || ! is_string($name) || $name === ''
+            || ! is_string($createdAt) || ! is_array($rows)) {
+            throw new ValidationError(['templates' => ['Повреждённая запись тарифа в хранилище.']]);
+        }
+
+        $normalizedRows = [];
+        foreach ($rows as $row) {
+            if (! is_array($row)) {
+                throw new ValidationError(['templates' => ['Повреждена строка тарифного шаблона.']]);
+            }
+            $kind = $row['kind'] ?? null;
+            $sector = $row['sector'] ?? null;
+            $rowNumber = $row['row_number'] ?? null;
+            $zoneName = $row['zone_name'] ?? null;
+            $price = $row['price_amount'] ?? null;
+            // У рядного места нет стоячей зоны (`zone_name = ''`), у стоячей
+            // зоны нет сектора и номера ряда (`sector = row_number = ''`) —
+            // это штатный формат снимка, а не повреждение записи.
+            if (! is_string($kind) || ! in_array($kind, ['seat', 'standing'], true)
+                || ! is_string($sector) || ! is_string($rowNumber) || ! is_string($zoneName)
+                || ! is_int($price)) {
+                throw new ValidationError(['templates' => ['Повреждена строка тарифного шаблона.']]);
+            }
+            if ($kind === 'seat' && (trim($sector) === '' || trim($rowNumber) === '')) {
+                throw new ValidationError(['templates' => ['Повреждена строка тарифного шаблона.']]);
+            }
+            if ($kind === 'standing' && trim($zoneName) === '') {
+                throw new ValidationError(['templates' => ['Повреждена строка тарифного шаблона.']]);
+            }
+            $normalizedRows[] = [
+                'kind' => $kind,
+                'sector' => $sector,
+                'row_number' => $rowNumber,
+                'zone_name' => $zoneName,
+                'price_amount' => $price,
+            ];
+        }
+
+        return [
+            'id' => $id,
+            'name' => $name,
+            'rows' => $normalizedRows,
+            'created_at' => $createdAt,
+        ];
+    }
+
+    /**
+     * Снимок цен сеанса по строкам (сектор + номер ряда / стоячая зона).
+     *
+     * Базовая цена строки — мода: самое частое значение среди мест. VIP-места
+     * с индивидуальной ценой не перетягивают цену ряда, даже если такое место
+     * стоит первым. При равенстве частот выбирается меньшая цена.
+     *
      * @return list<array{kind: string, sector: string, row_number: string, zone_name: string, price_amount: int}>
      */
     private function snapshotRows(int $sessionId): array
@@ -226,8 +357,6 @@ final class PriceTemplateService
 
         $result = [];
         foreach ($grouped as $group) {
-            // Базовая цена ряда: самое частое значение. VIP-места со своей
-            // ценой внутри ряда не должны перетягивать тариф на себя.
             $counts = array_count_values($group['prices']);
             $max = max($counts);
             $tied = array_keys($counts, $max, true);
@@ -248,6 +377,9 @@ final class PriceTemplateService
     }
 
     /**
+     * Индекс строк и стоячих зон целевого сеанса. Сопоставление — по названию
+     * сектора и номеру ряда (не по id): у другой версии схемы зала свои id.
+     *
      * @return array<string, array{row_id?: int, standing_zone_id?: int}>
      */
     private function targetIndex(int $sessionId): array
@@ -287,11 +419,27 @@ final class PriceTemplateService
 
     private function key(string $kind, string $sector, string $rowNumber, string $zoneName): string
     {
-        $norm = static fn (string $value): string => mb_strtolower(trim($value));
+        if ($kind === 'standing') {
+            return 'standing|' . $this->normalizeName($zoneName);
+        }
 
-        return $kind === 'standing'
-            ? 'standing|' . $norm($zoneName)
-            : 'seat|' . $norm($sector) . '|' . $norm($rowNumber);
+        return 'seat|' . $this->normalizeName($sector) . '|' . $this->normalizeNumber($rowNumber);
+    }
+
+    private function normalizeName(string $value): string
+    {
+        $value = trim($value);
+        $value = preg_replace('/\s+/u', ' ', $value) ?? $value;
+
+        return mb_strtolower($value);
+    }
+
+    /** «01» и «1» — один ряд; пробелы и регистр не важны. */
+    private function normalizeNumber(string $value): string
+    {
+        $value = $this->normalizeName($value);
+
+        return preg_match('/^\d+$/', $value) === 1 ? (string) (int) $value : $value;
     }
 
     private function scope(int $organizationId): string

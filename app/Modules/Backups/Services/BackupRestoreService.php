@@ -30,7 +30,7 @@ use Nabilet\Core\Support\Sha256Hex;
  * накат чужого конфига поверх работающей установки ломает шифрование и
  * интеграции. Наличие конфига в архиве только сообщается в отчёте.
  */
-final class BackupRestoreService
+class BackupRestoreService
 {
     public const DIR = 'backups';
 

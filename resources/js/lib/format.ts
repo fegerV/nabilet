@@ -5,6 +5,20 @@
  * принимает копейки и никогда не работает с float. Русские склонения вынесены
  * сюда же: «3 билета», а не «3 билет(ов)» — это первое, что выдаёт машинный UI.
  *
+ * МОДЕЛЬ ВРЕМЕНИ. В БД время мероприятия/сеанса хранится как местное
+ * «настенное» время (wall-clock) в своём часовом поясе — см. комментарий у
+ * `Session::normalizeDatetime()`: конвертация на записи подменила бы время,
+ * которое пользователь ввёл как местное. Часовой пояс (`event.timezone`)
+ * хранится отдельно и передаётся сюда для подписи/конвертации истинных
+ * UTC-моментов (строк с завершающим `Z`).
+ *
+ * Поэтому:
+ *  - строка без `Z` (в том числе `2026-10-09T19:30:00+03:00` от API) читается
+ *    по компонентам даты/времени и показывается как есть — без сдвига в пояс
+ *    браузера или сервера;
+ *  - строка с `Z` — это UTC-момент: при заданном `timeZone` она переводится в
+ *    пояс мероприятия, без `timeZone` — в UTC.
+ *
  * Само деление на 100 живёт не здесь, а в `lib/money.ts`: конверсия единиц —
  * одно правило, и `money()` его вызывает, а не повторяет.
  */
@@ -28,16 +42,8 @@ export function money(minor: number, opts: { currency?: string; compact?: boolea
  *
  * ПРАВИЛО ОДНО НА ДВА ЯЗЫКА. Ровно то же правило живёт на сервере
  * (`Core\Support\RuText::plural()`), потому что часть подписей собирается в
- * письмах и PDF. Языки разные — сверка автоматической быть не может, поэтому
- * таблица проверок в `tests/Unit/format.test.ts` повторяет таблицу
- * `tests/Unit/RuTextTest.php` число-в-число: если правило поменяют в одном
- * месте, вторая таблица об этом не узнает, но обе хотя бы закрепляют ОДИН
- * набор границ (11–14, 21–24, 101–114).
- *
- * ПОЧЕМУ НЕЛЬЗЯ «НА ПАЛЬЦАХ». На дашборде администратора стояло
- * `n === 1 ? 'мероприятие' : 'мероприятий'` — бинарная копия этого правила, в
- * которой потерялась форма для 2–4. Два черновика давали «2 мероприятий ещё в
- * черновиках». Копия выглядит безобидно, потому что верна для 1 и для 5.
+ * письмах и PDF. Таблица проверок в `tests/Unit/format.test.ts` повторяет
+ * таблицу `tests/Unit/RuTextTest.php` число-в-число.
  */
 export function plural(n: number, one: string, few: string, many: string): string {
   const mod10 = n % 10
@@ -76,72 +82,97 @@ const MONTHS_NOM = [
 ]
 const WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб']
 
-export function dateLong(iso: string): string {
-  const wall = iso.match(/^(\d{4})-(\d{2})-(\d{2})/)
-  if (wall) return `${Number(wall[3])} ${MONTHS_GEN[Number(wall[2]) - 1]}`
-  const d = new Date(iso)
-  return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`
+/** Компоненты настенного времени из ISO-строки (без пересчёта поясов). */
+interface WallParts {
+  year: number
+  month: number
+  day: number
+  hour: string
+  minute: string
 }
 
+function wallParts(iso: string): WallParts | null {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/)
+  if (!m) return null
+  const year = Number(m[1])
+  const month = Number(m[2])
+  const day = Number(m[3])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null
+  return { year, month, day, hour: m[4] ?? '', minute: m[5] ?? '' }
+}
+
+/** Индекс дня недели для даты без влияния локального пояса браузера. */
+function weekdayOf(w: WallParts): string {
+  return WEEKDAYS[new Date(Date.UTC(w.year, w.month - 1, w.day)).getUTCDay()] ?? ''
+}
+
+/** Истинный UTC-момент (строка с завершающим Z) конвертируется в пояс. */
+function isUtcInstant(iso: string): boolean {
+  return /[zZ]\s*$/.test(iso.trim())
+}
+
+function zonedParts(iso: string, timeZone: string | undefined, options: Intl.DateTimeFormatOptions): Record<string, string> {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return {}
+  const fmt = new Intl.DateTimeFormat('ru-RU', {
+    ...options,
+    timeZone: timeZone || 'UTC',
+    hourCycle: 'h23',
+  })
+  const out: Record<string, string> = {}
+  for (const part of fmt.formatToParts(d)) out[part.type] = part.value
+  return out
+}
+
+export function dateLong(iso: string): string {
+  const w = wallParts(iso)
+  if (w) return `${w.day} ${MONTHS_GEN[w.month - 1]}`
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '' : `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`
+}
+
+/** «пн, 9 октября». Для UTC-момента с `timeZone` переводится в пояс события. */
 export function dateFull(iso: string, timeZone?: string): string {
-  if (timeZone) {
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return ''
-    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, weekday: 'short', day: 'numeric', month: 'long' })
-    // Match existing output shape: «пн, 9 октября»
-    const parts = fmt.formatToParts(d)
-    const wd = parts.find((p) => p.type === 'weekday')?.value ?? ''
-    const day = parts.find((p) => p.type === 'day')?.value ?? ''
-    const month = parts.find((p) => p.type === 'month')?.value ?? ''
-    return `${wd}, ${day} ${month}`
+  if (timeZone && isUtcInstant(iso)) {
+    const p = zonedParts(iso, timeZone, { weekday: 'short', day: 'numeric', month: 'long' })
+    if (!p.day) return ''
+    return `${p.weekday ?? ''}, ${p.day} ${p.month ?? ''}`
   }
-  const wall = iso.match(/^(\d{4})-(\d{2})-(\d{2})/)
-  if (!wall) return ''
-  const dd = new Date(Number(wall[1]), Number(wall[2]) - 1, Number(wall[3]))
-  if (Number.isNaN(dd.getTime())) return ''
-  return `${WEEKDAYS[dd.getDay()]}, ${Number(wall[3])} ${MONTHS_GEN[Number(wall[2]) - 1]}`
+  const w = wallParts(iso)
+  if (!w) return ''
+  return `${weekdayOf(w)}, ${w.day} ${MONTHS_GEN[w.month - 1]}`
 }
 
 /** «25 декабря, 19:00» — дата + время (для таблиц заказов/сеансов). */
 export function dateTime(iso: string, timeZone?: string): string {
   if (!iso) return '—'
-  if (timeZone) {
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return '—'
-    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', hour12: false })
-    const parts = fmt.formatToParts(d)
-    const day = parts.find((p) => p.type === 'day')?.value ?? ''
-    const month = parts.find((p) => p.type === 'month')?.value ?? ''
-    const hour = parts.find((p) => p.type === 'hour')?.value ?? ''
-    const minute = parts.find((p) => p.type === 'minute')?.value ?? ''
-    return `${day} ${month}, ${hour}:${minute}`
+  if (timeZone && isUtcInstant(iso)) {
+    const p = zonedParts(iso, timeZone, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })
+    if (!p.day) return '—'
+    return `${p.day} ${p.month ?? ''}, ${p.hour ?? ''}:${p.minute ?? ''}`
   }
-  const wall = iso.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/)
-  if (!wall) return '—'
-  const monthIdx = Number(wall[2]) - 1
-  return `${Number(wall[3])} ${MONTHS_GEN[monthIdx]}, ${wall[4]}:${wall[5]}`
+  const w = wallParts(iso)
+  if (!w || w.hour === '') return '—'
+  return `${w.day} ${MONTHS_GEN[w.month - 1]}, ${w.hour}:${w.minute}`
 }
 
 export function time(iso: string, timeZone?: string): string {
-  if (timeZone) {
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return ''
-    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false })
-    const parts = fmt.formatToParts(d)
-    const hour = parts.find((p) => p.type === 'hour')?.value ?? ''
-    const minute = parts.find((p) => p.type === 'minute')?.value ?? ''
-    return `${hour}:${minute}`
+  if (!iso) return ''
+  if (timeZone && isUtcInstant(iso)) {
+    const p = zonedParts(iso, timeZone, { hour: '2-digit', minute: '2-digit' })
+    if (!p.hour) return ''
+    return `${p.hour}:${p.minute ?? ''}`
   }
-  const wall = iso.match(/[T ](\d{2}):(\d{2})/)
-  if (!wall) return ''
-  return `${wall[1]}:${wall[2]}`
+  const w = wallParts(iso)
+  if (!w || w.hour === '') return ''
+  return `${w.hour}:${w.minute}`
 }
 
 /** Число месяца для декоративной карточки билета. */
 export function dayOfMonth(iso: string | null | undefined): string {
   if (!iso) return ''
-  const wall = iso.match(/^(\d{4})-(\d{2})-(\d{2})/)
-  if (wall) return String(Number(wall[3]))
+  const w = wallParts(iso)
+  if (w) return String(w.day)
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? '' : String(d.getDate())
 }
@@ -149,6 +180,8 @@ export function dayOfMonth(iso: string | null | undefined): string {
 /** Название месяца в родительном падеже: «ноября». */
 export function monthName(iso: string | null | undefined): string {
   if (!iso) return ''
+  const w = wallParts(iso)
+  if (w) return MONTHS_GEN[w.month - 1] ?? ''
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? '' : (MONTHS_GEN[d.getMonth()] ?? '')
 }
@@ -161,17 +194,9 @@ export function browserTimeZone(): string {
 /**
  * Даты с годом и короткие формы — один владелец, а не копии `toLocaleString`.
  *
- * РАНЬШЕ ЭТИ ФОРМАТЫ ЖИЛИ РОЗНО. `mediaLibrary.ts` и `AdminRafflesPage.vue`
- * определяли КАЖДЫЙ СВОЙ `formatDate` (один — «9 октября 2026», второй —
- * «25.12.2026, 19:30», то есть разные форматы под одним именем), а
- * `AdminEventFormPage` и `AdminDashboard` встраивали `toLocaleString` /
- * `Intl.DateTimeFormat` прямо в `computed`. Копии не лгали (форматы стабильны
- * для ru-RU), но расходились бы при смене локали или правке одного места.
- *
  * Здесь — единственный владелец; месяцы берутся из того же `MONTHS_GEN`, что у
  * `dateLong`/`dateTime`, поэтому вывод детерминирован и не зависит от локали
- * браузера (в отличие от `toLocaleString`, который на managed-хостинге с
- * неустановленной ru-RU мог бы отдать `Oct 9, 2026`).
+ * браузера.
  */
 function pad2(n: number): string {
   return String(n).padStart(2, '0')
@@ -180,55 +205,53 @@ function pad2(n: number): string {
 /** «9 октября 2026» — дата с годом (библиотека файлов). Пустая → ''. */
 export function formatDate(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return ''
-  if (timeZone) {
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return ''
-    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, day: 'numeric', month: 'long', year: 'numeric' })
-    const parts = fmt.formatToParts(d)
-    const day = parts.find((p) => p.type === 'day')?.value ?? ''
-    const month = parts.find((p) => p.type === 'month')?.value ?? ''
-    const year = parts.find((p) => p.type === 'year')?.value ?? ''
-    return `${day} ${month} ${year}`
+  if (timeZone && isUtcInstant(iso)) {
+    const p = zonedParts(iso, timeZone, { day: 'numeric', month: 'long', year: 'numeric' })
+    return p.day ? `${p.day} ${p.month ?? ''} ${p.year ?? ''}`.trim() : ''
   }
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]} ${d.getFullYear()}`
+  const w = wallParts(iso)
+  if (!w) return ''
+  return `${w.day} ${MONTHS_GEN[w.month - 1]} ${w.year}`
 }
 
 /** «9 октября 2026, 19:30» — дата с годом и временем (карточка мероприятия). */
 export function formatDateTimeLong(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '—'
-  if (timeZone) {
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return '—'
-    const fmt = new Intl.DateTimeFormat('ru-RU', { timeZone, day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
-    const parts = fmt.formatToParts(d)
-    const day = parts.find((p) => p.type === 'day')?.value ?? ''
-    const month = parts.find((p) => p.type === 'month')?.value ?? ''
-    const year = parts.find((p) => p.type === 'year')?.value ?? ''
-    const hour = parts.find((p) => p.type === 'hour')?.value ?? ''
-    const minute = parts.find((p) => p.type === 'minute')?.value ?? ''
-    return `${day} ${month} ${year}, ${hour}:${minute}`
+  if (timeZone && isUtcInstant(iso)) {
+    const p = zonedParts(iso, timeZone, { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    if (!p.day) return '—'
+    return `${p.day} ${p.month ?? ''} ${p.year ?? ''}, ${p.hour ?? ''}:${p.minute ?? ''}`
   }
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]} ${d.getFullYear()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  const w = wallParts(iso)
+  if (!w || w.hour === '') return '—'
+  return `${w.day} ${MONTHS_GEN[w.month - 1]} ${w.year}, ${w.hour}:${w.minute}`
 }
 
 /** «октябрь 2026» — подпись периода обзора. */
-export function formatMonthYear(iso: string | null | undefined): string {
+export function formatMonthYear(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  return `${MONTHS_NOM[d.getMonth()]} ${d.getFullYear()}`
+  if (timeZone && isUtcInstant(iso)) {
+    const p = zonedParts(iso, timeZone, { month: 'long', year: 'numeric' })
+    return p.month ? `${p.month} ${p.year ?? ''}`.trim() : '—'
+  }
+  const w = wallParts(iso)
+  if (!w) return '—'
+  return `${MONTHS_NOM[w.month - 1]} ${w.year}`
 }
 
 /** «09.10.2026, 19:30» — короткая дата+время (окно розыгрыша). */
-export function formatDateTimeShort(iso: string | null | undefined): string {
+export function formatDateTimeShort(iso: string | null | undefined, timeZone?: string): string {
   if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  if (timeZone && isUtcInstant(iso)) {
+    const p = zonedParts(iso, timeZone, {
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+    })
+    if (!p.day) return '—'
+    return `${p.day}.${p.month}.${p.year}, ${p.hour}:${p.minute}`
+  }
+  const w = wallParts(iso)
+  if (!w || w.hour === '') return '—'
+  return `${pad2(w.day)}.${pad2(w.month)}.${w.year}, ${w.hour}:${w.minute}`
 }
 
 /** «через 9:41» — для таймера удержания места. */
@@ -257,18 +280,6 @@ export function relative(iso: string, now: Date = new Date()): string {
 
 /**
  * Читаемый размер файла — один владелец, а не копия в каждой странице.
- *
- * РАНЬШЕ ПРАВИЛО БЫЛО РАЗМНОЖЕНО. `humanSize` жил в `lib/mediaLibrary.ts` (его
- * домен — файлы), а `AdminLogsPage.vue` определял рядом свой `formatSize` с тем
- * же исходом, только переписанный иначе (`Math.round(bytes / 1024)` против
- * `(bytes / 1024).toFixed(0)`), и `AdminEventFormPage.vue` встраивал
- * `file.size / 1024 / 1024` прямо в строку ошибки и подпись превью. Копии были
- * эквивалентны, пока их не тронут: правка одной (добавить ГБ, сменить округление
- * КБ) разошлась бы с остальными, и лог стал бы показывать «10 МБ» там, где «10.0 МБ».
- *
- * Здесь — единственный владелец (рядом с `money`/`plural`/`formatDate`: всё, что
- * превращает «число» в «человеческую строку», живёт в `format.ts`).
- * `mediaLibrary.ts` его ре-экспортирует, чтобы старые импортёры не поменялись.
  */
 export function humanSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б'

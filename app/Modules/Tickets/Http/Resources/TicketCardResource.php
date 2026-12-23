@@ -36,6 +36,7 @@ class TicketCardResource extends JsonResource
             'eventTitle' => $orderItem?->event_title_snapshot ?? $event?->title ?? '—',
             'venue' => $orderItem?->venue_title_snapshot ?? $session?->venue?->name ?? '—',
             'sessionAt' => $session?->starts_at?->toIso8601String(),
+            'timezone' => $session?->timezone ?? $event?->timezone ?? config('app.timezone', 'UTC'),
             'sector' => $row?->sector?->name ?? $ticket->standingZone?->name ?? 'Входной билет',
             'row' => $row?->number ?? 0,
             'seat' => $seat?->number ?? 0,

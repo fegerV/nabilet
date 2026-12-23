@@ -16,7 +16,7 @@ use Nabilet\Modules\Updater\Services\UpdateStorage;
  * flock, что и UpdateOrchestrator: обновление и восстановление не могут
  * менять данные одновременно, а двойной клик не создаёт вторую операцию.
  */
-final class BackupRestoreGuard
+class BackupRestoreGuard
 {
     public const JOURNAL = 'framework/backups/restore-journal.json';
 

@@ -122,6 +122,27 @@ final class RuTextTest extends TestCase
         $this->assertSame('билетов', RuText::plural(111, 'билет', 'билета', 'билетов'));
     }
 
+    public function testStampKeepsWallClockTimeAcrossServerTimezones(): void
+    {
+        // Настенное время мероприятия не зависит от пояса сервера: один и тот
+        // же показ 19:30 в Москве, Екатеринбурге и UTC.
+        $moscow = new \DateTimeImmutable('2026-10-09 19:30:00', new \DateTimeZone('Europe/Moscow'));
+        $ekb = new \DateTimeImmutable('2026-10-09 19:30:00', new \DateTimeZone('Asia/Yekaterinburg'));
+        $utc = new \DateTimeImmutable('2026-10-09 19:30:00', new \DateTimeZone('UTC'));
+
+        $this->assertSame('09.10.2026 19:30', RuText::stamp($moscow));
+        $this->assertSame('09.10.2026 19:30', RuText::stamp($ekb));
+        $this->assertSame('09.10.2026 19:30', RuText::stamp($utc));
+        $this->assertSame('19:30', RuText::clock($ekb));
+        $this->assertSame('9 октября', RuText::date('2026-10-09T19:30:00+05:00'));
+
+        // Истинный UTC-момент переводится в пояс мероприятия явно.
+        $instant = new \DateTimeImmutable('2026-10-09 16:30:00', new \DateTimeZone('UTC'));
+        $this->assertSame('21:30', RuText::clock($instant->setTimezone(new \DateTimeZone('Asia/Yekaterinburg'))));
+        $this->assertSame('19:30', RuText::clock($instant->setTimezone(new \DateTimeZone('Europe/Moscow'))));
+        $this->assertSame('16:30', RuText::clock($instant->setTimezone(new \DateTimeZone('UTC'))));
+    }
+
     public function testNoOtherFileFormatsTheStampItself(): void
     {
         // Статический сторож: формат метки не имеет права появляться в `app/`

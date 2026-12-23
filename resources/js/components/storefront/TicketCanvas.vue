@@ -28,6 +28,7 @@ const props = defineProps<{
     eventTitle: string
     venue: string
     sessionAt: string
+    timezone?: string | null
     sector: string
     row: number
     seat: number
@@ -110,15 +111,15 @@ watch(
 const variables = computed<TicketVariables>(() => ({
   event: {
     name: props.ticket.eventTitle,
-    date: props.ticket.sessionAt ? dateTime(props.ticket.sessionAt) : '',
-    time: props.ticket.sessionAt ? time(props.ticket.sessionAt) : '',
+    date: props.ticket.sessionAt ? dateTime(props.ticket.sessionAt, props.ticket.timezone ?? undefined) : '',
+    time: props.ticket.sessionAt ? time(props.ticket.sessionAt, props.ticket.timezone ?? undefined) : '',
     venue: props.ticket.venue,
     address: '',
     organizer: '',
     poster: '',
     age: '',
     rules: '',
-    timezone: '',
+    timezone: props.ticket.timezone ?? '',
   },
   venue: { name: props.ticket.venue, address: '', city: '' },
   organizer: { name: '', logo: '' },

@@ -105,6 +105,10 @@ function openEvent(slug: string | undefined, id: string): void {
 function sessionStartsAt(event: { sessions?: Array<{ startsAt?: string; starts_at?: string }> }): string {
   return event.sessions?.[0]?.startsAt ?? event.sessions?.[0]?.starts_at ?? ''
 }
+
+function eventTimeZone(event: { timezone?: string | null; sessions?: Array<{ timezone?: string | null }> }): string | undefined {
+  return event.timezone ?? event.sessions?.[0]?.timezone ?? undefined
+}
 </script>
 
 <template>
@@ -166,7 +170,7 @@ function sessionStartsAt(event: { sessions?: Array<{ startsAt?: string; starts_a
               {{ catalog.venueName(event) }}<template v-if="catalog.venueCity(event)"> · {{ catalog.venueCity(event) }}</template>
             </span>
             <span v-if="sessionStartsAt(event)" class="mt-0.5 block text-xs text-subtle">
-              {{ dateFull(sessionStartsAt(event)) }} · {{ time(sessionStartsAt(event)) }}
+              {{ dateFull(sessionStartsAt(event), eventTimeZone(event)) }} · {{ time(sessionStartsAt(event), eventTimeZone(event)) }}
             </span>
           </span>
           <span class="flex-none text-right">

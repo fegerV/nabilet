@@ -58,6 +58,22 @@ final class PriceTemplateController extends Controller
         ]);
     }
 
+    public function copy(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'source_session_id' => ['required', 'integer', 'min:1'],
+            'target_session_id' => ['required', 'integer', 'min:1'],
+        ]);
+
+        return response()->json([
+            'data' => $this->templates->copyFromSession(
+                $this->organizationId(),
+                (int) $data['source_session_id'],
+                (int) $data['target_session_id'],
+            ),
+        ]);
+    }
+
     public function destroy(string $template): JsonResponse
     {
         $this->templates->delete($this->organizationId(), $template);

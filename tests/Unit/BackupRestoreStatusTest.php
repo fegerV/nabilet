@@ -132,6 +132,48 @@ final class BackupRestoreStatusTest extends TestCase
         $this->assertNull($read['result']);
     }
 
+    public function test_finish_failure_preserves_next_action_rollback_and_safety_backup(): void
+    {
+        $this->status->begin('full.zip', 'full', [
+            ['verify', 'Проверка архива'],
+            ['database', 'БД'],
+        ]);
+        $this->status->progress('verify', 'done');
+        $this->status->finish(false, [
+            'error' => 'MySQL restore failed',
+            'rollback' => 'ok',
+            'safety_backup' => 'safety_abc_db.sql',
+            'next_action' => 'База возвращена к состоянию до восстановления.',
+        ]);
+
+        $read = $this->status->read();
+        $this->assertSame('failed', $read['state']);
+        $this->assertNull($read['result']);
+        $this->assertSame('MySQL restore failed', $read['error']);
+        $this->assertSame('ok', $read['rollback']);
+        $this->assertSame('safety_abc_db.sql', $read['safety_backup']);
+        $this->assertSame('База возвращена к состоянию до восстановления.', $read['next_action']);
+    }
+
+    public function test_fail_keeps_recommendations_and_progress(): void
+    {
+        $this->status->begin('full.zip', 'full', [
+            ['verify', 'Проверка архива'],
+            ['database', 'БД'],
+        ]);
+        $this->status->progress('verify', 'done');
+        $this->status->fail('Проверка не пройдена', [
+            'next_action' => 'Устраните причину и повторите.',
+        ]);
+
+        $read = $this->status->read();
+        $this->assertSame('failed', $read['state']);
+        $this->assertSame('Проверка не пройдена', $read['error']);
+        $this->assertSame('Устраните причину и повторите.', $read['next_action']);
+        $this->assertSame('verify', $read['progress']['stage']);
+        $this->assertSame('done', $read['progress']['stages'][0][2]);
+    }
+
     public function test_failure_stage_is_recorded_in_stage_list(): void
     {
         $this->status->begin('full.zip', 'full', [

@@ -14,6 +14,7 @@
             <file>tests/Unit/AchievementPolicyTest.php</file>
             <file>tests/Unit/BackupRestoreGuardTest.php</file>
             <file>tests/Unit/BackupRestoreStatusTest.php</file>
+            <file>tests/Unit/RestoreBackupJobTest.php</file>
             <file>tests/Unit/CimdNetworkPolicyTest.php</file>
         </testsuite>
     </testsuites>
