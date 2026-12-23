@@ -104,8 +104,14 @@ final class HostingReadiness
         if (! $backup['ok']) {
             $failed = [];
             foreach ($backup['checks'] as $check) {
-                if (! ($check['ok'] ?? false)) {
-                    $failed[] = (string) ($check['name'] ?? 'unknown') . ': ' . (string) ($check['detail'] ?? '');
+                // Форма `preflight()` объявлена как
+                // `array{name:string, ok:bool, detail:string}` — все три поля
+                // обязательны, поэтому подстраховка `??` здесь была бы копией
+                // уже объявленного контракта.
+                $name = $check['name'];
+                $detail = $check['detail'];
+                if ($check['ok'] === false) {
+                    $failed[] = $name . ': ' . $detail;
                 }
             }
             // `mysqldump` нужен для самой копии, а клиент `mysql` — для её
