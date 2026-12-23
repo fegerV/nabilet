@@ -82,14 +82,30 @@
 | `php tools/verify-staging-deploy.php` | 60/60 PASS |
 | `php tools/verify-staging-qa.php` | 55/55 PASS |
 | `php tests/run.php FrontendErrorSanitizerTest` | 6 passed, 47 assertions |
-| `php tests/run.php` (ядро) | см. финальный отчёт PR |
-| `vitest run tests/Unit/frontendErrors.test.ts tests/Unit/appBase.test.ts` | 16 passed |
+| `php tests/run.php` (ядро) | 1110 passed, 0 failed, 2886 assertions |
+| `vitest run` (полный набор) | 62 файла, 633 теста passed |
 | `vue-tsc --noEmit` | 0 ошибок |
 | `vite build --config vite.config.ts` | успешно, `./assets/...` в `dist/index.html` |
+| PHPStan level 5 | `[OK] No errors` |
+| `verify-secrets.php` | OK (синтетические фикстуры JWT/PEM собираются из частей) |
+| CI PR #136 (`20520bdd`) | 9/9 job success (включая оба clean-run hosting acceptance) |
 
-CI (PHPUnit Feature, Playwright E2E, hosting-e2e) запускается на раннерах
-GitHub Actions по этому PR; локально loopback TCP к БД на этой машине
-заблокирован, поэтому Feature/Playwright здесь не выполняются.
+### Регрессии, пойманные CI и исправленные в этой ветке
+
+1. **`scripts/smoke/router-smoke.php`**: добавленная логика подкаталога выводила
+   префикс из `dirname(SCRIPT_NAME)`, но встроенный PHP-сервер кладёт в
+   `SCRIPT_NAME` *запрошенный путь* (`/assets/index-*.js`), из-за чего `/assets`
+   отрезался и статика уходила в SPA-оболочку (`text/html`) → падали все
+   браузерные smoke-тесты. Откачено: для подкаталога есть отдельный
+   `scripts/qa/subdir-router.php` с явным `/nabilet`.
+2. **`app/Modules/Updater/Services/UpdateHttpVerifier.php`**: проверка после
+   swap'а искала только `/assets/...`, а Vite `base: './'` отдаёт `./assets/...`
+   → `@upgrade` падал с `UPDATE_HTTP_ASSETS_MISSING`. Приняты обе формы,
+   относительные пути раскрываются через `<base href>`; добавлен Feature-тест
+   `test_relative_assets_with_base_href_are_verified`.
+
+Локально loopback TCP к БД на этой машине заблокирован, поэтому PHPUnit Feature
+и Playwright здесь не выполняются — их покрывают CI-job'ы по этому PR.
 
 ## 4. Оставшиеся ограничения
 
