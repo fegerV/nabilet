@@ -12,6 +12,7 @@ import { createRouter, createWebHistory, type RouteLocationNormalized, type Rout
 import StorefrontShell from '@/layouts/StorefrontShell.vue'
 import AdminShell from '@/layouts/AdminShell.vue'
 import { getToken } from '@/lib/api'
+import { APP_BASE } from '@/lib/appBase'
 import { isAdminSession, clearSession } from '@/lib/auth'
 import { isCustomerSession, ensureCustomerSession } from '@/lib/customer'
 import { rememberReferralCode } from '@/lib/referral'
@@ -322,7 +323,7 @@ if (window.location.hash.startsWith('#/')) {
 }
 
 export const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(APP_BASE),
   routes,
   scrollBehavior(_to, _from, savedPosition) {
     // Возврат по «назад» восстанавливает позицию: в списке заказов это важно.

@@ -1,9 +1,11 @@
+@php($installBase = rtrim(request()->getBaseUrl(), '/'))
 <!DOCTYPE html>
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#4f46e5">
+    <base href="{{ $installBase }}/">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>Установка Nabilet — мастер настройки</title>
 
@@ -11,7 +13,7 @@
          (public/installer-tailwind.js -> /installer-tailwind.js в архиве),
          чтобы мастер не зависел от внешних CDN, недоступных из некоторых сетей.
          Шрифт: Inter, если установлен локально, иначе системный стек (fallback). -->
-    <script src="/installer-tailwind.js"></script>
+    <script src="{{ $installBase }}/installer-tailwind.js"></script>
     <script>
         tailwind.config = {
             darkMode: 'class',
@@ -650,7 +652,7 @@
                                 <p class="mt-3 font-semibold">Обновления</p>
                                 <p class="mt-1">{{ $nextSteps['updates'] }}</p>
                             </div>
-                            <a href="/admin" class="btn btn-primary mt-6 inline-flex">Перейти в админку →</a>
+                            <a href="{{ $installBase }}/admin" class="btn btn-primary mt-6 inline-flex">Перейти в админку →</a>
                         </div>
 
                         <div id="installation-error" class="hidden rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
@@ -786,7 +788,7 @@
                 return false;
             }
             try {
-                const res = await fetch('/install/verify-key', {
+                const res = await fetch('{{ $installBase }}/install/verify-key', {
                     method: 'POST',
                     headers: apiHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({ install_key: key })
@@ -888,7 +890,7 @@
             const btn = $('#next-step1-btn');
             btn.classList.add('hidden');
             try {
-                const res = await fetch('/install', { headers: { 'Accept': 'application/json' } });
+                const res = await fetch('{{ $installBase }}/install', { headers: { 'Accept': 'application/json' } });
                 const data = await res.json();
                 let html = '';
                 let i = 0;
@@ -964,7 +966,7 @@
                 // Проверка идёт на сервере (PDO), а не имитируется в браузере:
                 // раньше здесь был setTimeout, который рисовал «успех» даже при
                 // заведомо неверных кредах (аудит установщика W-3).
-                const res = await fetch('/install/test-database', {
+                const res = await fetch('{{ $installBase }}/install/test-database', {
                     method: 'POST',
                     headers: apiHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({
@@ -1116,13 +1118,13 @@
                     });
                     const file = $('#restore-block').querySelector('input[name="backup_archive"]').files[0];
                     fd.append('backup_archive', file);
-                    response = await fetch('/install', {
+                    response = await fetch('{{ $installBase }}/install', {
                         method: 'POST',
                         headers: apiHeaders(),
                         body: fd
                     });
                 } else {
-                    response = await fetch('/install', {
+                    response = await fetch('{{ $installBase }}/install', {
                         method: 'POST',
                         headers: apiHeaders({ 'Content-Type': 'application/json' }),
                         body: JSON.stringify(payload)
@@ -1184,7 +1186,7 @@
             body.textContent = 'Загружаю журнал…';
 
             try {
-                const res = await fetch('/install/log', { headers: apiHeaders() });
+                const res = await fetch('{{ $installBase }}/install/log', { headers: apiHeaders() });
                 const data = await res.json();
 
                 if (!res.ok) {

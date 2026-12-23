@@ -27,6 +27,10 @@ if (process.env.E2E_REQUIRED) {
 
 export default defineConfig({
   testDir: './tests/e2e',
+  // Спеки уже установленного staging живут в tests/e2e/staging и запускаются
+  // отдельным playwright.staging.config.ts (workflow staging-qa.yml). Их
+  // нельзя подхватывать hosting-e2e: там одноразовый стенд, а не staging.
+  testIgnore: ['**/staging/**'],
   fullyParallel: false,
   workers: Number(process.env.E2E_WORKERS || 1),
   retries: Number(process.env.E2E_RETRIES || 0),

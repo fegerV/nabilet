@@ -9,7 +9,11 @@
  * но даём переопределить через VITE_API_BASE_URL для dev-режима.
  */
 
-export const BASE_URL: string = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '/api/v1'
+import { BASE_URL } from './apiBase'
+import { reportHttpFailure } from './frontendErrors'
+
+// База API — один владелец (`apiBase.ts`); реэкспорт сохраняет прежние импорты.
+export { BASE_URL }
 
 /**
  * Заголовки запроса «от лица покупателя» — единственное место выбора токена.
@@ -343,11 +347,25 @@ export async function request<T = unknown>(path: string, options: ApiOptions = {
   const suffix = query.toString()
   const url = `${BASE_URL}${path}${suffix ? (path.includes('?') ? '&' : '?') + suffix : ''}`
 
-  const res = await fetchJson(url, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  }, options.timeoutMs)
+  let res: Response
+  try {
+    res = await fetchJson(url, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    }, options.timeoutMs)
+  } catch (error) {
+    // Сетевой отказ/таймаут — тоже ошибка фронтенда: в QA-журнал, без токенов
+    // и query (путь уже без query-string).
+    reportHttpFailure({
+      method: options.method ?? 'GET',
+      path,
+      status: 0,
+      code: 'NETWORK_ERROR',
+      message: error instanceof Error ? error.message : 'Нет соединения с сервером.',
+    })
+    throw error
+  }
 
   // Сервер мог выдать новый токен (первый запрос без валидного) — сохраняем.
   const echoed = res.headers.get('X-Cart-Token')
@@ -366,6 +384,17 @@ export async function request<T = unknown>(path: string, options: ApiOptions = {
     // 401 → протухла сессия; гасим ИМЕННО ТУ, которой отвечал сервер, и даём
     // странице решить (редирект на логин).
     const { message, code } = extractErrorMeta(payload, res.status)
+    // 401 bad_credentials — ожидаемая ошибка входа, не дефект: не шумим в QA.
+    if (!(res.status === 401 && code === 'bad_credentials')) {
+      reportHttpFailure({
+        method: options.method ?? 'GET',
+        path,
+        status: res.status,
+        code,
+        requestId: res.headers.get('X-Request-Id'),
+        message,
+      })
+    }
     if (res.status === 401 && code !== 'bad_credentials') {
       clearTokenFor(audience)
       handleUnauthorized(res.status, code, audience)
@@ -399,7 +428,19 @@ export async function upload<D>(path: string, formData: FormData, method: 'POST'
 
   // ZIP обновления ~15 МБ: на шаред-хостинге загрузка легко занимает больше
   // 20 с, и общий таймаут превращал успешную загрузку в «Сервер не ответил».
-  const res = await fetchJson(`${BASE_URL}${path}`, { method, headers, body: formData }, 180_000)
+  let res: Response
+  try {
+    res = await fetchJson(`${BASE_URL}${path}`, { method, headers, body: formData }, 180_000)
+  } catch (error) {
+    reportHttpFailure({
+      method,
+      path,
+      status: 0,
+      code: 'NETWORK_ERROR',
+      message: error instanceof Error ? error.message : 'Нет соединения с сервером.',
+    })
+    throw error
+  }
 
   let payload: unknown = null
   try {
@@ -410,6 +451,14 @@ export async function upload<D>(path: string, formData: FormData, method: 'POST'
 
   if (!res.ok) {
     const { message, code } = extractErrorMeta(payload, res.status)
+    reportHttpFailure({
+      method,
+      path,
+      status: res.status,
+      code,
+      requestId: res.headers.get('X-Request-Id'),
+      message,
+    })
     if (res.status === 401 && code !== 'bad_credentials') {
       clearTokenFor(audience)
       handleUnauthorized(res.status, code, audience)

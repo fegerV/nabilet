@@ -3,8 +3,14 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import { router } from './router'
 import { initMetrika, trackPageView } from './lib/metrika'
+import { installFrontendErrorCapture } from './lib/frontendErrors'
 import { useStorefrontStore } from './stores/storefront'
 import '../css/app.css'
+
+// Ошибки окна, отклонённые промисы и HTTP-отказы уходят в QA Center
+// (обезличенными, без токенов и query-string). Ставим до монтирования, чтобы
+// поймать и ошибки загрузки начальных чанков.
+installFrontendErrorCapture()
 
 const pinia = createPinia()
 const app = createApp(App).use(pinia).use(router)

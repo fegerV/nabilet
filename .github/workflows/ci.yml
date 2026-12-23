@@ -8,6 +8,14 @@ on:
   # Called by the hosting-release workflow so every mandatory gate is proven
   # for the exact commit the archive is built from.
   workflow_call:
+    inputs:
+      # Immutable commit SHA resolved once by the caller (deploy-staging / release).
+      # Every job checks out exactly this commit; empty means the event's own SHA.
+      sha:
+        description: 'Commit SHA to verify; empty means github.sha'
+        required: false
+        type: string
+        default: ''
 
 # Nothing here needs credentials. The checks below are deliberately runnable
 # without Composer: the kernel and every verifier are dependency-free by design,
@@ -20,6 +28,8 @@ jobs:
   e2e:
     name: Mandatory hosting acceptance
     uses: ./.github/workflows/hosting-e2e.yml
+    with:
+      sha: ${{ inputs.sha }}
 
   # ───────────────────────────────────────────────────────────────────────────
   # The fast, dependency-free gate. Runs on every push.
@@ -30,6 +40,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Set up PHP
         uses: shivammathur/setup-php@v2
@@ -44,6 +56,9 @@ jobs:
 
       - name: Staging deploy invariants
         run: php tools/verify-staging-deploy.php
+
+      - name: Staging QA invariants
+        run: php tools/verify-staging-qa.php
 
       - name: Syntax lint
         run: php tools/lint.php
@@ -179,6 +194,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Set up PHP
         uses: shivammathur/setup-php@v2
@@ -223,6 +240,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Compose file is valid
         run: docker compose config --quiet
@@ -279,6 +298,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       # `migrations.sql` at the repo root is a byte-for-byte copy of the canonical
       # `nabilet_core_spec/migrations.sql`, kept there because the image ships it
@@ -468,6 +489,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       # Extensions mirror composer.json's `require` (json, mbstring, openssl,
       # pdo) plus pdo_mysql, without which the suite cannot connect at all.
@@ -581,6 +604,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -637,6 +662,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
 
       - name: Set up PHP
         uses: shivammathur/setup-php@v2

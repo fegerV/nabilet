@@ -136,8 +136,10 @@ final class EventPageShell
         );
 
         // canonical + og + JSON-LD — вставляем перед </head>.
-        // base href="/": многие страницы живут по пути вроде /event/:slug/seats —
+        // `<base href>`: многие страницы живут по пути вроде /event/:slug/seats —
         // без неё относительные ./assets из dist/index.html резолвятся неверно.
+        // Значение приходит из запроса (`/` в корне, `/sub/` в подкаталоге);
+        // по умолчанию `/`, чтобы прямые вызовы render() в тестах не менялись.
         //
         // Плейсхолдеры вместо sprintf: строка со сборкой из восьми позиционных
         // `%s` уже один раз поехала (аргумент `og:image` мог стать `null` и
@@ -148,7 +150,10 @@ final class EventPageShell
         // верификации Яндекс/Google и региональные `geo.*`. Теги собираются
         // строкой-методом и подставляются в шаблон; пустое значение означает
         // «ничего не вставлять», чтобы не плодить пустые `<meta>` в HTML.
-        $seoBlock = '<base href="/" />' . strtr(
+        $baseHref = isset($seo['base_href']) && is_string($seo['base_href']) && $seo['base_href'] !== ''
+            ? $seo['base_href']
+            : '/';
+        $seoBlock = '<base href="' . htmlspecialchars($baseHref, ENT_QUOTES) . '" />' . strtr(
             '<link rel="canonical" href="{{canonical}}" />'
             . '<meta property="og:type" content="website" />'
             // `og:locale` отсутствовал (аудит P-18): соцсеть не могла выбрать

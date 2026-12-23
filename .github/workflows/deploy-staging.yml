@@ -4,16 +4,27 @@ name: Deploy staging
 # адрес и доступы берутся только из секретов STAGING_*, а запуск — только
 # workflow_dispatch (без push/расписания).
 #
-# Последовательность: точный commit SHA → гейты CI → lock-файлы → типы/тесты →
-# сборка frontend → update-safe ZIP → SCP на сервер → бэкап → безопасное
-# обновление через конечный автомат → health check → API-smoke → браузерный
-# smoke → отчёт.
+# Инвариант одного commit SHA: Git ref разрешается ОДИН раз в job `resolve`
+# (`git rev-parse HEAD` после checkout). Все последующие этапы — гейты CI,
+# сборка архива, доставка и проверка после деплоя — используют только этот
+# неизменяемый SHA и проверяют, что checkout ему равен. Ветка не может
+# «уехать» между сборкой и выкладкой.
+#
+# Подпись обязательна: без ключа `NABILET_UPDATE_PRIVATE_KEY_PEM` сборка
+# останавливается, манифест проверяется с `--check-signature`, а на сервере
+# `nabilet:update:apply` запускается только с `--manifest` и
+# `--require-signature`. Незаметного перехода на неподписанное обновление нет.
+#
+# Последовательность: resolve SHA → гейты CI для этого SHA → lock-файлы →
+# типы/тесты → сборка frontend → подписанный update-safe ZIP → SCP на сервер →
+# бэкап → безопасное обновление через конечный автомат → health check →
+# API-smoke → браузерный smoke → отчёт.
 
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Git ref или commit SHA для развёртывания на staging'
+        description: 'Git ref или commit SHA для развёртывания на staging (разрешается один раз в начале pipeline)'
         required: true
         default: 'main'
         type: string
@@ -26,24 +37,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    name: Resolve immutable commit SHA
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+
+      - name: Pin commit SHA once
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || {
+            echo "::error::Не удалось определить commit SHA для '${{ inputs.ref }}'"
+            exit 1
+          }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Resolved ${{ inputs.ref }} -> $SHA"
+
   gates:
     name: Mandatory gates (same commit)
+    needs: [resolve]
     uses: ./.github/workflows/ci.yml
+    with:
+      sha: ${{ needs.resolve.outputs.sha }}
 
   package:
-    name: Build update-safe artifact
-    needs: gates
+    name: Build signed update-safe artifact
+    needs: [resolve, gates]
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.package.outputs.version }}
       sha: ${{ steps.meta.outputs.sha }}
       checksum: ${{ steps.package.outputs.checksum }}
-      signed: ${{ steps.sign.outputs.signed }}
       archive: ${{ steps.package.outputs.archive }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.resolve.outputs.sha }}
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -57,12 +94,18 @@ jobs:
           node-version: '24'
           cache: npm
 
-      - name: Resolve commit SHA
+      - name: Verify checkout matches the resolved commit SHA
         id: meta
         shell: bash
         run: |
-          set -e
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          ACTUAL="$(git rev-parse HEAD)"
+          EXPECTED='${{ needs.resolve.outputs.sha }}'
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::Checkout $ACTUAL не совпадает с разрешённым SHA $EXPECTED"
+            exit 1
+          fi
+          echo "sha=$ACTUAL" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies from lock files
         run: npm ci --no-audit --no-fund
@@ -75,39 +118,44 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      - name: Sign manifest when a release key is configured
-        id: sign
+      - name: Require release signing key (unsigned staging is forbidden)
         shell: bash
         env:
           PRIVATE_KEY_PEM: ${{ secrets.NABILET_UPDATE_PRIVATE_KEY_PEM }}
         run: |
-          set -e
-          if [ -n "$PRIVATE_KEY_PEM" ]; then
-            printf '%s' "$PRIVATE_KEY_PEM" > "$RUNNER_TEMP/update-private-key.pem"
-            chmod 600 "$RUNNER_TEMP/update-private-key.pem"
-            echo "NABILET_UPDATE_PRIVATE_KEY=$RUNNER_TEMP/update-private-key.pem" >> "$GITHUB_ENV"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Ключ подписи не задан: staging применит архив по SHA-256 без подписи манифеста."
+          set -euo pipefail
+          if [ -z "$PRIVATE_KEY_PEM" ]; then
+            echo "::error::Секрет NABILET_UPDATE_PRIVATE_KEY_PEM не задан: постоянный staging не принимает неподписанные обновления."
+            exit 1
           fi
+          printf '%s' "$PRIVATE_KEY_PEM" > "$RUNNER_TEMP/update-private-key.pem"
+          chmod 600 "$RUNNER_TEMP/update-private-key.pem"
+          openssl pkey -in "$RUNNER_TEMP/update-private-key.pem" -pubout -out config/update-public.pem
+          echo "NABILET_UPDATE_PRIVATE_KEY=$RUNNER_TEMP/update-private-key.pem" >> "$GITHUB_ENV"
+          echo "UPDATE_PUBLIC_KEY=$PWD/config/update-public.pem" >> "$GITHUB_ENV"
 
-      - name: Build update-safe ZIP and verify artifact
+      - name: Build update-safe ZIP and verify signed artifact
         id: package
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
           SHA='${{ steps.meta.outputs.sha }}'
           V=$(node -p 'require("./package.json").version')
           php tools/verify-release-version.php --version="$V" --allow-unreleased
           export GITHUB_SHA="$SHA"
           php scripts/build-hosting-zip.php --version="$V" --update-safe --output-dir=staging-artifact
           ZIP=$(find staging-artifact -maxdepth 1 -name 'nabilet-update-safe-*.zip' | head -n 1)
+          MANIFEST=staging-artifact/manifest.json
           test -n "$ZIP"
+          test -f "$MANIFEST"
+          # Fail closed: подпись обязательна и проверяется до упаковки в артефакт.
           php tools/verify-release-artifact.php \
-            --manifest=staging-artifact/manifest.json \
+            --manifest="$MANIFEST" \
             --expected-version="$V" \
-            --expected-commit="$SHA"
+            --expected-commit="$SHA" \
+            --public-key="$UPDATE_PUBLIC_KEY" \
+            --check-signature
+          php -r '$m=json_decode((string) file_get_contents($argv[1]), true); if (!is_array($m) || (string) ($m["signature"] ?? "") === "") { fwrite(STDERR, "unsigned manifest\n"); exit(1); } echo "manifest signature present\n";' "$MANIFEST"
           SUM=$(sha256sum "$ZIP" | awk '{print $1}')
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "archive=$(basename "$ZIP")" >> "$GITHUB_OUTPUT"
@@ -122,13 +170,13 @@ jobs:
 
   deploy:
     name: Deploy to staging over SSH
-    needs: [package]
+    needs: [resolve, package]
     runs-on: ubuntu-latest
     environment: staging
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.resolve.outputs.sha }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -146,6 +194,16 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+
+      - name: Verify checkout matches the resolved commit SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL="$(git rev-parse HEAD)"
+          if [ "$ACTUAL" != '${{ needs.resolve.outputs.sha }}' ]; then
+            echo "::error::Checkout $ACTUAL не совпадает с разрешённым SHA"
+            exit 1
+          fi
 
       - name: Validate staging secrets
         env:
@@ -200,7 +258,7 @@ jobs:
           copy staging-artifact/*.zip staging-artifact/manifest.json \
             scripts/deploy/apply-on-server.sh "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
-      - name: Backup and safe update on staging
+      - name: Backup and signed update on staging
         env:
           SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
           SSH_USER: ${{ secrets.STAGING_SSH_USER }}
@@ -208,7 +266,6 @@ jobs:
           SITE_ROOT: ${{ secrets.STAGING_SITE_ROOT }}
           ARCHIVE: ${{ needs.package.outputs.archive }}
           CHECKSUM: ${{ needs.package.outputs.checksum }}
-          SIGNED: ${{ needs.package.outputs.signed }}
         run: |
           set -e
           remote() {
@@ -217,11 +274,9 @@ jobs:
               -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" "$@"
           }
           REMOTE_DIR="$SITE_ROOT/storage/app/updates/incoming"
-          if [ "$SIGNED" = "true" ]; then
-            remote "bash '$REMOTE_DIR/apply-on-server.sh' '$SITE_ROOT' '$REMOTE_DIR/$ARCHIVE' '$CHECKSUM' '$REMOTE_DIR/manifest.json'"
-          else
-            remote "bash '$REMOTE_DIR/apply-on-server.sh' '$SITE_ROOT' '$REMOTE_DIR/$ARCHIVE' '$CHECKSUM'"
-          fi
+          # Манифест обязателен: apply-on-server.sh требует подпись и отказывается
+          # применять архив без неё (--require-signature).
+          remote "bash '$REMOTE_DIR/apply-on-server.sh' '$SITE_ROOT' '$REMOTE_DIR/$ARCHIVE' '$CHECKSUM' '$REMOTE_DIR/manifest.json'"
 
       - name: API smoke (health, storefront, QA report)
         env:
@@ -251,8 +306,8 @@ jobs:
         env:
           VERSION: ${{ needs.package.outputs.version }}
           SHA: ${{ needs.package.outputs.sha }}
+          REF: ${{ inputs.ref }}
           CHECKSUM: ${{ needs.package.outputs.checksum }}
-          SIGNED: ${{ needs.package.outputs.signed }}
           OUTCOME: ${{ job.status }}
         run: |
           set -e
@@ -260,10 +315,11 @@ jobs:
             echo "## Staging deploy"
             echo ""
             echo "- result: **$OUTCOME**"
+            echo "- requested ref: \`$REF\`"
+            echo "- resolved commit: \`$SHA\`"
             echo "- version: \`$VERSION\`"
-            echo "- commit: \`$SHA\`"
             echo "- archive sha256: \`$CHECKSUM\`"
-            echo "- manifest signed: \`$SIGNED\`"
+            echo "- manifest signature: required and verified"
             echo "- finished: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo ""
             if [ -f staging-report.json ]; then
@@ -280,10 +336,11 @@ jobs:
           path = pathlib.Path('staging-report.json')
           report = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'ok': False, 'checks': []}
           report.update({
+              'requested_ref': os.environ.get('REF', ''),
               'version': os.environ.get('VERSION', ''),
               'commit': os.environ.get('SHA', ''),
               'archive_sha256': os.environ.get('CHECKSUM', ''),
-              'signed': os.environ.get('SIGNED', '') == 'true',
+              'manifest_signed': True,
               'job_status': os.environ.get('OUTCOME', ''),
           })
           path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

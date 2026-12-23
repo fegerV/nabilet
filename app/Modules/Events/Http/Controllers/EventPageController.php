@@ -288,10 +288,12 @@ class EventPageController
             $this->breadcrumbTrail($event, $canonical)
         ));
 
+        $basePath = trim(str_replace('\\', '/', request()->getBaseUrl()), '/');
         $html = $this->shell->render([
             'title'         => $title,
             'description'   => $description,
             'canonical'     => $canonical,
+            'base_href'     => $basePath === '' ? '/' : '/' . $basePath . '/',
             // Постер события, а если его нет — фирменная заглушка.
             //
             // Раньше при отсутствии постера ключ не вставлялся вовсе, и карточка

@@ -31,6 +31,9 @@ use Nabilet\Modules\Updater\Services\UpdateStorage;
  * Без `--manifest` требуется `--sha256`: версия берётся из `release.json`
  * внутри архива (update-safe кладёт его в `config/release.json`), подпись не
  * проверяется — это тот же уровень доверия, что и ручная загрузка по SHA-256.
+ * Для постоянного staging такой путь запрещён: `--require-signature` требует
+ * подписанный манифест и доверенный ключ сайта, иначе команда отказывает до
+ * постановки в очередь (никакого «тихого» отката к SHA-256).
  */
 final class UpdateApplyCommand extends Command
 {
@@ -39,6 +42,7 @@ final class UpdateApplyCommand extends Command
         {archive : Путь к update-safe ZIP-архиву релиза}
         {--manifest= : Путь к manifest.json (подписанный манифест)}
         {--sha256= : Ожидаемая SHA-256 архива, если манифеста нет}
+        {--require-signature : Требовать подписанный манифест (staging; без него — отказ)}
         {--actor=0 : ID администратора-инициатора для журнала}';
 
     /** @var string */
@@ -71,9 +75,16 @@ final class UpdateApplyCommand extends Command
         }
 
         $manifestOption = (string) ($this->option('manifest') ?? '');
+        $requireSignature = (bool) $this->option('require-signature');
         $manifest = null;
         $manifestRaw = '';
         $version = '';
+
+        if ($requireSignature && $manifestOption === '') {
+            $this->error('Режим --require-signature требует --manifest: обновление без подписанного манифеста запрещено.');
+
+            return self::FAILURE;
+        }
 
         if ($manifestOption !== '') {
             if (! is_file($manifestOption)) {
@@ -92,6 +103,11 @@ final class UpdateApplyCommand extends Command
                 $manifest = ReleaseManifest::fromArray($decoded);
             } catch (\InvalidArgumentException $e) {
                 $this->error('Манифест отклонён: ' . $e->getMessage());
+
+                return self::FAILURE;
+            }
+            if ($requireSignature && $manifest->signature === '') {
+                $this->error('Режим --require-signature: манифест не подписан, обновление отклонено.');
 
                 return self::FAILURE;
             }

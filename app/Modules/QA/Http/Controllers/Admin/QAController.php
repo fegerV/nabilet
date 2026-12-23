@@ -12,6 +12,7 @@ use Nabilet\Modules\Agent\Services\AgentDiagnostics;
 use Nabilet\Modules\QA\Jobs\RunTestScenarioJob;
 use Nabilet\Modules\QA\Jobs\RunTestSuiteJob;
 use Nabilet\Modules\QA\Services\TestRunner;
+use Nabilet\Modules\QA\Support\FrontendErrorStore;
 use Nabilet\Modules\QA\Support\TestRunStore;
 use Nabilet\Modules\QA\Support\TestScenarioRegistry;
 
@@ -52,6 +53,7 @@ final class QAController extends Controller
             'scenarios' => TestScenarioRegistry::all(),
             'runs' => TestRunStore::sanitize(TestRunStore::all(20)),
         ];
+        $report['frontend_errors'] = FrontendErrorStore::recent(20);
         $report['exported_at'] = now()->toIso8601String();
         $report['note'] = 'Отчёт обезличен: секреты, токены и персональные данные исключены.';
 
@@ -60,6 +62,16 @@ final class QAController extends Controller
                 . gmdate('Ymd-His') . '.json"',
             'Cache-Control' => 'no-store, no-cache, must-revalidate',
         ]);
+    }
+
+    /**
+     * Последние обезличенные ошибки фронтенда (новые первыми).
+     */
+    public function frontendErrors(Request $request): JsonResponse
+    {
+        $limit = max(1, min(200, (int) $request->input('limit', 50)));
+
+        return response()->json(['data' => FrontendErrorStore::recent($limit)]);
     }
 
     private function assertRateLimit(): void

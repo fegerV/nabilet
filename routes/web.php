@@ -69,8 +69,37 @@ if (!function_exists('serve_storefront_shell')) {
             ], 503);
         }
 
-        return response(file_get_contents($indexFile))
+        $html = (string) file_get_contents($indexFile);
+
+        // `<base href>` — единственный источник базового пути установки для
+        // фронтенда (Vite `base: './'`, router `createWebHistory(APP_BASE)`,
+        // `apiBase.ts`). В корне: `/`; подкаталог: `/sub/`. Без тега
+        // относительные ./assets с SEO-страницы /event/:slug/seats ушли бы
+        // не туда, а при установке в /sub/ — на корень домена.
+        $base = nabilet_base_href();
+        $html = preg_replace_callback(
+            '/<head>/i',
+            static fn (): string => '<head><base href="' . htmlspecialchars($base, ENT_QUOTES) . '" />',
+            $html,
+            1
+        ) ?? $html;
+
+        return response($html)
             ->header('Content-Type', 'text/html; charset=utf-8');
+    }
+}
+
+if (!function_exists('nabilet_base_href')) {
+    /**
+     * Путь установки с завершающим `/`: `/` в корне, `/sub/` в подкаталоге.
+     * Берём из SCRIPT_NAME (через request()->getBaseUrl()), а не из APP_URL,
+     * чтобы один и тот же код работал и на домене, и на подкаталоге.
+     */
+    function nabilet_base_href(): string
+    {
+        $base = trim(str_replace('\\', '/', request()->getBaseUrl()), '/');
+
+        return $base === '' ? '/' : '/' . $base . '/';
     }
 }
 
@@ -106,6 +135,28 @@ Route::get('/{pwaFile}', function (string $pwaFile) {
     $file = realpath(__DIR__ . '/../dist/' . $pwaFile);
     if (!$file || !str_starts_with($file, realpath(__DIR__ . '/../dist/')) || !is_file($file)) {
         abort(404);
+    }
+    if ($pwaFile === 'manifest.webmanifest') {
+        // PWA-манифест собирается на этапе сборки с корневыми путями. При
+        // установке в /sub/ переписываем их на базовый путь запроса, иначе
+        // start_url и иконки уходят на корень домена.
+        $manifest = json_decode((string) file_get_contents($file), true);
+        if (is_array($manifest)) {
+            $base = rtrim(nabilet_base_href(), '/');
+            foreach (['start_url', 'scope'] as $key) {
+                if (isset($manifest[$key]) && is_string($manifest[$key]) && str_starts_with($manifest[$key], '/')) {
+                    $manifest[$key] = $base . $manifest[$key];
+                }
+            }
+            foreach (($manifest['icons'] ?? []) as &$icon) {
+                if (is_array($icon) && isset($icon['src']) && is_string($icon['src']) && str_starts_with($icon['src'], '/')) {
+                    $icon['src'] = $base . $icon['src'];
+                }
+            }
+            unset($icon);
+            return response(json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE))
+                ->header('Content-Type', 'application/manifest+json');
+        }
     }
     return response()->file($file);
 })->where('pwaFile', 'sw\.js|registerSW\.js|manifest\.webmanifest|workbox-.*\.js');
