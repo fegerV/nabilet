@@ -17,6 +17,14 @@ declare(strict_types=1);
  *   NABILET_UPDATE_PRIVATE_KEY_PEM — сам PEM (с \n вместо переводов строк)
  * Без ключа манифест получает пустую подпись: ручная загрузка по SHA-256
  * работает, но автоматическое обновление из ленты её отвергнет.
+ *
+ * Стабильный релиз (по умолчанию):
+ *   --channel=stable  --version=X.Y.Z            (build_number = 0, V1)
+ * Подписанная development-сборка для staging (без бампа версии продукта):
+ *   --channel=staging --build-number=N --version=X.Y.Z
+ *     N — монотонный номер сборки (>0); канонические байты V2 подписывают
+ *     build_number, commit_sha и base_version; без ключа подписи сборка
+ *     отвергается (неподписанные dev-сборки запрещены).
  */
 
 require __DIR__ . '/../tools/lib/release-version.php';
@@ -28,12 +36,19 @@ set_error_handler(static function (int $severity, string $message, string $file,
 /** @param list<string> $args */
 function nabilet_build_parse(array $args): array
 {
-    $options = ['version' => null, 'output-dir' => null, 'no-composer' => false, 'update-safe' => false, 'help' => false];
+    $options = [
+        'version' => null, 'output-dir' => null, 'no-composer' => false, 'update-safe' => false,
+        'channel' => 'stable', 'build-number' => 0, 'help' => false,
+    ];
     foreach ($args as $arg) {
         if (str_starts_with($arg, '--version=')) {
             $options['version'] = substr($arg, strlen('--version='));
         } elseif (str_starts_with($arg, '--output-dir=')) {
             $options['output-dir'] = substr($arg, strlen('--output-dir='));
+        } elseif (str_starts_with($arg, '--channel=')) {
+            $options['channel'] = substr($arg, strlen('--channel='));
+        } elseif (str_starts_with($arg, '--build-number=')) {
+            $options['build-number'] = substr($arg, strlen('--build-number='));
         } elseif ($arg === '--no-composer') {
             // Только для отладки сборки: результат НЕ является релизом.
             $options['no-composer'] = true;
@@ -46,6 +61,19 @@ function nabilet_build_parse(array $args): array
         } else {
             throw new RuntimeException("Неизвестный аргумент: {$arg}");
         }
+    }
+    if ($options['channel'] !== 'stable' && $options['channel'] !== 'staging') {
+        throw new RuntimeException('Недопустимый --channel (ожидается stable или staging).');
+    }
+    if (! is_string($options['build-number']) && ! is_int($options['build-number'])) {
+        throw new RuntimeException('Некорректный --build-number.');
+    }
+    $options['build-number'] = (int) $options['build-number'];
+    if ($options['channel'] === 'staging' && $options['build-number'] < 1) {
+        throw new RuntimeException('Development-сборка требует --build-number >= 1.');
+    }
+    if ($options['channel'] === 'stable' && $options['build-number'] !== 0) {
+        throw new RuntimeException('Стабильный релиз не принимает --build-number.');
     }
 
     return $options;
@@ -245,17 +273,24 @@ function nabilet_build_composer(string $stage): void
     @unlink($errLog);
 }
 
-function nabilet_build_sign(string $canonical): string
+function nabilet_build_signing_pem(): string
 {
-    $pem = '';
     $keyPath = getenv('NABILET_UPDATE_PRIVATE_KEY');
     $inline = getenv('NABILET_UPDATE_PRIVATE_KEY_PEM');
 
     if (is_string($keyPath) && $keyPath !== '' && is_file($keyPath)) {
-        $pem = (string) file_get_contents($keyPath);
-    } elseif (is_string($inline) && $inline !== '') {
-        $pem = str_replace('\\n', "\n", $inline);
+        return (string) file_get_contents($keyPath);
     }
+    if (is_string($inline) && $inline !== '') {
+        return str_replace('\\n', "\n", $inline);
+    }
+
+    return '';
+}
+
+function nabilet_build_sign(string $canonical): string
+{
+    $pem = nabilet_build_signing_pem();
 
     if (trim($pem) === '') {
         return '';
@@ -327,13 +362,21 @@ function nabilet_build_assert_fresh_dist(string $repo): void
 try {
     $options = nabilet_build_parse(array_slice($argv, 1));
     if ($options['help']) {
-        fwrite(STDOUT, "Usage: php scripts/build-hosting-zip.php --version=X.Y.Z [--output-dir=releases] [--no-composer]\n");
+        fwrite(STDOUT, "Usage: php scripts/build-hosting-zip.php --version=X.Y.Z [--output-dir=releases] [--no-composer] [--update-safe] [--channel=stable|staging --build-number=N]\n");
         exit(0);
     }
 
     $repo = dirname(__DIR__);
     $version = nabilet_release_assert($repo, $options['version'], false);
     $commit = nabilet_build_commit($repo);
+    $channel = (string) $options['channel'];
+    $buildNumber = (int) $options['build-number'];
+    if ($channel === 'staging' && preg_match('/^[a-f0-9]{40}$/', $commit) !== 1) {
+        throw new RuntimeException('Development-сборка требует полный commit SHA (GITHUB_SHA, 40 hex).');
+    }
+    if ($channel === 'staging' && trim(nabilet_build_signing_pem()) === '') {
+        throw new RuntimeException('Development-сборка требует ключ подписи (NABILET_UPDATE_PRIVATE_KEY_PEM): неподписанные сборки запрещены.');
+    }
     $releasedAt = gmdate('Y-m-d\TH:i:s\Z');
     nabilet_build_assert_fresh_dist($repo);
 
@@ -431,6 +474,13 @@ try {
 
     if (! $options['no-composer']) {
         nabilet_build_composer($stage);
+    } elseif (is_file($repo . '/vendor/autoload.php')) {
+        // Отладочный режим без composer: достаточно одного autoload.php, чтобы
+        // проверить состав архива и подпись манифеста без установки зависимостей.
+        if (! is_dir($stage . '/vendor') && ! mkdir($stage . '/vendor', 0775, true)) {
+            throw new RuntimeException('Не удалось создать vendor/ в staging-каталоге.');
+        }
+        copy($repo . '/vendor/autoload.php', $stage . '/vendor/autoload.php');
     }
 
     // Build identity travels inside the archive. The updater swaps this file and
@@ -443,14 +493,20 @@ try {
     // Inside `config/` the same file is allowed by every updater; 1.17.7 reads
     // both locations (InstalledRelease). Full archives keep the root path.
     $releaseJsonEntry = $options['update-safe'] ? 'config/release.json' : 'release.json';
+    $identity = [
+        'version' => $version,
+        'commit_sha' => $commit,
+        'build_date' => $releasedAt,
+        'channel' => $channel,
+    ];
+    if ($channel === 'staging') {
+        // Стабильная версия продукта остаётся неизменной; сборку отличает номер.
+        $identity['base_version'] = $version;
+        $identity['build_number'] = $buildNumber;
+    }
     if (file_put_contents(
         $stage . '/' . $releaseJsonEntry,
-        json_encode([
-            'version' => $version,
-            'commit_sha' => $commit,
-            'build_date' => $releasedAt,
-            'channel' => 'stable',
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n",
+        json_encode($identity, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n",
     ) === false) {
         throw new RuntimeException('Не удалось записать release.json.');
     }
@@ -482,7 +538,10 @@ try {
     // расположение release.json), и перепутать их при публикации слишком легко,
     // если оба называются `nabilet-hosting-...`.
     $prefix = $options['update-safe'] ? 'nabilet-update-safe' : 'nabilet-hosting';
-    $zipPath = $outputDir . '/' . $prefix . '-v' . $version . '-' . gmdate('Ymd-His') . '.zip';
+    $suffix = $channel === 'staging'
+        ? '-staging-b' . $buildNumber . '-' . substr($commit, 0, 12)
+        : '-' . gmdate('Ymd-His');
+    $zipPath = $outputDir . '/' . $prefix . '-v' . $version . $suffix . '.zip';
     $zip = new ZipArchive();
     if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
         throw new RuntimeException("Не удалось создать ZIP: {$zipPath}");
@@ -532,14 +591,32 @@ try {
         ? array_values(array_filter(array_map('trim', explode(',', $fromVersionsEnv)), static fn ($v) => $v !== ''))
         : [];
     $migrations = count(glob($stage . '/database/migrations/*.php') ?: []);
+    // Для staging from_versions пуст: применимость определяет базовая версия
+    // и монотонный build_number (см. ReleaseManifest::appliesToBuild).
+    if ($channel === 'staging') {
+        $fromVersions = [];
+    }
 
     // Канонические байты обязаны побайтово совпадать с ReleaseManifest::canonical().
-    $canonical = implode("\n", [
-        'NABILET-UPDATE-V1',
-        'schema=1',
-        'version=' . $version,
-        'released_at=' . $releasedAt,
-        'channel=stable',
+    $canonicalLines = $channel === 'staging'
+        ? [
+            'NABILET-UPDATE-V2',
+            'schema=2',
+            'version=' . $version,
+            'base_version=' . $version,
+            'build_number=' . $buildNumber,
+            'commit_sha=' . $commit,
+            'released_at=' . $releasedAt,
+            'channel=' . $channel,
+        ]
+        : [
+            'NABILET-UPDATE-V1',
+            'schema=1',
+            'version=' . $version,
+            'released_at=' . $releasedAt,
+            'channel=' . $channel,
+        ];
+    $canonical = implode("\n", array_merge($canonicalLines, [
         'artifact=' . $artifact,
         'sha256=' . $hash,
         'size_bytes=' . $sizeBytes,
@@ -548,16 +625,19 @@ try {
         'extensions=' . implode(',', $extensions),
         'from_versions=' . implode(',', $fromVersions),
         'migrations=' . $migrations,
-    ]);
+    ]));
     $signature = nabilet_build_sign($canonical);
+    if ($channel === 'staging' && $signature === '') {
+        throw new RuntimeException('Не удалось подписать development-сборку.');
+    }
 
     $manifest = [
-        'schema' => 1,
+        'schema' => $channel === 'staging' ? 2 : 1,
         'version' => $version,
         'released_at' => $releasedAt,
         'build_date' => $releasedAt,
         'commit_sha' => $commit,
-        'channel' => 'stable',
+        'channel' => $channel,
         'artifact' => $artifact,
         'sha256' => $hash,
         'size_bytes' => $sizeBytes,
@@ -570,6 +650,10 @@ try {
         'migrations' => $migrations,
         'signature' => $signature,
     ];
+    if ($channel === 'staging') {
+        $manifest['build_number'] = $buildNumber;
+        $manifest['base_version'] = $version;
+    }
     $manifestPath = $outputDir . '/manifest.json';
     if (file_put_contents(
         $manifestPath,
@@ -582,6 +666,8 @@ try {
         'ok' => true,
         'version' => $version,
         'commit_sha' => $commit,
+        'channel' => $channel,
+        'build_number' => $buildNumber,
         'artifact' => $zipPath,
         'sha256' => $hash,
         'manifest' => $manifestPath,

@@ -18,7 +18,7 @@ import {
 test.describe('staging functional', () => {
   test.skip(!stagingUrl(), 'QA_BASE_URL / STAGING_URL не заданы')
 
-  test('@staging-functional admin creates synthetic org, venue, event and launches sales', async ({ page, request }, info) => {
+  test('[staging-functional.admin-setup] @staging-functional admin creates synthetic org, venue, event and launches sales', async ({ page, request }, info) => {
     const url = stagingUrl()
     const stamp = `${Date.now()}`
     qaMeta(info, {
@@ -57,7 +57,7 @@ test.describe('staging functional', () => {
     expect(report.version?.version ?? report.commit_sha).toBeTruthy()
   })
 
-  test('@staging-functional public storefront renders synthetic event and holds a seat', async ({ page, request }, info) => {
+  test('[staging-functional.storefront] @staging-functional public storefront renders synthetic event and holds a seat', async ({ page, request }, info) => {
     const url = stagingUrl()
     const stamp = `${Date.now()}`
     qaMeta(info, {
@@ -92,7 +92,7 @@ test.describe('staging functional', () => {
     expect(released.ok(), `отпуск брони: ${released.status()}`).toBeTruthy()
   })
 
-  test('@staging-functional frontend error capture sanitizes secrets and personal data', async ({ page, request }, info) => {
+  test('[staging-functional.frontend-errors] @staging-functional frontend error capture sanitizes secrets and personal data', async ({ page, request }, info) => {
     const url = stagingUrl()
     const stamp = `qa-probe-${Date.now()}`
     qaMeta(info, {

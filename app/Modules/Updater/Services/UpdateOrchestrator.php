@@ -16,6 +16,7 @@ use Nabilet\Core\Errors\ConflictError;
 use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Modules\System\Services\HealthProbe;
 use Nabilet\Modules\System\Services\InstalledRelease;
+use Nabilet\Modules\Updater\Domain\MigrationState;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
 use Nabilet\Modules\Updater\Domain\UpdateStatus;
 use Nabilet\Modules\Updater\Models\SystemUpdate;
@@ -53,10 +54,11 @@ final class UpdateOrchestrator
         $release = app(InstalledRelease::class)->identity();
         $result = $this->feed->check($force);
         $result['current_commit'] = $release['commit'];
-        $result['executor_ready'] = $this->storage->heartbeatFresh();
+        $maxAge = (int) config('updates.heartbeat_max_age_seconds', 180);
+        $result['executor_ready'] = $this->storage->heartbeatFresh($maxAge);
         $result['executor_message'] = $result['executor_ready']
             ? 'Планировщик работает.'
-            : 'Планировщик не запускался больше трёх минут. Проверьте однократную настройку cron.';
+            : sprintf('Планировщик не запускался больше %d секунд. Проверьте однократную настройку cron.', $maxAge);
 
         return $result;
     }
@@ -93,7 +95,7 @@ final class UpdateOrchestrator
         if ($source === SystemUpdate::SOURCE_FEED) {
             $manifest = $this->feed->fetch();
             $this->verifier->verify($manifest);
-            if (! hash_equals($manifest->version, $version) || ! $manifest->appliesTo($current)) {
+            if (! hash_equals($manifest->version, $version) || ! app(InstalledRelease::class)->accepts($manifest)) {
                 throw new ValidationError(['version' => ['Выбранный релиз не применим к текущей версии.']]);
             }
         } elseif ($source === SystemUpdate::SOURCE_UPLOAD) {
@@ -117,8 +119,8 @@ final class UpdateOrchestrator
                 if (! hash_equals($uploaded->sha256, $checksum)) {
                     throw new ValidationError(['checksum' => ['SHA-256 не совпадает с манифестом.']]);
                 }
-                if (! $uploaded->appliesTo($current)) {
-                    throw new ValidationError(['version' => ['Релиз не применим к установленной версии.']]);
+                if (! app(InstalledRelease::class)->accepts($uploaded)) {
+                    throw new ValidationError(['version' => ['Релиз не применим к установленной сборке.']]);
                 }
                 if (! hash_equals($uploaded->version, $version)) {
                     throw new ValidationError(['version' => ['Версия не совпадает с манифестом.']]);
@@ -414,7 +416,7 @@ final class UpdateOrchestrator
         }
 
         $state = $this->journal->migrationState((int) $update->id);
-        if ($state !== 'not_started') {
+        if (! MigrationState::allowsFilesRollback($state)) {
             $backupState = $this->localBackup->latest();
             $backupFile = '';
             $restoreAvailable = false;
@@ -565,7 +567,12 @@ final class UpdateOrchestrator
         $sha = (string) $update->artifact_sha256;
 
         if ($update->source === SystemUpdate::SOURCE_FEED) {
-            $size = $this->downloader->download($this->downloader->artifactUrl((string) $update->artifact, $manifest->version), $archive, $sha);
+            $size = $this->downloader->download(
+                $this->downloader->artifactUrl((string) $update->artifact, $manifest->version),
+                $archive,
+                $sha,
+                $manifest->sizeBytes,
+            );
         } else {
             $size = $this->downloader->import(
                 $this->storage->uploads() . '/' . basename((string) $update->artifact),
@@ -589,8 +596,8 @@ final class UpdateOrchestrator
      * Проверяет, что распакованный архив — именно тот релиз, который выбран.
      *
      * `release.json` лежит внутри архива, а хэш архива подписан в манифесте.
-     * Поэтому commit из архива доказуемо связан с подписью, хотя сам commit_sha
-     * не входит в канонические байты манифеста.
+     * Поэтому commit из архива доказуемо связан с подписью; для V2 (staging)
+     * commit_sha и build_number входят и в канонические байты манифеста.
      */
     private function recordStagedIdentity(SystemUpdate $update, ReleaseManifest $manifest): void
     {
@@ -618,10 +625,26 @@ final class UpdateOrchestrator
             );
         }
 
+        // Для development-сборок сверяем номер сборки и канал из release.json
+        // с подписанным манифестом — иначе архив можно подменить другой сборкой
+        // той же версии продукта.
+        if ($manifest->isDevelopment()) {
+            if ($identity['build_number'] !== $manifest->buildNumber
+                || $identity['channel'] !== $manifest->channel) {
+                throw new AppError(
+                    'Номер/канал сборки внутри архива не совпадает с подписанным манифестом.',
+                    'UPDATE_ARCHIVE_BUILD_MISMATCH',
+                    422,
+                );
+            }
+        }
+
         $this->journal->record((int) $update->id, 'archive_identity', [
             'status' => 'done',
             'version' => $identity['version'],
             'commit' => $identity['commit'],
+            'build_number' => $identity['build_number'],
+            'channel' => $identity['channel'],
         ]);
     }
 
@@ -687,21 +710,25 @@ final class UpdateOrchestrator
         $installed = $identity['version'];
         $installedCommit = $identity['commit'];
         $expectedCommit = $this->expectedCommit((int) $update->id);
+        $expectedBuild = $this->expectedBuildNumber((int) $update->id);
         $target = (string) $update->to_version;
         $healthy = ! in_array($this->probe->status(), [HealthProbe::DOWN, HealthProbe::ERROR], true);
         $filesOk = is_file(base_path('vendor/autoload.php')) && is_file(base_path('public_html/index.php'));
         $commitOk = $expectedCommit === '' || hash_equals($expectedCommit, $installedCommit);
+        $buildOk = $expectedBuild === null || $identity['build_number'] === $expectedBuild;
         $migrationState = $this->journal->migrationState((int) $update->id);
-        $dbCompatible = ! in_array($migrationState, ['started', 'partial', 'uncertain'], true)
+        $dbCompatible = ! MigrationState::blocksVerification($migrationState)
             && ! $this->hasPendingMigrations();
 
-        if (! hash_equals($target, $installed) || ! $commitOk || ! $healthy || ! $filesOk || ! $dbCompatible) {
+        if (! hash_equals($target, $installed) || ! $commitOk || ! $buildOk || ! $healthy || ! $filesOk || ! $dbCompatible) {
             $this->fail($update, sprintf(
-                'Проверка не прошла: версия %s, ожидалась %s, commit %s, ожидался %s, состояние зависимостей %s, миграции %s.',
+                'Проверка не прошла: версия %s, ожидалась %s, commit %s, ожидался %s, build %d, ожидался %s, состояние зависимостей %s, миграции %s.',
                 $installed,
                 $target,
                 $installedCommit === '' ? '—' : $installedCommit,
                 $expectedCommit === '' ? '—' : $expectedCommit,
+                $identity['build_number'],
+                $expectedBuild === null ? '—' : (string) $expectedBuild,
                 $this->probe->status(),
                 $migrationState . ($this->hasPendingMigrations() ? ' (есть неприменённые)' : ''),
             ), true);
@@ -785,6 +812,18 @@ final class UpdateOrchestrator
         }
 
         return '';
+    }
+
+    /** Ожидаемый номер тестовой сборки из журнала (null для стабильных релизов). */
+    private function expectedBuildNumber(int $updateId): ?int
+    {
+        foreach (array_reverse($this->journal->entries($updateId)) as $entry) {
+            if (($entry['op'] ?? '') === 'archive_identity' && isset($entry['build_number'])) {
+                return (int) $entry['build_number'];
+            }
+        }
+
+        return null;
     }
 
     private function storedUploadManifest(string $checksum): ?ReleaseManifest

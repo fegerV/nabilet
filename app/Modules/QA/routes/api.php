@@ -27,4 +27,7 @@ Route::prefix('admin/qa')
         Route::get('/runs/{run}', [QAController::class, 'show'])->where('run', '[a-f0-9]{16}');
         Route::post('/runs/{run}/cancel', [QAController::class, 'cancel'])->where('run', '[a-f0-9]{16}');
         Route::post('/cleanup', [QAController::class, 'cleanup']);
+        // Очистка синтетических данных staging-QA без SSH (HTTPS Pull Deploy).
+        // Не принимает имя команды/аргументы/пути — только штамп и окно времени.
+        Route::post('/synthetic-cleanup', [QAController::class, 'syntheticCleanup']);
     });

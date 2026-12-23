@@ -43,7 +43,7 @@ async function capture(page: Page, info: TestInfo, id: string, viewport: keyof t
 test.describe('staging visual', () => {
   test.skip(!stagingUrl(), 'QA_BASE_URL / STAGING_URL не заданы')
 
-  test('@staging-visual storefront and admin screenshots on desktop and mobile', async ({ page, request }, info) => {
+  test('[staging-visual.capture] @staging-visual storefront and admin screenshots on desktop and mobile', async ({ page, request }, info) => {
     const url = stagingUrl()
     qaMeta(info, {
       id: 'staging-visual.capture',

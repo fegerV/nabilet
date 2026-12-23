@@ -1,4 +1,5 @@
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test'
+import { appendFileSync } from 'node:fs'
 
 /**
  * Общие помощники авторизованного staging-QA.
@@ -59,6 +60,27 @@ export interface QAOrganization {
   slug: string
 }
 
+/**
+ * Журнал созданных синтетических организаций. Пишется НЕМЕДЛЕННО после
+ * создания, до всех остальных шагов: если тест-раннер убит (таймаут, OOM,
+ * отмена workflow), шаг очистки в `if: always()` всё равно знает штампы
+ * и удалит остатки на сервере командой `nabilet:qa:cleanup-synthetic`.
+ */
+export function recordSyntheticOrganization(stamp: string, org: QAOrganization): void {
+  const logPath = process.env.QA_SYNTHETIC_LOG || 'qa-synthetic-orgs.jsonl'
+  try {
+    appendFileSync(logPath, JSON.stringify({
+      stamp,
+      public_id: org.public_id,
+      name: org.name,
+      created_at: new Date().toISOString(),
+    }) + '\n', 'utf8')
+  } catch {
+    // Отказ записи журнала не должен скрывать ошибку самого теста:
+    // серверная очистка дополнительно делает сборку просроченных данных.
+  }
+}
+
 /** Отдельная тестовая организация для синтетических данных этого прогона. */
 export async function createTestOrganization(
   request: APIRequestContext,
@@ -78,7 +100,26 @@ export async function createTestOrganization(
   const org = (body.data ?? body) as Record<string, unknown>
   const id = Number(org.id)
   expect(id).toBeGreaterThan(0)
-  return { id, public_id: String(org.public_id ?? ''), name: String(org.name ?? ''), slug: String(org.slug ?? '') }
+  const result: QAOrganization = {
+    id,
+    public_id: String(org.public_id ?? ''),
+    name: String(org.name ?? ''),
+    slug: String(org.slug ?? ''),
+  }
+  recordSyntheticOrganization(stamp, result)
+  return result
+}
+
+/** Best-effort удаление синтетической организации через API (для локального прогона). */
+export async function deleteTestOrganization(
+  request: APIRequestContext,
+  headers: Record<string, string>,
+  org: QAOrganization,
+  url = stagingUrl(),
+): Promise<boolean> {
+  if (!org.public_id) return false
+  const res = await request.delete(`${url}/api/v1/organizations/${org.public_id}`, { headers })
+  return res.ok()
 }
 
 /**

@@ -4539,6 +4539,8 @@ components:
         queue: { type: string }
         version: { type: string }
         commit: { type: string, description: Commit SHA of the installed build }
+        channel: { type: string, description: Release channel of the installed build }
+        build_number: { type: integer, description: Monotonic development build number (0 for stable) }
         timestamp: { type: string, format: date-time }
 
     PromoCode:

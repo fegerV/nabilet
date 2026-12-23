@@ -293,6 +293,10 @@ const routes: RouteRecordRaw[] = [
       // Обновление системы в один клик: проверка ленты, установка, откат.
       // Объявлен до :section, иначе catch-all показывал бы «Раздел не найден».
       { path: 'updates', name: 'admin-updates', component: () => import('@/pages/admin/AdminUpdatesPage.vue'), meta: { title: 'Обновления системы' } },
+      // Тестовый стенд (HTTPS Pull Deploy): установленная сборка, доступное
+      // обновление, история, ошибки, QA и пауза автоматической подтяжки.
+      // Объявлен до :section по той же причине, что и остальные разделы.
+      { path: 'staging', name: 'admin-staging', component: () => import('@/pages/admin/AdminStagingPage.vue'), meta: { title: 'Тестовый стенд' } },
       // Возврат из Яндекс OAuth: токен приходит во фрагменте URL.
       {
         path: 'backups/oauth',

@@ -97,6 +97,87 @@ final class UpdateDomainTest extends TestCase
         $this->assertTrue($thrown);
     }
 
+    /** @return array<string, mixed> */
+    private function devPayload(int $buildNumber, string $commit = ''): array
+    {
+        $payload = $this->payload();
+        $payload['version'] = '1.17.17';
+        $payload['base_version'] = '1.17.17';
+        $payload['channel'] = 'staging';
+        $payload['build_number'] = $buildNumber;
+        $payload['artifact'] = 'nabilet-update-safe-v1.17.17-staging-b' . $buildNumber . '.zip';
+        $payload['commit_sha'] = $commit !== '' ? $commit : str_repeat('a', 40);
+        $payload['from_versions'] = [];
+
+        return $payload;
+    }
+
+    public function testDevCanonicalUsesV2AndSignsBuildNumberAndCommit(): void
+    {
+        $manifest = ReleaseManifest::fromArray($this->devPayload(42, str_repeat('b', 40)));
+
+        $expected = implode("\n", [
+            'NABILET-UPDATE-V2',
+            'schema=2',
+            'version=1.17.17',
+            'base_version=1.17.17',
+            'build_number=42',
+            'commit_sha=' . str_repeat('b', 40),
+            'released_at=2026-11-25T12:00:00Z',
+            'channel=staging',
+            'artifact=nabilet-update-safe-v1.17.17-staging-b42.zip',
+            'sha256=' . str_repeat('a', 64),
+            'size_bytes=17406336',
+            'php_min=8.3.0',
+            'php_max=9.0.0',
+            'extensions=openssl,pdo,zip',
+            'from_versions=',
+            'migrations=2',
+        ]);
+
+        $this->assertSame($expected, $manifest->canonical());
+        $this->assertTrue($manifest->isDevelopment());
+    }
+
+    public function testSequentialStagingBuildsWithinSameProductVersionAreAllowed(): void
+    {
+        // Первая тестовая сборка поверх стабильной установки 1.17.17.
+        $first = ReleaseManifest::fromArray($this->devPayload(101, str_repeat('a', 40)));
+        $this->assertTrue($first->appliesToBuild('1.17.17', 0, 'stable', str_repeat('a', 40)));
+
+        // Следующая сборка той же базовой версии — без бампа версии продукта.
+        $second = ReleaseManifest::fromArray($this->devPayload(102, str_repeat('b', 40)));
+        $this->assertTrue($second->appliesToBuild('1.17.17', 101, 'staging', str_repeat('a', 40)));
+    }
+
+    public function testStagingRollbackAndReplayAreRejected(): void
+    {
+        $build = ReleaseManifest::fromArray($this->devPayload(102, str_repeat('b', 40)));
+
+        // Повтор той же сборки или откат на более старую — запрещены.
+        $this->assertFalse($build->appliesToBuild('1.17.17', 102, 'staging', str_repeat('a', 40)));
+        $this->assertFalse($build->appliesToBuild('1.17.17', 103, 'staging', str_repeat('a', 40)));
+        // Другая базовая версия продукта несовместима с этой сборкой.
+        $this->assertFalse($build->appliesToBuild('1.17.16', 50, 'staging', str_repeat('a', 40)));
+    }
+
+    public function testStableReleaseCannotDowngradeAndDevBuildRequiresFullCommit(): void
+    {
+        $stable = ReleaseManifest::fromArray($this->payload());
+        $this->assertFalse($stable->isDevelopment());
+        $this->assertTrue($stable->appliesToBuild('1.16.0', 0, 'stable', ''));
+        $this->assertFalse($stable->appliesToBuild('1.17.0', 0, 'stable', ''));
+        $this->assertFalse($stable->appliesToBuild('1.17.0', 10, 'staging', str_repeat('a', 40)));
+
+        $thrown = false;
+        try {
+            ReleaseManifest::fromArray($this->devPayload(7, 'short'));
+        } catch (\InvalidArgumentException) {
+            $thrown = true;
+        }
+        $this->assertTrue($thrown);
+    }
+
     public function testStateMachineAllowsOnlyDeclaredTransitions(): void
     {
         $this->assertTrue(UpdateStatus::canTransition(UpdateStatus::PREPARING, UpdateStatus::READY));

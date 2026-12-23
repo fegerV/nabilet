@@ -6,6 +6,8 @@
 #   $2 — путь к update-safe ZIP-архиву на сервере
 #   $3 — ожидаемая SHA-256 архива
 #   $4 — путь к подписанному manifest.json (ОБЯЗАТЕЛЕН)
+#   $5 — ожидаемый канал (необязательно, по умолчанию staging)
+#   $6 — ожидаемый номер сборки (необязательно)
 #
 # Безопасность: архив проверяется по SHA-256 до постановки в очередь, манифест
 # обязан быть подписан доверенным ключом сайта (`--require-signature`), а сама
@@ -33,6 +35,20 @@ cd "$SITE_ROOT"
 [ -f "$ARCHIVE" ] || { echo "archive not found: $ARCHIVE" >&2; exit 1; }
 [ -f "$MANIFEST" ] || { echo "signed manifest not found: $MANIFEST" >&2; exit 1; }
 
+# Запрет установки development-сборок на production на уровне удалённого скрипта:
+# даже при ошибочно настроенном SSH-доступе к продакшн-серверу скрипт откажет.
+if [ -f "$SITE_ROOT/.env" ] && grep -Eq '^\s*APP_ENV\s*=\s*production\s*$' "$SITE_ROOT/.env"; then
+  echo "refusing to apply staging/dev build on APP_ENV=production" >&2
+  exit 1
+fi
+
+CHANNEL="${5:-staging}"
+BUILD_NUMBER="${6:-}"
+EXPECT_CHANNEL_ARG=()
+EXPECT_BUILD_ARG=()
+if [ -n "$CHANNEL" ]; then EXPECT_CHANNEL_ARG=(--expected-channel="$CHANNEL"); fi
+if [ -n "$BUILD_NUMBER" ]; then EXPECT_BUILD_ARG=(--expected-build-number="$BUILD_NUMBER"); fi
+
 # Подпись обязательна: пустой или отсутствующий signature — отказ до любых изменений.
 "$PHP_BIN" -r '
 $raw = @file_get_contents($argv[1]);
@@ -54,7 +70,8 @@ echo "== pre-deploy backup =="
 "$PHP_BIN" artisan backup:run --local --mode=full --no-rotate
 
 echo "== queue update (signed manifest required) =="
-"$PHP_BIN" artisan nabilet:update:apply "$ARCHIVE" --manifest="$MANIFEST" --require-signature
+"$PHP_BIN" artisan nabilet:update:apply "$ARCHIVE" --manifest="$MANIFEST" --require-signature \
+  "${EXPECT_CHANNEL_ARG[@]}" "${EXPECT_BUILD_ARG[@]}"
 
 echo "== process queued backup job =="
 "$PHP_BIN" artisan queue:work --stop-when-empty --tries=1 --timeout=120 || true

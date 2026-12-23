@@ -13,6 +13,8 @@ name: Staging QA
 #
 # Режимы: smoke, functional, regression, oauth, visual.
 # Отдельные одноразовые стенды (НЕ постоянный staging): install-subdir, upgrade.
+# `rerun_test` — повторный запуск конкретного упавшего теста (--grep по ID/имени)
+# без перезапуска всего набора.
 
 on:
   workflow_dispatch:
@@ -40,6 +42,55 @@ on:
         required: false
         default: false
         type: boolean
+      rerun_test:
+        description: 'Повторно запустить только конкретный упавший тест (ID или подстрока названия)'
+        required: false
+        default: ''
+        type: string
+      cleanup_transport:
+        description: 'Как выполнять очистку синтетических данных на стенде'
+        required: false
+        default: 'ssh'
+        type: choice
+        options:
+          - ssh
+          - api
+  workflow_call:
+    inputs:
+      mode:
+        description: 'Режим тестирования уже установленного staging'
+        required: false
+        default: 'regression'
+        type: string
+      ref:
+        description: 'Неизменяемый commit SHA с кодом тестов'
+        required: true
+        type: string
+      create_issues:
+        description: 'Создавать GitHub Issues для новых воспроизводимых дефектов'
+        required: false
+        default: true
+        type: boolean
+      rerun_test:
+        description: 'Повторно запустить только конкретный упавший тест (--grep)'
+        required: false
+        default: ''
+        type: string
+      build_number:
+        description: 'Номер подписанной development-сборки, установленной на staging'
+        required: false
+        default: ''
+        type: string
+      run_url:
+        description: 'URL запуска непрерывного деплоя (для ссылок на артефакты)'
+        required: false
+        default: ''
+        type: string
+      cleanup_transport:
+        description: 'ssh — очистка через artisan по SSH; api — без входящего SSH (HTTPS Pull Deploy)'
+        required: false
+        default: 'ssh'
+        type: string
 
 permissions:
   contents: read
@@ -84,10 +135,14 @@ jobs:
     env:
       QA_COMMIT_SHA: ${{ needs.resolve.outputs.sha }}
       QA_MODE: ${{ inputs.mode }}
+      QA_RERUN_TEST: ${{ inputs.rerun_test || '' }}
+      QA_BUILD_NUMBER: ${{ inputs.build_number || '' }}
+      QA_DEPLOY_RUN_URL: ${{ inputs.run_url || '' }}
       QA_BASE_URL: ${{ secrets.STAGING_URL }}
       QA_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
       QA_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
       STAGING_API_TOKEN: ${{ secrets.STAGING_API_TOKEN }}
+      QA_CLEANUP_TRANSPORT: ${{ inputs.cleanup_transport || 'ssh' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,6 +166,11 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = '${{ needs.resolve.outputs.sha }}'
           test -n "$QA_BASE_URL" || { echo "::error::STAGING_URL не задан"; exit 1; }
+          # Точный повтор одного упавшего теста: --grep по ID (включён в название
+          # каждого теста в квадратных скобках) или по подстроке названия.
+          if [ -n "$QA_RERUN_TEST" ]; then
+            echo "Rerunning only tests matching: $QA_RERUN_TEST"
+          fi
 
       - name: Install browser dependencies
         run: |
@@ -125,8 +185,12 @@ jobs:
           QA_REPORT_PATH: qa-smoke-playwright.json
         run: |
           set -e
-          php scripts/qa/staging-qa-smoke.php "$QA_BASE_URL" qa-smoke-api.json
-          npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/smoke.spec.ts
+          GREP_ARG=()
+          if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
+          if [ -z "$QA_RERUN_TEST" ]; then
+            php scripts/qa/staging-qa-smoke.php "$QA_BASE_URL" qa-smoke-api.json
+          fi
+          npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/smoke.spec.ts "${GREP_ARG[@]}"
 
       # functional — авторизованные сценарии админки и витрины на отдельной
       # тестовой организации и синтетических данных + приём ошибок фронтенда.
@@ -134,21 +198,30 @@ jobs:
         if: contains(fromJSON('["functional","regression"]'), inputs.mode)
         env:
           QA_REPORT_PATH: qa-functional.json
-        run: npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/functional.spec.ts
+        run: |
+          GREP_ARG=()
+          if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
+          npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/functional.spec.ts "${GREP_ARG[@]}"
 
       # oauth — диагностика MCP/OAuth 2.1 (только чтение).
       - name: OAuth / MCP diagnostics
         if: contains(fromJSON('["oauth","regression"]'), inputs.mode)
         env:
           QA_REPORT_PATH: qa-oauth.json
-        run: npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/oauth.spec.ts
+        run: |
+          GREP_ARG=()
+          if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
+          npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/oauth.spec.ts "${GREP_ARG[@]}"
 
       # visual — скриншоты витрины и админки на desktop 1440×900 / mobile 390×844.
       - name: Visual (desktop and mobile screenshots)
         if: contains(fromJSON('["visual","regression"]'), inputs.mode)
         env:
           QA_REPORT_PATH: qa-visual.json
-        run: npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/visual.spec.ts
+        run: |
+          GREP_ARG=()
+          if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
+          npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/visual.spec.ts "${GREP_ARG[@]}"
 
       - name: Merge machine-readable QA report
         if: always()
@@ -186,12 +259,121 @@ jobs:
               f.write('\n'.join(lines) + '\n')
           PY
 
+      # Очистка синтетических данных выполняется ДАЖЕ при падении/таймауте
+      # тестов (if: always()): по штампам из журнала, который пишется сразу
+      # при создании организации, плюс сборка просроченных данных (аварийное
+      # завершение, когда журнал не успел записаться). Реальные данные не трогает.
+      - name: Verify synthetic QA data cleanup over SSH (including abnormal termination)
+        if: always() && inputs.cleanup_transport != 'api'
+        env:
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+          SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
+          SITE_ROOT: ${{ secrets.STAGING_SITE_ROOT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PRIVATE_KEY SSH_KNOWN_HOSTS SITE_ROOT; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Не задан секрет STAGING_${name}: очистка синтетических данных невозможна"
+              exit 1
+            fi
+          done
+          mkdir -p "$RUNNER_TEMP/ssh"
+          chmod 700 "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/deploy_key"
+          chmod 600 "$RUNNER_TEMP/ssh/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          chmod 644 "$RUNNER_TEMP/ssh/known_hosts"
+          remote() {
+            ssh -i "$RUNNER_TEMP/ssh/deploy_key" -p "${SSH_PORT:-22}" \
+              -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+              -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" "$@"
+          }
+          STAMPS=""
+          if [ -f qa-synthetic-orgs.jsonl ]; then
+            STAMPS="$(node -e '
+              const fs = require("fs");
+              const stamps = new Set();
+              for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
+                try { const r = JSON.parse(line); if (r.stamp) stamps.add(String(r.stamp)); } catch {}
+              }
+              console.log([...stamps].join(" "));
+            ' qa-synthetic-orgs.jsonl)"
+          fi
+          CLEANUP_FILES=""
+          i=0
+          for stamp in $STAMPS; do
+            i=$((i + 1))
+            OUT="qa-cleanup-stamp-${i}.json"
+            remote "cd '$SITE_ROOT' && php artisan nabilet:qa:cleanup-synthetic --stamp='$stamp'" > "$OUT"
+            CLEANUP_FILES="$CLEANUP_FILES $OUT"
+          done
+          remote "cd '$SITE_ROOT' && php artisan nabilet:qa:cleanup-synthetic --older-than-hours=24" > qa-cleanup-stale.json
+          CLEANUP_FILES="$CLEANUP_FILES qa-cleanup-stale.json"
+          # shellcheck disable=SC2086
+          php scripts/qa/verify-synthetic-cleanup.php $CLEANUP_FILES \
+            --log=qa-synthetic-orgs.jsonl --output=qa-synthetic-cleanup.json
+
+      # Тот же владелец правил (`SyntheticDataCleaner`), но без входящего SSH:
+      # виртуальный хостинг с HTTPS Pull Deploy запускает очистку через
+      # админский эндпоинт. Эндпоинт не принимает ни имени команды, ни
+      # аргументов, ни пути — только штамп и окно времени.
+      - name: Verify synthetic QA data cleanup over Admin API (no SSH)
+        if: always() && inputs.cleanup_transport == 'api'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$QA_BASE_URL" ] || [ -z "$STAGING_API_TOKEN" ]; then
+            echo "::error::Не заданы STAGING_URL / STAGING_API_TOKEN: очистка синтетических данных невозможна"
+            exit 1
+          fi
+          API="${QA_BASE_URL%/}/api/v1/admin/qa/synthetic-cleanup"
+          cleanup_call() {
+            local body="$1" raw="$2" out="$3"
+            curl -fsS -X POST "$API" \
+              -H "Authorization: Bearer $STAGING_API_TOKEN" \
+              -H 'Accept: application/json' \
+              -H 'Content-Type: application/json' \
+              --data "$body" > "$raw"
+            # Ответ обёрнут в envelope `{"data": {...}}` — разворачиваем, чтобы
+            # верификатор видел ту же форму, что и вывод artisan-команды.
+            php -r '$r = json_decode((string) file_get_contents($argv[1]), true); $d = is_array($r) && isset($r["data"]) && is_array($r["data"]) ? $r["data"] : $r; file_put_contents($argv[2], (string) json_encode($d));' "$raw" "$out"
+          }
+          STAMPS=""
+          if [ -f qa-synthetic-orgs.jsonl ]; then
+            STAMPS="$(node -e '
+              const fs = require("fs");
+              const stamps = new Set();
+              for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
+                try { const r = JSON.parse(line); if (r.stamp) stamps.add(String(r.stamp)); } catch {}
+              }
+              console.log([...stamps].join(" "));
+            ' qa-synthetic-orgs.jsonl)"
+          fi
+          CLEANUP_FILES=""
+          i=0
+          for stamp in $STAMPS; do
+            i=$((i + 1))
+            OUT="qa-cleanup-stamp-${i}.json"
+            cleanup_call "{\"stamp\":\"${stamp}\",\"confirm\":\"CLEANUP\"}" "qa-cleanup-stamp-${i}.raw.json" "$OUT"
+            CLEANUP_FILES="$CLEANUP_FILES $OUT"
+          done
+          cleanup_call '{"older_than_hours":24,"confirm":"CLEANUP"}' qa-cleanup-stale.raw.json qa-cleanup-stale.json
+          CLEANUP_FILES="$CLEANUP_FILES qa-cleanup-stale.json"
+          # shellcheck disable=SC2086
+          php scripts/qa/verify-synthetic-cleanup.php $CLEANUP_FILES \
+            --log=qa-synthetic-orgs.jsonl --output=qa-synthetic-cleanup.json
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: qa-${{ inputs.mode }}-${{ needs.resolve.outputs.sha }}
           path: |
             qa-*.json
+            qa-*.jsonl
             qa-visual/
             qa-test-results/
             qa-html-report/
@@ -442,7 +624,13 @@ jobs:
         if: inputs.create_issues
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/qa/create-github-issues.mjs --report qa-report.json
+          QA_BUILD_NUMBER: ${{ inputs.build_number || '' }}
+          QA_DEPLOY_RUN_URL: ${{ inputs.run_url || '' }}
+        run: |
+          node scripts/qa/create-github-issues.mjs \
+            --report qa-report.json \
+            --build-number="$QA_BUILD_NUMBER" \
+            --run-url="$QA_DEPLOY_RUN_URL"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -450,5 +638,6 @@ jobs:
           path: |
             qa-report.json
             qa-issues.json
+            qa-synthetic-cleanup.json
           if-no-files-found: ignore
           retention-days: 30

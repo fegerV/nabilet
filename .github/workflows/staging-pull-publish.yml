@@ -1,0 +1,403 @@
+name: Staging pull publish (HTTPS Pull Deploy)
+
+# Публикация подписанной development-сборки в канал `staging` для хостинга
+# БЕЗ входящего SSH: сервер сам забирает обновление по HTTPS
+# (`nabilet:update:pull` в кроне), а этот workflow только публикует архив и
+# ЖДЁТ, пока стенд подтвердит, что установлен именно этот commit SHA и номер
+# сборки. Playwright запускается только после этого подтверждения.
+#
+# ИНВАРИАНТЫ:
+#   - один неизменяемый commit SHA на весь pipeline (job `resolve`);
+#   - обязательные гейты CI для этого SHA до сборки архива;
+#   - подпись манифеста обязательна; неподписанная сборка не публикуется;
+#   - production не затрагивается: адреса и доступы только из `STAGING_*`
+#     GitHub Environment `staging`; development-сборки запрещены на production;
+#   - БД стенда не удаляется и не пересоздаётся; безопасность не отключается;
+#   - QA-очистка синтетических данных идёт через Admin API (SSH не требуется).
+#
+# Транспорт выбирается переменной репозитория `STAGING_TRANSPORT`:
+#   `pull` — включён этот workflow (HTTPS Pull Deploy);
+#   `ssh`  — работает `staging-continuous.yml`; этот workflow пропускается,
+#            чтобы не собрать и не опубликовать две сборки одного коммита.
+# Ручной запуск (`workflow_dispatch`) доступен всегда.
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref или commit SHA (по умолчанию HEAD ветки staging)'
+        required: false
+        default: 'staging'
+        type: string
+      qa_mode:
+        description: 'Режим staging-qa после подтверждения установки'
+        required: false
+        default: 'regression'
+        type: choice
+        options:
+          - smoke
+          - functional
+          - regression
+          - oauth
+          - visual
+      create_issues:
+        description: 'Формировать GitHub Issues для новых воспроизводимых дефектов (с дедупликацией)'
+        required: false
+        default: true
+        type: boolean
+      rerun_test:
+        description: 'Повторно запустить конкретный упавший тест (ID в квадратных скобках или подстрока названия)'
+        required: false
+        default: ''
+        type: string
+      wait_timeout_seconds:
+        description: 'Сколько секунд ждать подтверждения установленной сборки'
+        required: false
+        default: '3600'
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: staging-pull-publish
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve immutable commit SHA
+    if: github.event_name == 'workflow_dispatch' || vars.STAGING_TRANSPORT == 'pull'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+
+      - name: Pin commit SHA once
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || {
+            echo "::error::Не удалось определить commit SHA"
+            exit 1
+          }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Resolved ${{ inputs.ref || github.ref }} -> $SHA"
+
+  gates:
+    name: Mandatory gates (same commit)
+    needs: [resolve]
+    uses: ./.github/workflows/ci.yml
+    with:
+      sha: ${{ needs.resolve.outputs.sha }}
+
+  package:
+    name: Build signed development build
+    needs: [resolve, gates]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha: ${{ steps.meta.outputs.sha }}
+      checksum: ${{ steps.package.outputs.checksum }}
+      archive: ${{ steps.package.outputs.archive }}
+      build_number: ${{ steps.package.outputs.build_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring, openssl, pdo, pdo_mysql, curl, zip
+          coverage: none
+          tools: composer:v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Verify checkout matches the resolved commit SHA
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL="$(git rev-parse HEAD)"
+          EXPECTED='${{ needs.resolve.outputs.sha }}'
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::Checkout $ACTUAL не совпадает с разрешённым SHA $EXPECTED"
+            exit 1
+          fi
+          echo "sha=$ACTUAL" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies from lock files
+        run: npm ci --no-audit --no-fund
+
+      - name: Static analysis and tests (frontend)
+        run: |
+          npm run typecheck
+          npm run test
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Require release signing key (unsigned staging is forbidden)
+        shell: bash
+        env:
+          PRIVATE_KEY_PEM: ${{ secrets.NABILET_UPDATE_PRIVATE_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PRIVATE_KEY_PEM" ]; then
+            echo "::error::Секрет NABILET_UPDATE_PRIVATE_KEY_PEM не задан: канал staging не принимает неподписанные сборки."
+            exit 1
+          fi
+          printf '%s' "$PRIVATE_KEY_PEM" > "$RUNNER_TEMP/update-private-key.pem"
+          chmod 600 "$RUNNER_TEMP/update-private-key.pem"
+          openssl pkey -in "$RUNNER_TEMP/update-private-key.pem" -pubout -out config/update-public.pem
+          echo "NABILET_UPDATE_PRIVATE_KEY=$RUNNER_TEMP/update-private-key.pem" >> "$GITHUB_ENV"
+          echo "UPDATE_PUBLIC_KEY=$PWD/config/update-public.pem" >> "$GITHUB_ENV"
+
+      - name: Build signed development build and verify artifact
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA='${{ steps.meta.outputs.sha }}'
+          V=$(node -p 'require("./package.json").version')
+          BUILD_NUMBER='${{ github.run_id }}'
+          php tools/verify-release-version.php --version="$V" --allow-unreleased
+          export GITHUB_SHA="$SHA"
+          php scripts/build-hosting-zip.php \
+            --version="$V" \
+            --update-safe \
+            --channel=staging \
+            --build-number="$BUILD_NUMBER" \
+            --output-dir=staging-artifact
+          ZIP=$(find staging-artifact -maxdepth 1 -name 'nabilet-update-safe-*.zip' | head -n 1)
+          MANIFEST=staging-artifact/manifest.json
+          test -n "$ZIP"
+          test -f "$MANIFEST"
+          php tools/verify-release-artifact.php \
+            --manifest="$MANIFEST" \
+            --expected-version="$V" \
+            --expected-commit="$SHA" \
+            --expected-channel=staging \
+            --expected-build-number="$BUILD_NUMBER" \
+            --public-key="$UPDATE_PUBLIC_KEY" \
+            --check-signature
+          php -r '$m=json_decode((string) file_get_contents($argv[1]), true); if (!is_array($m) || (string) ($m["signature"] ?? "") === "") { fwrite(STDERR, "unsigned manifest\n"); exit(1); } echo "manifest signature present\n";' "$MANIFEST"
+          SUM=$(sha256sum "$ZIP" | awk '{print $1}')
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "archive=$(basename "$ZIP")" >> "$GITHUB_OUTPUT"
+          echo "checksum=$SUM" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-artifact
+          path: staging-artifact/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Публикация в «катящийся» предрелиз с фиксированным тегом `staging`.
+  # Лента стенда указывает на
+  #   https://github.com/<owner>/<repo>/releases/download/staging/manifest.json
+  # Старые ассеты удаляются, чтобы канал не накапливал сборки.
+  publish:
+    name: Publish signed build to the staging channel
+    needs: [resolve, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: staging
+      VERSION: ${{ needs.package.outputs.version }}
+      BUILD_NUMBER: ${{ needs.package.outputs.build_number }}
+      SHA: ${{ needs.package.outputs.sha }}
+      CHECKSUM: ${{ needs.package.outputs.checksum }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-artifact
+          path: staging-artifact
+
+      - name: Verify the artifact is signed before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f staging-artifact/manifest.json
+          php -r '$m=json_decode((string) file_get_contents($argv[1]), true); if (!is_array($m) || (string) ($m["signature"] ?? "") === "") { fwrite(STDERR, "unsigned manifest\n"); exit(1); } if ((string) ($m["channel"] ?? "") !== "staging") { fwrite(STDERR, "wrong channel\n"); exit(1); } echo "signed staging manifest\n";' staging-artifact/manifest.json
+
+      - name: Create or update the rolling staging release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "Staging channel (rolling)" \
+              --notes "Канал подписанных development-сборок для тестового стенда. Не является стабильным релизом." \
+              --prerelease \
+              --target "$SHA"
+          fi
+          # Канал хранит только последнюю сборку: старые ассеты удаляем.
+          gh release view "$TAG" --json assets -q '.assets[].name' | while read -r name; do
+            [ -n "$name" ] || continue
+            gh release delete-asset "$TAG" "$name" --yes
+          done
+          gh release upload "$TAG" \
+            staging-artifact/manifest.json \
+            staging-artifact/*.zip \
+            staging-artifact/*.sha256
+
+      - name: Publish channel summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Staging pull publish"
+            echo ""
+            echo "- commit: \`$SHA\`"
+            echo "- base version: \`$VERSION\`"
+            echo "- channel: \`staging\`"
+            echo "- build number: \`$BUILD_NUMBER\`"
+            echo "- archive sha256: \`$CHECKSUM\`"
+            echo "- manifest signature: V2 required and verified"
+            echo "- feed: \`https://github.com/${{ github.repository }}/releases/download/$TAG/manifest.json\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Стенд забирает сборку сам (крон `nabilet:update:pull`). Playwright ниже
+  # запускается ТОЛЬКО после подтверждения, что установлен именно этот commit
+  # SHA, канал и номер сборки.
+  wait:
+    name: Wait until staging reports the exact build
+    needs: [resolve, package, publish]
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+      BUILD_NUMBER: ${{ needs.package.outputs.build_number }}
+      SHA: ${{ needs.package.outputs.sha }}
+      TIMEOUT: ${{ inputs.wait_timeout_seconds || '3600' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring, openssl, curl
+          coverage: none
+          tools: none
+
+      - name: Verify checkout matches the resolved commit SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '${{ needs.resolve.outputs.sha }}'
+
+      - name: Poll the public health endpoint until the build is installed
+        id: wait
+        shell: bash
+        env:
+          STAGING_URL: ${{ secrets.STAGING_URL }}
+        run: |
+          set -uo pipefail
+          if [ -z "$STAGING_URL" ]; then
+            echo "::error::Не задан секрет STAGING_URL"
+            echo "status=2" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          php scripts/deploy/wait-for-staging-build.php \
+            "$STAGING_URL" \
+            "$VERSION" \
+            "$SHA" \
+            staging \
+            "$BUILD_NUMBER" \
+            "$TIMEOUT" \
+            30 \
+            staging-wait-report.json
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Report a missing build as a deduplicated issue
+        if: steps.wait.outputs.status != '0' && (inputs.create_issues == true || github.event_name == 'push')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_URL: ${{ secrets.STAGING_URL }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib
+          wait = json.loads(pathlib.Path('staging-wait-report.json').read_text(encoding='utf-8')) if pathlib.Path('staging-wait-report.json').exists() else {}
+          expected = wait.get('expected', {})
+          actual = wait.get('actual', {})
+          report = {
+              'format': 'nabilet-qa-report-v1',
+              'commit': os.environ.get('SHA', ''),
+              'mode': 'pull-deploy',
+              'summary': {'total': 1, 'passed': 0, 'failed': 1, 'skipped': 0},
+              'tests': [{
+                  'id': 'pull-deploy.install',
+                  'status': 'failed',
+                  'title': 'Подписанная сборка не установлена на стенде за отведённое время',
+                  'url': os.environ.get('STAGING_URL', ''),
+                  'expected': 'version=%s channel=staging build_number=%s commit=%s' % (
+                      expected.get('version', ''), expected.get('build_number', ''), expected.get('commit', '')),
+                  'actual': json.dumps(actual, ensure_ascii=False)[:2000],
+                  'error': 'waited=%s timeout=%s matched=%s' % (
+                      wait.get('waited_seconds', ''), wait.get('timeout_seconds', ''), wait.get('matched', False)),
+              }],
+          }
+          pathlib.Path('qa-wait-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          PY
+          node scripts/qa/create-github-issues.mjs \
+            --report qa-wait-report.json \
+            --build-number="$BUILD_NUMBER" \
+            --run-url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Fail when the build was not installed
+        if: steps.wait.outputs.status != '0'
+        shell: bash
+        run: |
+          echo "::error::Стенд не подтвердил установку сборки $BUILD_NUMBER (commit $SHA) за $TIMEOUT с. Playwright не запускался."
+          exit 1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: staging-wait-report-${{ needs.package.outputs.build_number }}
+          path: |
+            staging-wait-report.json
+            qa-wait-report.json
+            qa-issues.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  qa:
+    name: Staging QA after the build is confirmed installed
+    needs: [resolve, package, wait]
+    if: needs.wait.result == 'success'
+    uses: ./.github/workflows/staging-qa.yml
+    with:
+      mode: ${{ inputs.qa_mode || 'regression' }}
+      ref: ${{ needs.resolve.outputs.sha }}
+      create_issues: ${{ inputs.create_issues == true || github.event_name == 'push' }}
+      rerun_test: ${{ inputs.rerun_test || '' }}
+      build_number: ${{ needs.package.outputs.build_number }}
+      run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # На хостинге без входящего SSH очистка синтетических данных идёт через
+      # Admin API — тот же владелец правил, что и artisan-команда.
+      cleanup_transport: api
+    secrets: inherit

@@ -8,7 +8,7 @@ import { qaMeta, stagingUrl, uiAdmin } from './helpers'
 test.describe('staging smoke', () => {
   test.skip(!stagingUrl(), 'QA_BASE_URL / STAGING_URL не заданы')
 
-  test('@staging-smoke health, storefront, security and installer closure', async ({ request }, info) => {
+  test('[staging-smoke.api] @staging-smoke health, storefront, security and installer closure', async ({ request }, info) => {
     const url = stagingUrl()
     qaMeta(info, {
       id: 'staging-smoke.api',
@@ -37,7 +37,7 @@ test.describe('staging smoke', () => {
     }
   })
 
-  test('@staging-smoke public storefront and admin login', async ({ page }, info) => {
+  test('[staging-smoke.ui] @staging-smoke public storefront and admin login', async ({ page }, info) => {
     const url = stagingUrl()
     qaMeta(info, {
       id: 'staging-smoke.ui',

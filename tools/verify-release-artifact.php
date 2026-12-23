@@ -9,15 +9,20 @@ declare(strict_types=1);
  *     --manifest=release-artifacts/manifest.json \
  *     --expected-version=1.16.2 \
  *     --expected-commit=$GITHUB_SHA \
+ *     [--expected-channel=stable|staging] [--expected-build-number=N] \
  *     [--public-key=/path/update-public.pem] [--check-signature]
  *
- * Сверяет SHA-256 sidecar/манифест/файл, commit SHA, версию, структуру public_html,
- * отсутствие секретов, runtime-данных, логов и dev-зависимостей.
+ * Сверяет SHA-256 sidecar/манифест/файл, commit SHA, версию, канал и номер
+ * сборки, структуру public_html, отсутствие секретов, runtime-данных, логов и
+ * dev-зависимостей. Для staging канала проверяется подпись V2, связывающая
+ * build_number и commit_sha с хэшем архива.
  */
 
 $manifestPath = null;
 $expectedVersion = null;
 $expectedCommit = null;
+$expectedChannel = null;
+$expectedBuildNumber = null;
 $publicKey = null;
 $checkSignature = false;
 
@@ -28,12 +33,16 @@ foreach (array_slice($argv, 1) as $arg) {
         $expectedVersion = substr($arg, strlen('--expected-version='));
     } elseif (str_starts_with($arg, '--expected-commit=')) {
         $expectedCommit = substr($arg, strlen('--expected-commit='));
+    } elseif (str_starts_with($arg, '--expected-channel=')) {
+        $expectedChannel = substr($arg, strlen('--expected-channel='));
+    } elseif (str_starts_with($arg, '--expected-build-number=')) {
+        $expectedBuildNumber = substr($arg, strlen('--expected-build-number='));
     } elseif (str_starts_with($arg, '--public-key=')) {
         $publicKey = substr($arg, strlen('--public-key='));
     } elseif ($arg === '--check-signature') {
         $checkSignature = true;
     } elseif ($arg === '--help' || $arg === '-h') {
-        fwrite(STDOUT, "Usage: php tools/verify-release-artifact.php --manifest=<path> --expected-version=<v> --expected-commit=<sha> [--public-key=<pem> --check-signature]\n");
+        fwrite(STDOUT, "Usage: php tools/verify-release-artifact.php --manifest=<path> --expected-version=<v> --expected-commit=<sha> [--expected-channel=<c> --expected-build-number=<n>] [--public-key=<pem> --check-signature]\n");
         exit(0);
     } else {
         fwrite(STDERR, "Неизвестный аргумент: {$arg}\n");
@@ -70,6 +79,23 @@ try {
     }
     if ($expectedCommit !== null && $m['commit_sha'] !== $expectedCommit) {
         $errors[] = 'commit SHA манифеста не совпадает с ревизией сборки';
+    }
+    $channel = (string) ($m['channel'] ?? 'stable');
+    if ($channel !== 'stable' && $channel !== 'staging') {
+        $errors[] = 'недопустимый канал манифеста';
+    }
+    if ($expectedChannel !== null && $channel !== $expectedChannel) {
+        $errors[] = 'канал манифеста не совпадает с ожидаемым';
+    }
+    $buildNumber = isset($m['build_number']) ? (int) $m['build_number'] : 0;
+    if ($channel === 'staging' && $buildNumber < 1) {
+        $errors[] = 'development-сборка обязана иметь положительный build_number';
+    }
+    if ($channel === 'stable' && $buildNumber !== 0) {
+        $errors[] = 'стабильный релиз не может иметь build_number';
+    }
+    if ($expectedBuildNumber !== null && $buildNumber !== (int) $expectedBuildNumber) {
+        $errors[] = 'build_number манифеста не совпадает с ожидаемым';
     }
 
     $zip = new ZipArchive();
@@ -150,6 +176,12 @@ try {
         if (($identity['commit_sha'] ?? '') !== ($m['commit_sha'] ?? '')) {
             $errors[] = 'release.json: commit не совпадает с манифестом';
         }
+        if (($identity['channel'] ?? 'stable') !== $channel) {
+            $errors[] = 'release.json: канал не совпадает с манифестом';
+        }
+        if ($channel === 'staging' && (int) ($identity['build_number'] ?? 0) !== $buildNumber) {
+            $errors[] = 'release.json: build_number не совпадает с манифестом';
+        }
     }
     $zip->close();
 
@@ -161,12 +193,25 @@ try {
         } else {
             $key = openssl_pkey_get_public((string) @file_get_contents($publicKey));
             $sig = base64_decode((string) $m['signature'], true);
-            $canonical = implode("\n", [
-                'NABILET-UPDATE-V1',
-                'schema=1',
-                'version=' . $m['version'],
-                'released_at' . '=' . $m['released_at'],
-                'channel=' . $m['channel'],
+            $canonicalLines = $channel === 'staging'
+                ? [
+                    'NABILET-UPDATE-V2',
+                    'schema=2',
+                    'version=' . $m['version'],
+                    'base_version=' . ($m['base_version'] ?? $m['version']),
+                    'build_number=' . $buildNumber,
+                    'commit_sha=' . ($m['commit_sha'] ?? ''),
+                    'released_at=' . $m['released_at'],
+                    'channel=' . $m['channel'],
+                ]
+                : [
+                    'NABILET-UPDATE-V1',
+                    'schema=1',
+                    'version=' . $m['version'],
+                    'released_at=' . $m['released_at'],
+                    'channel=' . $m['channel'],
+                ];
+            $canonical = implode("\n", array_merge($canonicalLines, [
                 'artifact=' . $m['artifact'],
                 'sha256=' . $m['sha256'],
                 'size_bytes=' . $m['size_bytes'],
@@ -175,7 +220,7 @@ try {
                 'extensions=' . implode(',', (array) ($m['php']['extensions'] ?? [])),
                 'from_versions=' . implode(',', (array) ($m['from_versions'] ?? [])),
                 'migrations=' . $m['migrations'],
-            ]);
+            ]));
             if ($key === false || $sig === false || openssl_verify($canonical, $sig, $key, OPENSSL_ALGO_SHA256) !== 1) {
                 $errors[] = 'подпись манифеста не прошла проверку';
             }
@@ -187,8 +232,10 @@ try {
         exit(1);
     }
     fwrite(STDOUT, sprintf(
-        "ARTIFACT OK — version %s, commit %s, %d entries, sha256 %s%s\n",
+        "ARTIFACT OK — version %s, channel %s, build %d, commit %s, %d entries, sha256 %s%s\n",
         $m['version'],
+        $channel,
+        $buildNumber,
         $m['commit_sha'],
         count($seen),
         substr($hash, 0, 12),

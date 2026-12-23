@@ -11,6 +11,7 @@ use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Modules\Agent\Services\AgentDiagnostics;
 use Nabilet\Modules\QA\Jobs\RunTestScenarioJob;
 use Nabilet\Modules\QA\Jobs\RunTestSuiteJob;
+use Nabilet\Modules\QA\Services\SyntheticDataCleaner;
 use Nabilet\Modules\QA\Services\TestRunner;
 use Nabilet\Modules\QA\Support\FrontendErrorStore;
 use Nabilet\Modules\QA\Support\TestRunStore;
@@ -72,6 +73,65 @@ final class QAController extends Controller
         $limit = max(1, min(200, (int) $request->input('limit', 50)));
 
         return response()->json(['data' => FrontendErrorStore::recent($limit)]);
+    }
+
+    /**
+     * Очистка синтетических данных staging-QA без SSH.
+     *
+     * Нужна на виртуальном хостинге с HTTPS Pull Deploy: входящего SSH там нет,
+     * а запустить `php artisan nabilet:qa:cleanup-synthetic` из CI нечем.
+     *
+     * ЧТО ЭТО НЕ ЕСТЬ
+     *   Это НЕ «выполнить команду на сервере»: эндпоинт не принимает ни имени
+     *   команды, ни аргументов, ни пути. Он вызывает один заранее заданный
+     *   метод `SyntheticDataCleaner` — того же владельца правил, что и
+     *   CLI-команда. Произвольного удалённого выполнения здесь нет.
+     *
+     * Безопасность:
+     *   - только `auth:api` + `admin` + `EnsurePlatformAdmin` (накладывается в
+     *     маршрутах модуля);
+     *   - production запрещён так же, как в CLI;
+     *   - штамп валидируется строгим шаблоном, имя организации — тоже;
+     *   - без `confirm=CLEANUP` удаление не выполняется.
+     */
+    public function syntheticCleanup(Request $request, SyntheticDataCleaner $cleaner): JsonResponse
+    {
+        if (app()->environment('production')) {
+            throw new ValidationError(['environment' => ['Очистка синтетических данных на production запрещена.']]);
+        }
+
+        $validated = $request->validate([
+            'stamp' => ['nullable', 'string', 'max:64'],
+            'older_than_hours' => ['nullable', 'integer', 'min:1', 'max:720'],
+            'dry_run' => ['nullable', 'boolean'],
+            'confirm' => ['nullable', 'string', 'max:32'],
+        ]);
+
+        $stamp = trim((string) ($validated['stamp'] ?? ''));
+        if ($stamp !== '' && ! SyntheticDataCleaner::stampIsValid($stamp)) {
+            throw new ValidationError(['stamp' => ['Некорректный штамп: ожидаются 10+ цифр или qa-probe-<цифры>.']]);
+        }
+
+        $dryRun = (bool) ($validated['dry_run'] ?? false);
+        if (! $dryRun && strtoupper(trim((string) ($validated['confirm'] ?? ''))) !== 'CLEANUP') {
+            throw new ValidationError(['confirm' => ['Для удаления подтвердите фразой CLEANUP.']]);
+        }
+
+        $hours = max(1, (int) ($validated['older_than_hours'] ?? 24));
+        $targets = $cleaner->candidates($stamp, $hours);
+
+        $deleted = $dryRun
+            ? array_map(static fn (array $org): array => $org + ['dry_run' => true], $targets)
+            : $cleaner->delete($targets);
+
+        return response()->json(['data' => [
+            'command' => 'nabilet:qa:cleanup-synthetic',
+            'stamp' => $stamp,
+            'older_than_hours' => $hours,
+            'dry_run' => $dryRun,
+            'candidates' => count($targets),
+            'deleted' => $deleted,
+        ]]);
     }
 
     private function assertRateLimit(): void

@@ -4,7 +4,8 @@
  * без дублирования уже известных ошибок.
  *
  *   GH_TOKEN=... node scripts/qa/create-github-issues.mjs \
- *     --report qa-report.json [--repo owner/name] [--dry-run] [--max 10]
+ *     --report qa-report.json [--repo owner/name] [--dry-run] [--max 10] \
+ *     [--build-number=N] [--run-url=<deploy run url>]
  *
  * Дедупликация: каждое созданное issue несёт маркер
  * `<!-- nabilet-qa-fingerprint:<sha256> -->`, где отпечаток считается по
@@ -12,6 +13,10 @@
  * читаются ВСЕ issue (open + closed) репозитория; уже известный отпечаток
  * пропускается. При отсутствии токена скрипт ничего не создаёт и честно
  * сообщает об этом (без «тихого успеха»).
+ *
+ * В тело issue включены: commit SHA, номер development-сборки, URL страницы,
+ * ожидаемый/фактический результат, фрагмент лога ошибки, ссылки на QA-отчёт,
+ * скриншоты/трассировки, артефакты запуска и команда точного повтора теста.
  */
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -26,6 +31,8 @@ const repo = arg('--repo', process.env.GITHUB_REPOSITORY || '')
 const dryRun = args.includes('--dry-run')
 const maxIssues = Math.max(1, Number(arg('--max', '10')) || 10)
 const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || ''
+const buildNumber = arg('--build-number', process.env.QA_BUILD_NUMBER || '')
+const deployRunUrl = arg('--run-url', process.env.QA_DEPLOY_RUN_URL || '')
 
 const api = 'https://api.github.com'
 async function github(path, init = {}) {
@@ -63,6 +70,7 @@ const failed = (report.tests || []).filter((t) => ['failed', 'timedOut', 'unexpe
 const result = {
   generated_at: new Date().toISOString(),
   commit: report.commit || '',
+  build_number: buildNumber,
   repo,
   failed: failed.length,
   created: [],
@@ -92,9 +100,19 @@ for (const entry of failed) {
     result.skipped_existing.push({ id: entry.id, fingerprint: fp, issue: existing.get(fp) })
     continue
   }
+  const runUrl = entry.run_url || deployRunUrl || ''
+  const artifactsUrl = runUrl ? `${runUrl}#artifacts` : ''
   const links = [
-    ...(entry.screenshots || []).map((s) => `- screenshot: ${s.url || s.file}`),
-    ...(entry.traces || []).map((t) => `- trace: ${t.url || t.file}`),
+    ...(entry.screenshots || []).map((s) => `- screenshot: ${s.file || 'screenshot'} — ${s.url || artifactsUrl}`),
+    ...(entry.traces || []).map((t) => `- trace: ${t.file || 'trace'} — ${t.url || artifactsUrl}`),
+  ].filter((l) => !l.endsWith(' — ')).join('\n')
+  const rerun = [
+    '',
+    '### Повтор одного теста',
+    '',
+    'Запустите workflow `Staging QA` (`workflow_dispatch`) с параметром',
+    `\`rerun_test\` = \`${entry.id}\` (или запустите локально:`,
+    `\`npx playwright test --config=playwright.staging.config.ts --grep "${entry.id}"\`).`,
   ].join('\n')
   const body = [
     `<!-- nabilet-qa-fingerprint:${fp} -->`,
@@ -103,16 +121,21 @@ for (const entry of failed) {
     '',
     `- test id: \`${entry.id}\``,
     `- commit: \`${entry.commit || report.commit || ''}\``,
+    buildNumber ? `- staging build: \`${buildNumber}\`` : '',
     `- mode: \`${entry.mode || report.mode || ''}\``,
     `- page URL: ${entry.url || ''}`,
     `- expected: ${entry.expected || ''}`,
     `- actual: ${(entry.actual || '').slice(0, 2000)}`,
-    entry.run_url ? `- run: ${entry.run_url}` : '',
+    runUrl ? `- run: ${runUrl}` : '',
+    artifactsUrl ? `- QA report / logs / screenshots / traces: ${artifactsUrl} (artifact \`qa-report-${entry.commit || report.commit || ''}\`)` : '',
     links,
+    '',
+    '### Лог ошибки',
     '',
     '```text',
     (entry.error || entry.actual || '').slice(0, 3000),
     '```',
+    rerun,
   ].filter(Boolean).join('\n')
 
   const title = `[QA staging] ${entry.id}: ${String(entry.title || entry.actual || '').slice(0, 100)}`
