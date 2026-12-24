@@ -1,9 +1,36 @@
 ## [1.17.18] - 2026-12-24
 
+Переходный релиз: объединены PR #136 и PR #137. Установка, база данных и
+ключи подписи сохраняются; обновление с 1.17.14 ставится подписанным
+update-safe архивом через штатный механизм обновления.
+
+### Added
+
+- Подписанные development-сборки и HTTPS Pull Deploy для staging без входящего
+  SSH: `nabilet:update:pull`, `nabilet:update:tick`, админ-раздел статуса,
+  `tools/verify-pull-deploy.php`, `tools/verify-dev-build.php`,
+  документация `docs/STAGING-PULL-DEPLOY.md`.
+- Изолированная staging QA и безопасная очистка синтетических данных
+  (`nabilet:qa:cleanup-synthetic`, `POST /api/v1/admin/qa/synthetic-cleanup`),
+  отчёт QA и экспорт на фронтенде (`tools/verify-staging-qa.php`,
+  `tools/verify-qa-artifacts.php`).
+- Сбор фронтенд-ошибок с `request_id` и безопасная страница ошибки.
+- CI-проверка PHP-тестов на MySQL 5.7: CHECK-ограничения пропускаются с
+  предупреждением `SKIPPED`, таблицы и столбцы создаются; MySQL 8.4 остаётся
+  полным прогоном.
+
 ### Changed
 
-- Переменная окружения NABILET_UPDATE_PRIVATE_KEY_PEM в CI workflow release-hosting.yml
-- Обновление номера версии и CHANGELOG к v1.17.18
+- Обновление номера версии до 1.17.18.
+- Сборка и публикация релиза требуют подписи манифеста ключом из секрета
+  `NABILET_UPDATE_PRIVATE_KEY_PEM`; неподписанный манифест не публикуется.
+- Проверка HTTP-обновлений принимает относительные `./assets`.
+
+### Fixed
+
+- PHPStan offsets и форма ответа health-эндпоинта в тестах.
+- Точное сообщение о причине отказа готовности резервного копирования.
+- `router-smoke.php`: возвращена выдача статических ассетов.
 
 ## [1.17.17] - 2026-12-23
 
