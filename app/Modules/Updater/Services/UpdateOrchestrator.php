@@ -1021,7 +1021,7 @@ final class UpdateOrchestrator
                 'available' => false,
                 'stuck' => false,
                 'reasons' => [],
-                'error' => 'Таблица system_updates недоступна.',
+                'note' => 'Таблица system_updates недоступна.',
             ];
         }
 
