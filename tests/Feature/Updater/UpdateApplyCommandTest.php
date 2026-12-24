@@ -22,6 +22,9 @@ use Tests\TestCase;
  *     командной строки: оператор не может выдать один релиз за другой.
  *  3. Команда только ставит задачу в существующий конечный автомат
  *     (`UpdateOrchestrator`), а не подменяет файлы и не запускает миграции сама.
+ *  4. `--require-signature` (постоянный staging) не допускает «тихого» отката к
+ *     SHA-256: без манифеста или с неподписанным манифестом обновление не
+ *     ставится в очередь.
  */
 final class UpdateApplyCommandTest extends TestCase
 {
@@ -157,6 +160,91 @@ final class UpdateApplyCommandTest extends TestCase
 
         $this->assertSame('99.0.0', $row->to_version);
         $this->assertFileExists($storage->uploads() . '/' . $sha . '.manifest.json');
+    }
+
+    public function test_require_signature_rejects_missing_manifest(): void
+    {
+        Queue::fake();
+        $zip = $this->makeArchive('99.0.0');
+
+        $this->artisan('nabilet:update:apply', [
+            'archive' => $zip,
+            '--require-signature' => true,
+        ])->expectsOutput('Режим --require-signature требует --manifest: обновление без подписанного манифеста запрещено.')
+            ->assertExitCode(1);
+
+        $this->assertSame(0, (int) DB::table('system_updates')->count());
+    }
+
+    public function test_require_signature_rejects_unsigned_manifest(): void
+    {
+        Queue::fake();
+        $zip = $this->makeArchive('99.0.0');
+        $sha = (string) hash_file('sha256', $zip);
+        $unsigned = new ReleaseManifest(
+            '99.0.0', '2026-12-23T00:00:00Z', 'stable', basename($zip), $sha,
+            (int) filesize($zip), '8.3', '8.5', ['openssl'], [], 0, '',
+            str_repeat('b', 40),
+        );
+        $manifest = $this->writeManifest($unsigned->toArray());
+
+        $this->artisan('nabilet:update:apply', [
+            'archive' => $zip,
+            '--manifest' => $manifest,
+            '--require-signature' => true,
+        ])->expectsOutput('Режим --require-signature: манифест не подписан, обновление отклонено.')
+            ->assertExitCode(1);
+
+        $this->assertSame(0, (int) DB::table('system_updates')->count());
+    }
+
+    public function test_require_signature_accepts_signed_manifest(): void
+    {
+        Queue::fake();
+        $storage = app(UpdateStorage::class);
+        $storage->touchHeartbeat();
+        $this->createdFiles[] = $storage->heartbeatFile();
+
+        [$privateKey, $conf] = $this->generateKey();
+        $details = openssl_pkey_get_details($privateKey);
+        $this->assertIsArray($details);
+        config(['updates.public_key' => (string) $details['key'], 'updates.channel' => 'stable']);
+
+        $zip = $this->makeArchive('99.0.0');
+        $sha = (string) hash_file('sha256', $zip);
+        $unsigned = new ReleaseManifest(
+            '99.0.0', '2026-12-23T00:00:00Z', 'stable', basename($zip), $sha,
+            (int) filesize($zip), '8.3', '8.5', ['openssl'], [], 0, '',
+            str_repeat('b', 40),
+        );
+        $signature = '';
+        $this->assertTrue(openssl_sign($unsigned->canonical(), $signature, $privateKey, OPENSSL_ALGO_SHA256));
+        $manifest = $this->writeManifest($unsigned->toArray() + ['signature' => base64_encode($signature)]);
+        @unlink($conf);
+
+        $this->artisan('nabilet:update:apply', [
+            'archive' => $zip,
+            '--manifest' => $manifest,
+            '--require-signature' => true,
+        ])->assertExitCode(0);
+
+        $row = DB::table('system_updates')->orderByDesc('id')->first();
+        $this->assertNotNull($row);
+        $this->updateIds[] = (int) $row->id;
+        $this->createdFiles[] = $storage->uploads() . '/' . $sha . '.zip';
+        $this->createdFiles[] = $storage->uploads() . '/' . $sha . '.manifest.json';
+        $this->assertSame('99.0.0', $row->to_version);
+        $this->assertFileExists($storage->uploads() . '/' . $sha . '.manifest.json');
+    }
+
+    /** @param array<string, mixed> $data */
+    private function writeManifest(array $data): string
+    {
+        $path = sys_get_temp_dir() . '/nabilet-manifest-' . Str::random(8) . '.json';
+        file_put_contents($path, (string) json_encode($data));
+        $this->createdFiles[] = $path;
+
+        return $path;
     }
 
     private function makeArchive(string $version): string

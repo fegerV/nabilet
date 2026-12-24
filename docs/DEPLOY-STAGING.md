@@ -3,6 +3,9 @@
 Workflow: `.github/workflows/deploy-staging.yml`
 Скрипты: `scripts/deploy/apply-on-server.sh`, `scripts/deploy/staging-smoke.php`
 Гейт инвариантов: `tools/verify-staging-deploy.php` (запускается в CI-job `verify`).
+Подключение хостинга и первое развёртывание: `docs/STAGING-TIMEWEB.md`.
+Тестирование уже установленного сайта: `.github/workflows/staging-qa.yml`,
+гейт `tools/verify-staging-qa.php`.
 
 ## Что делает
 
@@ -46,7 +49,7 @@ Production этот workflow **не обновляет**: используютс
 | `STAGING_SITE_ROOT` | да | Каталог сайта с `artisan`, `public_html`, `storage` |
 | `STAGING_URL` | да | Публичный HTTPS-адрес staging (например `https://staging.example.ru`) |
 | `STAGING_API_TOKEN` | нет | Bearer-токен администратора staging для проверки QA-отчёта |
-| `NABILET_UPDATE_PRIVATE_KEY_PEM` | нет | Ключ подписи манифеста (тот же, что у релизов). Без него манифест не подписывается, и staging применяет архив по SHA-256 |
+| `NABILET_UPDATE_PRIVATE_KEY_PEM` | **да** | Ключ подписи манифеста (тот же, что у релизов). Без него сборка останавливается: постоянный staging не принимает неподписанные обновления |
 
 Пароли и токены не записываются в репозиторий и не печатаются в логах:
 workflow передаёт секреты только через `env:`, `staging-smoke.php` не выводит токен.
@@ -57,7 +60,7 @@ workflow передаёт секреты только через `env:`, `stagin
 # на staging-сервере (из каталога сайта)
 php artisan backup:run --local --mode=full --no-rotate
 php artisan nabilet:update:apply /path/to/nabilet-update-safe-X.Y.Z.zip \
-  --sha256=<64 hex>            # или --manifest=/path/to/manifest.json
+  --manifest=/path/to/manifest.json --require-signature
 php artisan queue:work --stop-when-empty --tries=1 --timeout=120
 php artisan nabilet:update:tick   # повторять отдельными процессами до status=done
 ```
@@ -65,7 +68,8 @@ php artisan nabilet:update:tick   # повторять отдельными пр
 `nabilet:update:apply` не подменяет файлы и не запускает миграции сам — он лишь
 проверяет архив/манифест и вызывает `UpdateOrchestrator::start()` (та же
 блокировка, бэкап, журнал, предполётные проверки и откат, что у кнопки в
-админке). Без `--manifest` версия читается из `release.json` внутри архива.
+админке). Для постоянного staging `--require-signature` обязателен: без
+подписанного `--manifest` команда отказывает до постановки в очередь.
 
 ## Откат и восстановление
 
@@ -82,7 +86,8 @@ php artisan nabilet:update:tick   # повторять отдельными пр
 
 - Подписанный манифест принимается только для **более новой** версии
   (`ReleaseManifest::appliesTo`). Повторное развёртывание того же `version`
-  (например, новый коммит без бампа версии) идёт без `--manifest` — по SHA-256.
+  (например, новый коммит без бампа версии) требует бампа версии: обход подписи
+  по SHA-256 для постоянного staging запрещён.
 - Браузерный smoke на staging read-only и проверяет только OAuth discovery;
   полный сценарий покупки выполняется в `hosting-e2e` на одноразовом стенде.
 - Первый деплой на staging требует, чтобы сайт был установлен и cron уже

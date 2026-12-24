@@ -12,6 +12,7 @@ import { createRouter, createWebHistory, type RouteLocationNormalized, type Rout
 import StorefrontShell from '@/layouts/StorefrontShell.vue'
 import AdminShell from '@/layouts/AdminShell.vue'
 import { getToken } from '@/lib/api'
+import { APP_BASE } from '@/lib/appBase'
 import { isAdminSession, clearSession } from '@/lib/auth'
 import { isCustomerSession, ensureCustomerSession } from '@/lib/customer'
 import { rememberReferralCode } from '@/lib/referral'
@@ -292,6 +293,10 @@ const routes: RouteRecordRaw[] = [
       // Обновление системы в один клик: проверка ленты, установка, откат.
       // Объявлен до :section, иначе catch-all показывал бы «Раздел не найден».
       { path: 'updates', name: 'admin-updates', component: () => import('@/pages/admin/AdminUpdatesPage.vue'), meta: { title: 'Обновления системы' } },
+      // Тестовый стенд (HTTPS Pull Deploy): установленная сборка, доступное
+      // обновление, история, ошибки, QA и пауза автоматической подтяжки.
+      // Объявлен до :section по той же причине, что и остальные разделы.
+      { path: 'staging', name: 'admin-staging', component: () => import('@/pages/admin/AdminStagingPage.vue'), meta: { title: 'Тестовый стенд' } },
       // Возврат из Яндекс OAuth: токен приходит во фрагменте URL.
       {
         path: 'backups/oauth',
@@ -322,7 +327,7 @@ if (window.location.hash.startsWith('#/')) {
 }
 
 export const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(APP_BASE),
   routes,
   scrollBehavior(_to, _from, savedPosition) {
     // Возврат по «назад» восстанавливает позицию: в списке заказов это важно.

@@ -35,6 +35,24 @@ final class DatabaseInvariants
     }
 
     /**
+     * Числовой номер версии без суффиксов и префикса совместимости MariaDB.
+     *
+     * MariaDB долгое время отвечала `5.5.5-10.4.32-MariaDB` ради старых
+     * клиентов; честный номер идёт после дефиса. Без его снятия версия
+     * читалась как 5.5.5 и современная MariaDB ошибочно считалась старой.
+     */
+    public static function numericVersion(string $version): string
+    {
+        $version = preg_replace('/^5\.5\.\d+-/', '', trim($version)) ?? '';
+
+        if (preg_match('/^(\d+(?:\.\d+)*)/', $version, $matches) === 1) {
+            return $matches[1];
+        }
+
+        return '';
+    }
+
+    /**
      * null — версия неизвестна или CHECK исполняются; иначе порог для сообщения.
      */
     public static function missingCheckSupport(string $version): ?string
@@ -43,8 +61,12 @@ final class DatabaseInvariants
             return null;
         }
 
-        $numeric = preg_replace('/[^0-9.].*$/', '', $version) ?? '';
+        $numeric = self::numericVersion($version);
         $minimum = self::requiredMinimum($version);
+
+        if ($numeric === '') {
+            return null;
+        }
 
         return version_compare($numeric, $minimum, '>=') ? null : $minimum;
     }

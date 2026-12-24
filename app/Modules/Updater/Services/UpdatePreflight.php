@@ -9,7 +9,9 @@ use Illuminate\Support\Facades\Schema;
 use Nabilet\Modules\Backups\Services\BackupVerifier;
 use Nabilet\Modules\Backups\Services\YandexDiskSettings;
 use Nabilet\Modules\System\Services\HostChecks;
+use Nabilet\Modules\System\Services\InstalledRelease;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
+use Nabilet\Modules\Updater\Domain\SpaceRequirement;
 
 /**
  * Блокирующие проверки перед скачиванием и подменой файлов.
@@ -39,8 +41,8 @@ final class UpdatePreflight
         }
 
         $current = (string) config('nabilet.version', '0.0.0');
-        if (! $manifest->appliesTo($current)) {
-            $problems[] = sprintf('Релиз %s не является обновлением для версии %s.', $manifest->version, $current);
+        if (! app(InstalledRelease::class)->accepts($manifest)) {
+            $problems[] = sprintf('Релиз %s не является обновлением для установленной сборки (%s).', $manifest->version, $current);
         }
 
         try {
@@ -52,11 +54,9 @@ final class UpdatePreflight
         $disk = $this->host->diskSpace();
         if ((string) $disk['status'] === 'error') {
             $problems[] = 'Не удалось определить свободное место на диске.';
-        } elseif (isset($disk['free_gb']) && $disk['free_gb'] * 1024 * 1024 * 1024 < 3 * $manifest->sizeBytes) {
-            $problems[] = sprintf(
-                'Нужно не менее %.1f МБ свободного места (zip + staging + бэкап).',
-                round(3 * $manifest->sizeBytes / 1024 / 1024, 1),
-            );
+        } elseif (isset($disk['free_gb'])
+            && ! SpaceRequirement::isEnough((int) round($disk['free_gb'] * 1024 * 1024 * 1024), $manifest->sizeBytes)) {
+            $problems[] = SpaceRequirement::describe($manifest->sizeBytes);
         } elseif ((string) $disk['status'] === 'warning') {
             $warnings[] = 'Диск заполнен более чем на 80 % — после обновления места станет меньше.';
         }
@@ -67,8 +67,11 @@ final class UpdatePreflight
             }
         }
 
-        if (! $this->storage->heartbeatFresh()) {
-            $problems[] = 'Планировщик не запускался больше трёх минут. Проверьте cron с artisan schedule:run.';
+        if (! $this->storage->heartbeatFresh((int) config('updates.heartbeat_max_age_seconds', 180))) {
+            $problems[] = sprintf(
+                'Планировщик не запускался больше %d секунд. Проверьте cron с artisan schedule:run.',
+                (int) config('updates.heartbeat_max_age_seconds', 180),
+            );
         }
 
         $pending = $this->pendingMigrations();

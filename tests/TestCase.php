@@ -52,13 +52,12 @@ abstract class TestCase extends BaseTestCase
             return false;
         }
 
-        $version = (string) ($row->v ?? '');
-        $numeric = preg_replace('/[^0-9.].*/', '', $version);
+        $version = trim((string) ($row->v ?? ''));
 
-        if (stripos($version, 'mariadb') !== false) {
-            return version_compare($numeric, '10.2.0', '>=');
+        if ($version === '') {
+            return false;
         }
 
-        return version_compare($numeric, '8.0.16', '>=');
+        return \Nabilet\Core\Support\DatabaseInvariants::missingCheckSupport($version) === null;
     }
 }

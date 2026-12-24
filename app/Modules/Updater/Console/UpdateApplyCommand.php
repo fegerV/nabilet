@@ -8,6 +8,7 @@ use Illuminate\Console\Command;
 use Nabilet\Core\Errors\AppError;
 use Nabilet\Modules\Updater\Domain\ReleaseManifest;
 use Nabilet\Modules\Updater\Domain\UpdateStatus;
+use Nabilet\Modules\System\Services\InstalledRelease;
 use Nabilet\Modules\Updater\Services\ManifestVerifier;
 use Nabilet\Modules\Updater\Services\UpdateOrchestrator;
 use Nabilet\Modules\Updater\Services\UpdateStorage;
@@ -31,6 +32,9 @@ use Nabilet\Modules\Updater\Services\UpdateStorage;
  * Без `--manifest` требуется `--sha256`: версия берётся из `release.json`
  * внутри архива (update-safe кладёт его в `config/release.json`), подпись не
  * проверяется — это тот же уровень доверия, что и ручная загрузка по SHA-256.
+ * Для постоянного staging такой путь запрещён: `--require-signature` требует
+ * подписанный манифест и доверенный ключ сайта, иначе команда отказывает до
+ * постановки в очередь (никакого «тихого» отката к SHA-256).
  */
 final class UpdateApplyCommand extends Command
 {
@@ -39,6 +43,9 @@ final class UpdateApplyCommand extends Command
         {archive : Путь к update-safe ZIP-архиву релиза}
         {--manifest= : Путь к manifest.json (подписанный манифест)}
         {--sha256= : Ожидаемая SHA-256 архива, если манифеста нет}
+        {--require-signature : Требовать подписанный манифест (staging; без него — отказ)}
+        {--expected-channel= : Ожидаемый канал манифеста (stable|staging); при несовпадении — отказ}
+        {--expected-build-number= : Ожидаемый номер тестовой сборки; при несовпадении — отказ}
         {--actor=0 : ID администратора-инициатора для журнала}';
 
     /** @var string */
@@ -71,9 +78,16 @@ final class UpdateApplyCommand extends Command
         }
 
         $manifestOption = (string) ($this->option('manifest') ?? '');
+        $requireSignature = (bool) $this->option('require-signature');
         $manifest = null;
         $manifestRaw = '';
         $version = '';
+
+        if ($requireSignature && $manifestOption === '') {
+            $this->error('Режим --require-signature требует --manifest: обновление без подписанного манифеста запрещено.');
+
+            return self::FAILURE;
+        }
 
         if ($manifestOption !== '') {
             if (! is_file($manifestOption)) {
@@ -95,6 +109,11 @@ final class UpdateApplyCommand extends Command
 
                 return self::FAILURE;
             }
+            if ($requireSignature && $manifest->signature === '') {
+                $this->error('Режим --require-signature: манифест не подписан, обновление отклонено.');
+
+                return self::FAILURE;
+            }
             try {
                 $verifier->verify($manifest);
             } catch (AppError $e) {
@@ -112,8 +131,51 @@ final class UpdateApplyCommand extends Command
 
                 return self::FAILURE;
             }
-            if (! $manifest->appliesTo((string) config('nabilet.version', '0.0.0'))) {
-                $this->error('Релиз не применим к установленной версии (обновление возможно только на более новую).');
+            if ($manifest->isDevelopment() && app()->environment('production')) {
+                $this->error('Установка development-сборок на production запрещена.');
+
+                return self::FAILURE;
+            }
+            if ($manifest->isDevelopment() && ! $requireSignature) {
+                $this->error('Development-сборка требует --require-signature (подписанный манифест обязателен).');
+
+                return self::FAILURE;
+            }
+            if ($requireSignature && $manifest->isDevelopment()
+                && $manifest->channel !== (string) config('updates.channel', 'stable')) {
+                $this->error(sprintf(
+                    'Канал сборки (%s) не совпадает с настроенным каналом сайта (%s).',
+                    $manifest->channel,
+                    (string) config('updates.channel', 'stable'),
+                ));
+
+                return self::FAILURE;
+            }
+            $expectedChannel = (string) ($this->option('expected-channel') ?? '');
+            if ($expectedChannel !== '' && ! hash_equals($expectedChannel, $manifest->channel)) {
+                $this->error(sprintf('Канал манифеста (%s) не совпадает с ожидаемым (%s).', $manifest->channel, $expectedChannel));
+
+                return self::FAILURE;
+            }
+            $expectedBuild = (string) ($this->option('expected-build-number') ?? '');
+            if ($expectedBuild !== '' && (! ctype_digit($expectedBuild) || (int) $expectedBuild !== $manifest->buildNumber)) {
+                $this->error('Номер сборки манифеста не совпадает с ожидаемым.');
+
+                return self::FAILURE;
+            }
+            $installed = app(InstalledRelease::class)->identity();
+            if (! $manifest->appliesToBuild(
+                $installed['version'],
+                $installed['build_number'],
+                $installed['channel'],
+                $installed['commit'],
+            )) {
+                $this->error(sprintf(
+                    'Релиз не применим к установленной сборке (%s, build #%d, %s): разрешены только последовательные обновления без отката.',
+                    $installed['version'],
+                    $installed['build_number'],
+                    $installed['channel'] !== '' ? $installed['channel'] : 'stable',
+                ));
 
                 return self::FAILURE;
             }

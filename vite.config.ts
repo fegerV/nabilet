@@ -4,10 +4,13 @@ import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
-  // Абсолютные пути от корня: приложение монтируется и на /, и на под-путях
-  // вроде /event/:slug/seats. С base './' динамические import("./Chunk...") ломаются
-  // на SEO-страницах (резолвятся относительно под-пути → 404 → пустой #app).
-  base: '/',
+  // Относительные пути от <base href>: сервер подставляет <base> в каждую
+  // HTML-оболочку (`/` при установке в корень, `/sub/` при установке в
+  // подкаталог). Динамические import("./Chunk...") и карта зависимостей Vite
+  // резолвятся от import.meta.url, а не от <base>, поэтому работают и на
+  // /event/:slug/seats, и на /sub/event/:slug/seats. При base '/' подкаталог
+  // был бы недоступен: /assets/... уходил бы на корень домена.
+  base: './',
   plugins: [
     vue(),
     VitePWA({
@@ -32,11 +35,11 @@ export default defineConfig({
         // Кэшируем только статику (собранные ассеты). API и HTML — network-first
         // или вообще мимо кэша, чтобы покупка всегда шла в сеть.
         globPatterns: ['**/*.{js,css,html,svg,png,jpg,jpeg,webp,woff,woff2}'],
-        navigateFallback: '/index.html',
+        navigateFallback: 'index.html',
         runtimeCaching: [
           {
             // Афиша/события — можно читать офлайн: долгий кэш.
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/v1/events') || url.pathname.startsWith('/api/v1/storefront'),
+            urlPattern: ({ url }) => url.pathname.includes('/api/v1/events') || url.pathname.includes('/api/v1/storefront'),
             handler: 'StaleWhileRevalidate',
             options: {
               cacheName: 'content-cache',

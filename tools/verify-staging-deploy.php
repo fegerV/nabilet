@@ -57,6 +57,8 @@ if (! is_file($workflowPath) || ! is_file($remoteScriptPath) || ! is_file($smoke
 $workflow = (string) file_get_contents($workflowPath);
 $remote = (string) file_get_contents($remoteScriptPath);
 $smoke = (string) file_get_contents($smokePath);
+$ciWorkflow = (string) @file_get_contents($root . '/.github/workflows/ci.yml');
+$hostingE2e = (string) @file_get_contents($root . '/.github/workflows/hosting-e2e.yml');
 
 // ── Triggers and serialization ──────────────────────────────────────────────
 $onBlock = '';
@@ -99,6 +101,40 @@ check(
     $badInterpolation === [],
     implode('; ', $badInterpolation)
 );
+
+// ── One immutable commit SHA for the whole pipeline ─────────────────────────
+// A mutable ref (branch) resolved in several jobs can move between gates,
+// package and deploy: gates would prove commit A while B is shipped. The ref is
+// resolved once in `resolve`, and every later job checks out that exact SHA.
+check('commit SHA is resolved once in a dedicated job', str_contains($workflow, 'Resolve immutable commit SHA')
+    && preg_match('/id:\s*resolve\b/', $workflow) === 1
+    && str_contains($workflow, 'git rev-parse HEAD'));
+check('resolve job publishes the sha output', str_contains($workflow, 'outputs:') && str_contains($workflow, 'sha: ${{ steps.resolve.outputs.sha }}'));
+check('CI gates receive the resolved SHA', str_contains($workflow, 'uses: ./.github/workflows/ci.yml')
+    && preg_match('/with:\s*\n\s+sha:\s*\$\{\{\s*needs\.resolve\.outputs\.sha\s*\}\}/', $workflow) === 1);
+$resolvedCheckouts = substr_count($workflow, 'ref: ${{ needs.resolve.outputs.sha }}');
+check('package and deploy check out the resolved SHA (not a mutable ref)', $resolvedCheckouts >= 2, 'found ' . $resolvedCheckouts);
+check('mutable ref is never checked out outside resolve', substr_count($workflow, 'ref: ${{ inputs.ref }}') === 1);
+check('checkout SHA is asserted in package and deploy', substr_count($workflow, 'не совпадает с разрешённым SHA') >= 2);
+check('package is gated on resolve and gates', preg_match('/package:\s*\n(?:.*\n)*?\s+needs:\s*\[resolve,\s*gates\]/', $workflow) === 1);
+check('deploy is gated on resolve and package', preg_match('/deploy:\s*\n(?:.*\n)*?\s+needs:\s*\[resolve,\s*package\]/', $workflow) === 1);
+check('ci.yml accepts an explicit sha input for reusable calls', str_contains($ciWorkflow, 'sha:') && str_contains($ciWorkflow, "inputs.sha || github.sha"));
+check('hosting-e2e accepts an explicit sha input', str_contains($hostingE2e, 'sha:') && str_contains($hostingE2e, 'inputs.sha ||'));
+check('ci.yml passes the sha to hosting-e2e', str_contains($ciWorkflow, 'sha: ${{ inputs.sha }}'));
+
+// ── Signed update-safe archive is mandatory ─────────────────────────────────
+check('signing key is mandatory (no unsigned fallback)', str_contains($workflow, 'Require release signing key')
+    && str_contains($workflow, 'не принимает неподписанные обновления')
+    && ! str_contains($workflow, 'signed=false')
+    && ! str_contains($workflow, 'без подписи'));
+check('signed manifest is verified before upload', str_contains($workflow, '--check-signature')
+    && str_contains($workflow, 'manifest signature present'));
+check('workflow always passes the manifest to the server', str_contains($workflow, "'\$REMOTE_DIR/manifest.json'"));
+check('workflow never applies an archive by sha256 alone', ! str_contains($workflow, '--sha256'));
+check('remote script requires the manifest argument', str_contains($remote, 'if [ "$#" -lt 4 ]') && str_contains($remote, 'MANIFEST="$4"'));
+check('remote script rejects unsigned manifests', str_contains($remote, 'manifest is not signed'));
+check('remote script applies only with --require-signature', str_contains($remote, '--require-signature'));
+check('remote script never falls back to sha256-only apply', ! str_contains($remote, '--sha256'));
 
 // ── Required pipeline steps ─────────────────────────────────────────────────
 foreach ([

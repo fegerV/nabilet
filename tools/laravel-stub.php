@@ -965,7 +965,9 @@ namespace Illuminate\Support\Facades {
         /**
          * Stand-in for DB::selectOne(). Migrations use it for probes like
          * `select version()`; the stub returns a generic stdClass so property
-         * access (->version, ->c) works without a live database.
+         * access (->version, ->c) works without a live database. When
+         * NABILET_STUB_VERSION is set, `select version()` reports that server
+         * version so version-aware guards can be exercised without MySQL.
          *
          * "Not found" is NULL, not false — that is what the real connection
          * returns (`array_shift()` of an empty result). It matters: a migration
@@ -976,6 +978,20 @@ namespace Illuminate\Support\Facades {
         public static function selectOne($query, $bindings = []): object|null
         {
             $query = strtolower((string) $query);
+
+            if (str_contains($query, 'version()')) {
+                $version = getenv('NABILET_STUB_VERSION');
+
+                if (is_string($version) && trim($version) !== '') {
+                    $row = new \stdClass();
+                    $row->srv_version = trim($version);
+                    $row->v = trim($version);
+
+                    return $row;
+                }
+
+                return new \stdClass();
+            }
 
             if (str_contains($query, 'information_schema.triggers')) {
                 $triggerName = (string) ($bindings[0] ?? '');

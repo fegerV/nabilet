@@ -87,16 +87,64 @@ return new class extends Migration
     }
 
     /**
-     * Drivers that can add a CHECK constraint to an existing table.
-     *
-     * MySQL 8.0.16+ and MariaDB 10.2.1+ enforce CHECK; older MySQL parses and
-     * ignores it, which is the failure this guard exists to make audible. SQLite is
-     * excluded because ALTER TABLE cannot add a constraint without rebuilding the
-     * table.
+     * Драйверы и версии, которые действительно исполняют CHECK на
+     * существующей таблице: MySQL 8.0.16+ и MariaDB 10.2.1+. Более старые
+     * серверы (включая MySQL 5.7) разбирают `ALTER TABLE ... ADD CONSTRAINT
+     * ... CHECK` и молча отбрасывают его, поэтому гард обязан смотреть на
+     * версию, а не только на имя драйвера. SQLite исключён: ALTER TABLE не
+     * умеет добавлять ограничение без пересборки таблицы.
      */
     private function supportsCheckConstraints(): bool
     {
-        return in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true);
+        if (! in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            return false;
+        }
+
+        $version = $this->serverVersion();
+
+        // Стаб верификатора (tools/laravel-stub.php) версии не отдаёт:
+        // считаем CHECK доступными, чтобы SQL-паритет с бандлом проверялся.
+        if ($version === '') {
+            return true;
+        }
+
+        $numeric = $this->numericVersion($version);
+
+        if (stripos($version, 'mariadb') !== false) {
+            return version_compare($numeric, '10.2.1', '>=');
+        }
+
+        return version_compare($numeric, '8.0.16', '>=');
+    }
+
+    /**
+     * Строка версии сервера, например «8.0.18» или «10.4.32-MariaDB».
+     * Алиас обязателен: на MySQL колонка `select version()` зовётся `version()`.
+     */
+    private function serverVersion(): string
+    {
+        $row = DB::selectOne('select version() as srv_version');
+
+        if (is_object($row) && property_exists($row, 'srv_version')) {
+            return trim((string) $row->srv_version);
+        }
+
+        return '';
+    }
+
+    /**
+     * Числовой префикс версии: «8.0.18» из «8.0.18-log», «10.4.32» из
+     * «10.4.32-MariaDB»; префикс совместимости MariaDB «5.5.5-» отбрасывается.
+     */
+    private function numericVersion(string $version): string
+    {
+        $version = preg_replace('/^5\.5\.\d+-/', '', $version);
+
+        if (preg_match('/^(\d+(?:\.\d+)*)/', $version, $m) === 1) {
+            return $m[1];
+        }
+
+        return '';
     }
 
     /**

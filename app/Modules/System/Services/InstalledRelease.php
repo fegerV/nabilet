@@ -27,7 +27,7 @@ final class InstalledRelease
      */
     public const FALLBACK_FILE = 'config/release.json';
 
-    /** @return array{version: string, commit: string, build_date: string, channel: string} */
+    /** @return array{version: string, commit: string, build_date: string, channel: string, build_number: int} */
     public function identity(?string $root = null): array
     {
         $dir = rtrim($root ?? base_path(), '/\\');
@@ -42,10 +42,28 @@ final class InstalledRelease
             'commit' => '',
             'build_date' => '',
             'channel' => (string) config('updates.channel', 'stable'),
+            'build_number' => 0,
         ];
     }
 
-    /** @return array{version: string, commit: string, build_date: string, channel: string}|null */
+    /**
+     * Единственная точка проверки «можно ли применить манифест к установленной
+     * сборке». Учитывает не только версию продукта, но и номер тестовой сборки,
+     * канал и commit — это защищает staging от отката и повторной установки.
+     */
+    public function accepts(\Nabilet\Modules\Updater\Domain\ReleaseManifest $manifest): bool
+    {
+        $current = $this->identity();
+
+        return $manifest->appliesToBuild(
+            $current['version'],
+            $current['build_number'],
+            $current['channel'],
+            $current['commit'],
+        );
+    }
+
+    /** @return array{version: string, commit: string, build_date: string, channel: string, build_number: int}|null */
     public function read(string $dir): ?array
     {
         // После обновления поверх полной установки могут остаться ОБА файла:
@@ -62,7 +80,7 @@ final class InstalledRelease
         return null;
     }
 
-    /** @return array{version: string, commit: string, build_date: string, channel: string}|null */
+    /** @return array{version: string, commit: string, build_date: string, channel: string, build_number: int}|null */
     private function parseFile(string $path): ?array
     {
         if (! is_file($path)) {
@@ -85,11 +103,21 @@ final class InstalledRelease
             $commit = '';
         }
 
+        $buildNumber = 0;
+        if (isset($data['build_number']) && (is_int($data['build_number']) || (is_string($data['build_number']) && ctype_digit($data['build_number'])))) {
+            $buildNumber = max(0, (int) $data['build_number']);
+        }
+        $channel = is_string($data['channel'] ?? null) ? trim($data['channel']) : '';
+        if ($channel === '' && $buildNumber > 0) {
+            $channel = 'staging';
+        }
+
         return [
             'version' => $version,
             'commit' => $commit,
             'build_date' => is_string($data['build_date'] ?? null) ? trim($data['build_date']) : '',
-            'channel' => is_string($data['channel'] ?? null) ? trim($data['channel']) : '',
+            'channel' => $channel,
+            'build_number' => $buildNumber,
         ];
     }
 }

@@ -72,7 +72,9 @@ class SystemUpdate extends Model
             'can_rollback' => in_array((string) $this->status, [
                 UpdateStatus::DONE,
                 UpdateStatus::FAILED_AFTER_SWAP,
-            ], true) && app(\Nabilet\Modules\Updater\Services\UpdateJournal::class)->migrationState((int) $this->id) === 'not_started',
+            ], true) && \Nabilet\Modules\Updater\Domain\MigrationState::allowsFilesRollback(
+                app(\Nabilet\Modules\Updater\Services\UpdateJournal::class)->migrationState((int) $this->id),
+            ),
         ];
     }
 }

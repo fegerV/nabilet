@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nabilet\Modules\Updater\Services;
 
 use Nabilet\Core\Support\SignedPayload;
+use Nabilet\Modules\Updater\Domain\MigrationState;
 
 /**
  * Долговечный журнал обновления (не зависит от Laravel, БД и vendor).
@@ -109,18 +110,18 @@ final class UpdateJournal
     /** Состояние миграций: not_started|started|partial|completed|uncertain. */
     public function migrationState(int $updateId): string
     {
-        $state = 'not_started';
+        $state = MigrationState::NOT_STARTED;
         foreach ($this->entries($updateId) as $entry) {
             if (($entry['op'] ?? null) !== 'migrate') {
                 continue;
             }
-            $status = (string) ($entry['status'] ?? '');
-            if (in_array($status, ['started', 'partial', 'done', 'completed', 'uncertain'], true)) {
-                $state = $status === 'done' ? 'completed' : $status;
+            $mapped = MigrationState::fromJournalStatus((string) ($entry['status'] ?? ''));
+            if ($mapped !== null) {
+                $state = $mapped;
             }
         }
-        if ($state === 'not_started' && $this->completed($updateId)) {
-            return 'uncertain';
+        if ($state === MigrationState::NOT_STARTED && $this->completed($updateId)) {
+            return MigrationState::UNCERTAIN;
         }
 
         return $state;
@@ -128,7 +129,7 @@ final class UpdateJournal
 
     public function migrationApplied(int $updateId): bool
     {
-        return $this->migrationState($updateId) !== 'not_started';
+        return ! MigrationState::allowsFilesRollback($this->migrationState($updateId));
     }
 
     public function completed(int $updateId): bool

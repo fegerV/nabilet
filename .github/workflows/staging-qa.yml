@@ -1,0 +1,643 @@
+name: Staging QA
+
+# Тестирование УЖЕ УСТАНОВЛЕННОГО staging без обновления и переустановки.
+#
+# ИНВАРИАНТЫ:
+#   - только ручной запуск (workflow_dispatch), сериализация concurrency;
+#   - Git ref разрешается ОДИН раз (job `resolve`), все этапы используют один
+#     неизменяемый commit SHA;
+#   - секреты только `STAGING_*`, заданы в GitHub Environment `staging`;
+#   - production не упоминается, БД staging не удаляется и не мигрируется;
+#   - проверки безопасности не отключаются (/install закрыт, dotfiles/system
+#     недоступны, MCP без токена отклоняется).
+#
+# Режимы: smoke, functional, regression, oauth, visual.
+# Отдельные одноразовые стенды (НЕ постоянный staging): install-subdir, upgrade.
+# `rerun_test` — повторный запуск конкретного упавшего теста (--grep по ID/имени)
+# без перезапуска всего набора.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Режим тестирования уже установленного staging'
+        required: true
+        default: 'smoke'
+        type: choice
+        options:
+          - smoke
+          - functional
+          - regression
+          - oauth
+          - visual
+          - install-subdir
+          - upgrade
+      ref:
+        description: 'Git ref с кодом тестов (разрешается один раз в начале pipeline)'
+        required: true
+        default: 'main'
+        type: string
+      create_issues:
+        description: 'Создавать GitHub Issues для новых воспроизводимых дефектов (без дублирования)'
+        required: false
+        default: false
+        type: boolean
+      rerun_test:
+        description: 'Повторно запустить только конкретный упавший тест (ID или подстрока названия)'
+        required: false
+        default: ''
+        type: string
+      cleanup_transport:
+        description: 'Как выполнять очистку синтетических данных на стенде'
+        required: false
+        default: 'ssh'
+        type: choice
+        options:
+          - ssh
+          - api
+  workflow_call:
+    inputs:
+      mode:
+        description: 'Режим тестирования уже установленного staging'
+        required: false
+        default: 'regression'
+        type: string
+      ref:
+        description: 'Неизменяемый commit SHA с кодом тестов'
+        required: true
+        type: string
+      create_issues:
+        description: 'Создавать GitHub Issues для новых воспроизводимых дефектов'
+        required: false
+        default: true
+        type: boolean
+      rerun_test:
+        description: 'Повторно запустить только конкретный упавший тест (--grep)'
+        required: false
+        default: ''
+        type: string
+      build_number:
+        description: 'Номер подписанной development-сборки, установленной на staging'
+        required: false
+        default: ''
+        type: string
+      run_url:
+        description: 'URL запуска непрерывного деплоя (для ссылок на артефакты)'
+        required: false
+        default: ''
+        type: string
+      cleanup_transport:
+        description: 'ssh — очистка через artisan по SSH; api — без входящего SSH (HTTPS Pull Deploy)'
+        required: false
+        default: 'ssh'
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: staging-qa
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve immutable commit SHA
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+
+      - name: Pin commit SHA once
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || {
+            echo "::error::Не удалось определить commit SHA для '${{ inputs.ref }}'"
+            exit 1
+          }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Resolved ${{ inputs.ref }} -> $SHA"
+
+  staging-tests:
+    name: Test installed staging (${{ inputs.mode }})
+    needs: [resolve]
+    if: contains(fromJSON('["smoke","functional","regression","oauth","visual"]'), inputs.mode)
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 45
+    env:
+      QA_COMMIT_SHA: ${{ needs.resolve.outputs.sha }}
+      QA_MODE: ${{ inputs.mode }}
+      QA_RERUN_TEST: ${{ inputs.rerun_test || '' }}
+      QA_BUILD_NUMBER: ${{ inputs.build_number || '' }}
+      QA_DEPLOY_RUN_URL: ${{ inputs.run_url || '' }}
+      QA_BASE_URL: ${{ secrets.STAGING_URL }}
+      QA_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
+      QA_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+      STAGING_API_TOKEN: ${{ secrets.STAGING_API_TOKEN }}
+      QA_CLEANUP_TRANSPORT: ${{ inputs.cleanup_transport || 'ssh' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring, openssl, pdo, pdo_mysql, curl
+          coverage: none
+          tools: none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Verify resolved SHA and staging URL
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '${{ needs.resolve.outputs.sha }}'
+          test -n "$QA_BASE_URL" || { echo "::error::STAGING_URL не задан"; exit 1; }
+          # Точный повтор одного упавшего теста: --grep по ID (включён в название
+          # каждого теста в квадратных скобках) или по подстроке названия.
+          if [ -n "$QA_RERUN_TEST" ]; then
+            echo "Rerunning only tests matching: $QA_RERUN_TEST"
+          fi
+
+      - name: Install browser dependencies
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      # smoke — быстрые безопасные чтения: health, storefront, SPA, установщик,
+      # системные каталоги, QA-отчёт (если задан токен), плюс браузерный вход.
+      - name: Smoke (safe read-only checks)
+        if: contains(fromJSON('["smoke","functional","regression"]'), inputs.mode)
+        env:
+          QA_REPORT_PATH: qa-smoke-playwright.json
+        run: |
+          set -e
+          GREP_ARG=()
+          if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
+          if [ -z "$QA_RERUN_TEST" ]; then
+            php scripts/qa/staging-qa-smoke.php "$QA_BASE_URL" qa-smoke-api.json
+          fi
+          npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/smoke.spec.ts "${GREP_ARG[@]}"
+
+      # functional — авторизованные сценарии админки и витрины на отдельной
+      # тестовой организации и синтетических данных + приём ошибок фронтенда.
+      - name: Functional (authorized admin + storefront, synthetic data)
+        if: contains(fromJSON('["functional","regression"]'), inputs.mode)
+        env:
+          QA_REPORT_PATH: qa-functional.json
+        run: |
+          GREP_ARG=()
+          if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
+          npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/functional.spec.ts "${GREP_ARG[@]}"
+
+      # oauth — диагностика MCP/OAuth 2.1 (только чтение).
+      - name: OAuth / MCP diagnostics
+        if: contains(fromJSON('["oauth","regression"]'), inputs.mode)
+        env:
+          QA_REPORT_PATH: qa-oauth.json
+        run: |
+          GREP_ARG=()
+          if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
+          npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/oauth.spec.ts "${GREP_ARG[@]}"
+
+      # visual — скриншоты витрины и админки на desktop 1440×900 / mobile 390×844.
+      - name: Visual (desktop and mobile screenshots)
+        if: contains(fromJSON('["visual","regression"]'), inputs.mode)
+        env:
+          QA_REPORT_PATH: qa-visual.json
+        run: |
+          GREP_ARG=()
+          if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
+          npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/visual.spec.ts "${GREP_ARG[@]}"
+
+      - name: Merge machine-readable QA report
+        if: always()
+        run: |
+          set -e
+          INPUTS=$(ls qa-*.json 2>/dev/null | grep -v '^qa-report.json$' || true)
+          if [ -n "$INPUTS" ]; then
+            # shellcheck disable=SC2086
+            php scripts/qa/merge-qa-report.php qa-report.json $INPUTS || true
+          else
+            echo '{"format":"nabilet-qa-report-v1","commit":"'"$QA_COMMIT_SHA"'","mode":"'"$QA_MODE"'","summary":{"total":0,"passed":0,"failed":0,"skipped":0},"tests":[]}' > qa-report.json
+          fi
+          python3 - <<'PY'
+          import json, pathlib
+          p = pathlib.Path('qa-report.json')
+          r = json.loads(p.read_text(encoding='utf-8'))
+          lines = [
+              '## Staging QA',
+              '',
+              f"- mode: `{r.get('mode','')}`",
+              f"- commit: `{r.get('commit','')}`",
+              f"- tests: {r.get('summary',{}).get('passed',0)}/{r.get('summary',{}).get('total',0)} passed, {r.get('summary',{}).get('failed',0)} failed",
+              '',
+              '| ID | Status | URL | Expected | Actual | Evidence |',
+              '|---|---|---|---|---|---|',
+          ]
+          for t in r.get('tests', []):
+              ev = ', '.join(
+                  [f"[screenshot]({x.get('url','')})" for x in t.get('screenshots', [])]
+                  + [f"[trace]({x.get('url','')})" for x in t.get('traces', [])]
+              )
+              clean = lambda s: str(s or '').replace('|', '\\|').replace('\n', ' ')[:180]
+              lines.append(f"| `{clean(t.get('id'))}` | {t.get('status')} | {clean(t.get('url'))} | {clean(t.get('expected'))} | {clean(t.get('actual'))} | {ev} |")
+          with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write('\n'.join(lines) + '\n')
+          PY
+
+      # Очистка синтетических данных выполняется ДАЖЕ при падении/таймауте
+      # тестов (if: always()): по штампам из журнала, который пишется сразу
+      # при создании организации, плюс сборка просроченных данных (аварийное
+      # завершение, когда журнал не успел записаться). Реальные данные не трогает.
+      - name: Verify synthetic QA data cleanup over SSH (including abnormal termination)
+        if: always() && inputs.cleanup_transport != 'api'
+        env:
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+          SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
+          SITE_ROOT: ${{ secrets.STAGING_SITE_ROOT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PRIVATE_KEY SSH_KNOWN_HOSTS SITE_ROOT; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Не задан секрет STAGING_${name}: очистка синтетических данных невозможна"
+              exit 1
+            fi
+          done
+          mkdir -p "$RUNNER_TEMP/ssh"
+          chmod 700 "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/deploy_key"
+          chmod 600 "$RUNNER_TEMP/ssh/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          chmod 644 "$RUNNER_TEMP/ssh/known_hosts"
+          remote() {
+            ssh -i "$RUNNER_TEMP/ssh/deploy_key" -p "${SSH_PORT:-22}" \
+              -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" \
+              -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" "$@"
+          }
+          STAMPS=""
+          if [ -f qa-synthetic-orgs.jsonl ]; then
+            STAMPS="$(node -e '
+              const fs = require("fs");
+              const stamps = new Set();
+              for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
+                try { const r = JSON.parse(line); if (r.stamp) stamps.add(String(r.stamp)); } catch {}
+              }
+              console.log([...stamps].join(" "));
+            ' qa-synthetic-orgs.jsonl)"
+          fi
+          CLEANUP_FILES=""
+          i=0
+          for stamp in $STAMPS; do
+            i=$((i + 1))
+            OUT="qa-cleanup-stamp-${i}.json"
+            remote "cd '$SITE_ROOT' && php artisan nabilet:qa:cleanup-synthetic --stamp='$stamp'" > "$OUT"
+            CLEANUP_FILES="$CLEANUP_FILES $OUT"
+          done
+          remote "cd '$SITE_ROOT' && php artisan nabilet:qa:cleanup-synthetic --older-than-hours=24" > qa-cleanup-stale.json
+          CLEANUP_FILES="$CLEANUP_FILES qa-cleanup-stale.json"
+          # shellcheck disable=SC2086
+          php scripts/qa/verify-synthetic-cleanup.php $CLEANUP_FILES \
+            --log=qa-synthetic-orgs.jsonl --output=qa-synthetic-cleanup.json
+
+      # Тот же владелец правил (`SyntheticDataCleaner`), но без входящего SSH:
+      # виртуальный хостинг с HTTPS Pull Deploy запускает очистку через
+      # админский эндпоинт. Эндпоинт не принимает ни имени команды, ни
+      # аргументов, ни пути — только штамп и окно времени.
+      - name: Verify synthetic QA data cleanup over Admin API (no SSH)
+        if: always() && inputs.cleanup_transport == 'api'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$QA_BASE_URL" ] || [ -z "$STAGING_API_TOKEN" ]; then
+            echo "::error::Не заданы STAGING_URL / STAGING_API_TOKEN: очистка синтетических данных невозможна"
+            exit 1
+          fi
+          API="${QA_BASE_URL%/}/api/v1/admin/qa/synthetic-cleanup"
+          cleanup_call() {
+            local body="$1" raw="$2" out="$3"
+            curl -fsS -X POST "$API" \
+              -H "Authorization: Bearer $STAGING_API_TOKEN" \
+              -H 'Accept: application/json' \
+              -H 'Content-Type: application/json' \
+              --data "$body" > "$raw"
+            # Ответ обёрнут в envelope `{"data": {...}}` — разворачиваем, чтобы
+            # верификатор видел ту же форму, что и вывод artisan-команды.
+            php -r '$r = json_decode((string) file_get_contents($argv[1]), true); $d = is_array($r) && isset($r["data"]) && is_array($r["data"]) ? $r["data"] : $r; file_put_contents($argv[2], (string) json_encode($d));' "$raw" "$out"
+          }
+          STAMPS=""
+          if [ -f qa-synthetic-orgs.jsonl ]; then
+            STAMPS="$(node -e '
+              const fs = require("fs");
+              const stamps = new Set();
+              for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
+                try { const r = JSON.parse(line); if (r.stamp) stamps.add(String(r.stamp)); } catch {}
+              }
+              console.log([...stamps].join(" "));
+            ' qa-synthetic-orgs.jsonl)"
+          fi
+          CLEANUP_FILES=""
+          i=0
+          for stamp in $STAMPS; do
+            i=$((i + 1))
+            OUT="qa-cleanup-stamp-${i}.json"
+            cleanup_call "{\"stamp\":\"${stamp}\",\"confirm\":\"CLEANUP\"}" "qa-cleanup-stamp-${i}.raw.json" "$OUT"
+            CLEANUP_FILES="$CLEANUP_FILES $OUT"
+          done
+          cleanup_call '{"older_than_hours":24,"confirm":"CLEANUP"}' qa-cleanup-stale.raw.json qa-cleanup-stale.json
+          CLEANUP_FILES="$CLEANUP_FILES qa-cleanup-stale.json"
+          # shellcheck disable=SC2086
+          php scripts/qa/verify-synthetic-cleanup.php $CLEANUP_FILES \
+            --log=qa-synthetic-orgs.jsonl --output=qa-synthetic-cleanup.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-${{ inputs.mode }}-${{ needs.resolve.outputs.sha }}
+          path: |
+            qa-*.json
+            qa-*.jsonl
+            qa-visual/
+            qa-test-results/
+            qa-html-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Отдельный тест установки в подкаталог. Одноразовый стенд с собственной БД
+  # subdir_smoke; постоянный staging и production не затрагиваются.
+  install-subdir:
+    name: Subdirectory install test (/nabilet/)
+    needs: [resolve]
+    if: contains(fromJSON('["install-subdir","regression"]'), inputs.mode)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      mysql:
+        image: mirror.gcr.io/library/mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: rootpass
+        ports: ['3307:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -prootpass"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      QA_COMMIT_SHA: ${{ needs.resolve.outputs.sha }}
+      QA_MODE: install-subdir
+      E2E_DATABASE: subdir_smoke
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring, openssl, pdo, pdo_mysql, curl, zip, gd
+          coverage: none
+          tools: composer:v2
+          ini-values: upload_max_filesize=128M, post_max_size=132M, memory_limit=512M
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install browser dependencies
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Build full hosting archive from the resolved SHA
+        run: |
+          set -e
+          test "$(git rev-parse HEAD)" = '${{ needs.resolve.outputs.sha }}'
+          export GITHUB_SHA='${{ needs.resolve.outputs.sha }}'
+          npm run build
+          VERSION=$(node -p 'require("./package.json").version')
+          php scripts/build-hosting-zip.php --version="$VERSION" --output-dir="$RUNNER_TEMP/subdir-full"
+          php tools/verify-release-artifact.php --manifest="$RUNNER_TEMP/subdir-full/manifest.json" \
+            --expected-version="$VERSION" --expected-commit='${{ needs.resolve.outputs.sha }}'
+          echo "E2E_ARCHIVE=$(find "$RUNNER_TEMP/subdir-full" -name '*.zip' | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Prepare subdirectory stand and run the installer
+        run: bash scripts/qa/subdir-stand.sh
+
+      - name: Test subdirectory install
+        env:
+          QA_REPORT_PATH: qa-install-subdir.json
+        run: npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/install-subdir.spec.ts
+
+      - name: Merge report
+        if: always()
+        run: |
+          if [ -f qa-install-subdir.json ]; then
+            php scripts/qa/merge-qa-report.php qa-report.json qa-install-subdir.json || true
+          else
+            echo '{"format":"nabilet-qa-report-v1","commit":"'"$QA_COMMIT_SHA"'","mode":"install-subdir","summary":{"total":0,"passed":0,"failed":0,"skipped":0},"tests":[]}' > qa-report.json
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-install-subdir-${{ needs.resolve.outputs.sha }}
+          path: |
+            qa-*.json
+            qa-test-results/
+            qa-html-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Отдельный тест обновления предыдущей версии с сохранением данных.
+  # Два одноразовых стенда (install_smoke / upgrade_smoke), не постоянный staging.
+  upgrade:
+    name: Previous version upgrade preserving data
+    needs: [resolve]
+    if: contains(fromJSON('["upgrade","regression"]'), inputs.mode)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      mysql:
+        image: mirror.gcr.io/library/mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: rootpass
+        ports: ['3307:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -prootpass"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      QA_COMMIT_SHA: ${{ needs.resolve.outputs.sha }}
+      QA_MODE: upgrade
+      E2E_REQUIRED: '1'
+      E2E_BASE_URL: https://127.0.0.1:8443
+      E2E_UPGRADE_URL: https://127.0.0.1:8444
+      E2E_PREVIOUS_RELEASE: '1.17.2'
+      E2E_ADMIN_EMAIL: admin@smoke.local
+      E2E_ADMIN_PASSWORD: adminpass123
+      E2E_RETRIES: '0'
+      E2E_WORKERS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring, openssl, pdo, pdo_mysql, curl, zip, gd
+          coverage: none
+          tools: composer:v2
+          ini-values: upload_max_filesize=128M, post_max_size=132M, memory_limit=512M
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install browser and PDF decoder
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          python -m pip install pymupdf==1.26.6 opencv-python-headless==4.12.0.88
+          echo "TICKET_PDF_CHROME_BIN=$(node -e 'console.log(require("playwright").chromium.executablePath())')" >> "$GITHUB_ENV"
+
+      - name: Build current full and update-safe archives
+        run: |
+          set -e
+          test "$(git rev-parse HEAD)" = '${{ needs.resolve.outputs.sha }}'
+          export GITHUB_SHA='${{ needs.resolve.outputs.sha }}'
+          npm run build
+          VERSION=$(node -p 'require("./package.json").version')
+          echo "E2E_CURRENT_VERSION=$VERSION" >> "$GITHUB_ENV"
+          php scripts/build-hosting-zip.php --version="$VERSION" --output-dir="$RUNNER_TEMP/current-full"
+          php scripts/build-hosting-zip.php --version="$VERSION" --update-safe --output-dir="$RUNNER_TEMP/current-update"
+          php tools/verify-release-artifact.php --manifest="$RUNNER_TEMP/current-full/manifest.json" \
+            --expected-version="$VERSION" --expected-commit='${{ needs.resolve.outputs.sha }}'
+          php tools/verify-release-artifact.php --manifest="$RUNNER_TEMP/current-update/manifest.json" \
+            --expected-version="$VERSION" --expected-commit='${{ needs.resolve.outputs.sha }}'
+          echo "E2E_ARCHIVE=$(find "$RUNNER_TEMP/current-update" -name '*.zip' | head -n 1)" >> "$GITHUB_ENV"
+
+      - name: Checkout previous compatible release
+        uses: actions/checkout@v4
+        with:
+          ref: 96353c71631cf8f437cdef67e508f636f00efae9
+          path: .previous-release
+
+      - name: Build previous release with its own builder and locks
+        working-directory: .previous-release
+        run: |
+          set -e
+          export GITHUB_SHA=$(git rev-parse HEAD)
+          npm ci --no-audit --no-fund
+          npm run build
+          php scripts/build-hosting-zip.php --version="$E2E_PREVIOUS_RELEASE" --output-dir="$RUNNER_TEMP/previous"
+
+      - name: Prepare both disposable stands
+        run: bash scripts/e2e/stand.sh
+
+      - name: Upgrade preserving sold tickets
+        run: npx playwright test tests/e2e/upgrade-recovery.spec.ts --grep "@upgrade"
+
+      - name: Merge report
+        if: always()
+        run: |
+          if [ -f test-results/results.json ]; then
+            php scripts/qa/merge-qa-report.php qa-report.json test-results/results.json || true
+          else
+            echo '{"format":"nabilet-qa-report-v1","commit":"'"$QA_COMMIT_SHA"'","mode":"upgrade","summary":{"total":0,"passed":0,"failed":0,"skipped":0},"tests":[]}' > qa-report.json
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-upgrade-${{ needs.resolve.outputs.sha }}
+          path: |
+            qa-report.json
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Сводный отчёт и опциональное создание Issues с дедупликацией по отпечатку.
+  report:
+    name: Final QA report and optional issues
+    needs: [resolve, staging-tests, install-subdir, upgrade]
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      QA_COMMIT_SHA: ${{ needs.resolve.outputs.sha }}
+      QA_MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring, openssl
+          coverage: none
+          tools: none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: qa-*-${{ needs.resolve.outputs.sha }}
+          path: qa-parts
+
+      - name: Merge all QA reports
+        run: |
+          set -e
+          PARTS=$(find qa-parts -name 'qa-report.json' | sort)
+          if [ -n "$PARTS" ]; then
+            # shellcheck disable=SC2086
+            php scripts/qa/merge-qa-report.php qa-report.json $PARTS || true
+          else
+            echo '{"format":"nabilet-qa-report-v1","commit":"'"$QA_COMMIT_SHA"'","mode":"'"$QA_MODE"'","summary":{"total":0,"passed":0,"failed":0,"skipped":0},"tests":[]}' > qa-report.json
+          fi
+          cat qa-report.json >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Create GitHub Issues for new reproducible defects
+        if: inputs.create_issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_BUILD_NUMBER: ${{ inputs.build_number || '' }}
+          QA_DEPLOY_RUN_URL: ${{ inputs.run_url || '' }}
+        run: |
+          node scripts/qa/create-github-issues.mjs \
+            --report qa-report.json \
+            --build-number="$QA_BUILD_NUMBER" \
+            --run-url="$QA_DEPLOY_RUN_URL"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qa-report-${{ needs.resolve.outputs.sha }}
+          path: |
+            qa-report.json
+            qa-issues.json
+            qa-synthetic-cleanup.json
+          if-no-files-found: ignore
+          retention-days: 30

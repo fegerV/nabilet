@@ -5,10 +5,13 @@ declare(strict_types=1);
 /**
  * API-smoke после развёртывания staging.
  *
- *   php scripts/deploy/staging-smoke.php <base_url> <expected_version> <expected_commit> [token] [report_json]
+ *   php scripts/deploy/staging-smoke.php <base_url> <expected_version> <expected_commit> \
+ *       [token] [report_json] [expected_channel] [expected_build_number]
  *
  * Проверяет только чтение и не меняет данные. Токен (если задан) — обычный
  * Bearer администратора staging; он не печатается и не попадает в отчёт.
+ * Для development-сборок канал (`staging`) и номер сборки сверяются с
+ * `/api/v1/health`, чтобы убедиться, что установлен именно подписанный артефакт.
  */
 
 $base = rtrim((string) ($argv[1] ?? ''), '/');
@@ -19,9 +22,11 @@ if ($token === '') {
     $token = (string) (getenv('STAGING_API_TOKEN') ?: '');
 }
 $reportPath = (string) ($argv[5] ?? '');
+$expectedChannel = (string) ($argv[6] ?? '');
+$expectedBuildNumber = isset($argv[7]) && $argv[7] !== '' ? (int) $argv[7] : null;
 
 if ($base === '' || $expectedVersion === '' || $expectedCommit === '') {
-    fwrite(STDERR, "usage: staging-smoke.php <base_url> <expected_version> <expected_commit> [token] [report_json]\n");
+    fwrite(STDERR, "usage: staging-smoke.php <base_url> <expected_version> <expected_commit> [token] [report_json] [expected_channel] [expected_build_number]\n");
     exit(2);
 }
 
@@ -72,6 +77,20 @@ $check(
     strtolower((string) ($health['json']['commit'] ?? '')) === $expectedCommit,
     substr((string) ($health['json']['commit'] ?? 'missing'), 0, 12) . ' vs ' . substr($expectedCommit, 0, 12)
 );
+if ($expectedChannel !== '') {
+    $check(
+        'health.channel совпадает с каналом сборки',
+        ($health['json']['channel'] ?? '') === $expectedChannel,
+        (string) ($health['json']['channel'] ?? 'missing') . ' vs ' . $expectedChannel
+    );
+}
+if ($expectedBuildNumber !== null) {
+    $check(
+        'health.build_number совпадает с номером сборки',
+        (int) ($health['json']['build_number'] ?? -1) === $expectedBuildNumber,
+        (string) ($health['json']['build_number'] ?? 'missing') . ' vs ' . $expectedBuildNumber
+    );
+}
 
 // 2. Публичная витрина отвечает JSON.
 $storefront = http_get($base . '/api/v1/storefront');
@@ -99,6 +118,8 @@ $report = [
     'base_url' => $base,
     'expected_version' => $expectedVersion,
     'expected_commit' => $expectedCommit,
+    'expected_channel' => $expectedChannel,
+    'expected_build_number' => $expectedBuildNumber,
     'ok' => $failed === 0,
     'failed' => $failed,
     'checks' => $checks,

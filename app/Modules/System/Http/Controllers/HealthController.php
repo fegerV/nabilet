@@ -55,6 +55,8 @@ final class HealthController extends Controller
             // Build identity, not a secret: the updater compares it with the
             // signed release to prove which bytes the web runtime serves.
             'commit' => $identity['commit'],
+            'channel' => $identity['channel'],
+            'build_number' => $identity['build_number'],
             'timestamp' => now()->toIso8601String(),
         ], $probe->httpCode());
     }
