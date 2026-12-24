@@ -98,6 +98,7 @@ final class StagingStatusController extends Controller
             'executor_ready' => (bool) ($check['executor_ready'] ?? false),
             'executor_message' => (string) ($check['executor_message'] ?? ''),
             'update' => $latest?->toAdminArray(),
+            'diagnostics' => $this->orchestrator->diagnostics(),
             'history' => $history,
             'errors' => $errors,
             'health' => [

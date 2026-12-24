@@ -71,6 +71,8 @@ $paths = [
     'update orchestrator' => '/app/Modules/Updater/Services/UpdateOrchestrator.php',
     'update preflight' => '/app/Modules/Updater/Services/UpdatePreflight.php',
     'staging status controller' => '/app/Modules/Updater/Http/Controllers/Admin/StagingStatusController.php',
+    'agent diagnostics' => '/app/Modules/Agent/Services/AgentDiagnostics.php',
+    'update schedule test' => '/tests/Feature/Updater/UpdateScheduleMaintenanceTest.php',
     'updater routes' => '/app/Modules/Updater/routes/api.php',
     'updates config' => '/config/updates.php',
     'console schedule' => '/routes/console.php',
@@ -431,6 +433,86 @@ check('docs keep SSH deploy as an alternative', str_contains($docs, 'SSH'));
 
 // ── 17. Гейт подключён к CI ─────────────────────────────────────────────────
 check('gate is wired into ci.yml', str_contains($sources['CI workflow'], 'php tools/verify-pull-deploy.php'));
+
+// ── 18. Тик обновления обязан работать в режиме обслуживания ───────────────
+// `applying` включает maintenance до замены файлов, а Laravel без флага
+// пропускает события расписания в обслуживании. Без него обновление навсегда
+// остаётся в `migrating`, а сайт — в HTTP 503 (инцидент сборки 51659821520).
+$scheduleCode = code($schedule);
+$tickEvent = '';
+if (preg_match("/Schedule::command\\('nabilet:update:tick'\\)(.*?);/s", $scheduleCode, $tickMatch) === 1) {
+    $tickEvent = $tickMatch[1];
+}
+check(
+    'update tick runs even in maintenance mode',
+    $tickEvent !== '' && str_contains($tickEvent, 'evenInMaintenanceMode()'),
+);
+check(
+    'update tick keeps overlap protection',
+    $tickEvent !== '' && str_contains($tickEvent, 'withoutOverlapping(5)'),
+);
+check(
+    'pull command stays out of maintenance mode',
+    preg_match("/Schedule::command\\('nabilet:update:pull'\\)[^;]*evenInMaintenanceMode/s", $scheduleCode) !== 1,
+);
+$orchestratorCode = code($orchestrator);
+check(
+    'verification checks public HTTP after maintenance is turned off',
+    preg_match('/maintenanceOff\(\);\s*try\s*\{\s*\$http->verify\(\$target,\s*\$expectedCommit\);\s*\}/s', $orchestratorCode) === 1,
+);
+check(
+    'verification performs a full check (not health-only) after maintenance off',
+    preg_match('/maintenanceOff\(\);\s*try\s*\{\s*\$http->verify\(\$target,\s*\$expectedCommit,\s*false\)/s', $orchestratorCode) !== 1,
+);
+check(
+    'interrupted verification is retried instead of being declared failed',
+    preg_match("/whereIn\\('status', \\[UpdateStatus::APPLYING, UpdateStatus::MIGRATING\\]\\)/", $orchestratorCode) === 1,
+);
+check(
+    'interrupted update rollback timer starts from the last real progress',
+    str_contains($orchestrator, '$update->finished_at = $lastProgress;'),
+);
+check(
+    'stuck update diagnostics exist in the orchestrator',
+    str_contains($orchestrator, 'function diagnostics(')
+        && str_contains($orchestrator, 'stuck_after_minutes')
+        && str_contains($orchestrator, 'ROLLBACK_PENDING'),
+);
+check(
+    'admin staging status exposes stuck update diagnostics',
+    str_contains($status, '$this->orchestrator->diagnostics()'),
+);
+check(
+    'agent diagnostics expose stuck update diagnostics',
+    str_contains($sources['agent diagnostics'], "'diagnostics' => \$diagnostics")
+        && str_contains($sources['agent diagnostics'], 'UpdateOrchestrator::class'),
+);
+check(
+    'maintenance page reports stuck update state',
+    str_contains(read($root . '/public_html/maintenance.php'), "'stuck' => \$stuck")
+        && str_contains(read($root . '/public_html/maintenance.php'), "'state_age_seconds' => \$stateAge"),
+);
+check(
+    'integration test drives a full update through schedule:run',
+    $sources['update schedule test'] !== ''
+        && str_contains($sources['update schedule test'], "artisan('schedule:run')")
+        && str_contains($sources['update schedule test'], 'MaintenanceMode')
+        && str_contains($sources['update schedule test'], 'nabilet:update:tick'),
+);
+check(
+    'integration test covers interruption at each update stage',
+    str_contains($sources['update schedule test'], "'preparing'")
+        && str_contains($sources['update schedule test'], "'ready'")
+        && str_contains($sources['update schedule test'], "'applying'")
+        && str_contains($sources['update schedule test'], "'migrating'")
+        && str_contains($sources['update schedule test'], "'verifying'")
+        && str_contains($sources['update schedule test'], "'rolling_back'"),
+);
+check(
+    'docs explain that the update tick runs in maintenance mode',
+    str_contains($docs, 'evenInMaintenanceMode')
+        && str_contains($docs, 'stuck'),
+);
 
 echo "\n", str_repeat('-', 70), "\n";
 printf("Passed: %d, failed: %d\n", $passed, $failed);

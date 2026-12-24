@@ -114,11 +114,13 @@ php scripts/build-hosting-zip.php --version=1.17.7 --update-safe --output-dir=re
 | `ready` | tick | ждёт подтверждения/окна; запись `locked_at` | `applying` |
 | `applying` | tick N | maintenance ON → переименование каталогов → статус `migrating`, **выход** | `migrating` |
 | `migrating` | tick N+1, новый код | `migrate --force`, `cache:clear`, `config:clear`, `route:clear`, `view:clear`, статус `verifying`, **выход** | `verifying` / `failed_after_swap` |
-| `verifying` | tick N+2 | снять maintenance → HTTP `/api/v1/health`, версия == целевая, smoke `/`, `/admin`, `/api/v1/ping` | `done` / `rolling_back` |
+| `verifying` | tick N+2 | HTTPS-проверка с обходной cookie → снять maintenance → **повторная полная** проверка без cookie (`/api/v1/health`, `/`, `/admin`, ассеты, OAuth) → статус `done` | `done` / `failed_after_swap` |
 | `done` | — | старый набор каталогов хранится 2 релиза | кнопка «Откатить» |
 | `failed` | — | ошибка **до** подмены: сайт не тронут | повтор / отмена |
 | `failed_after_swap` | — | ошибка миграции/проверки: **maintenance остаётся включённым**, алерт в `alerts`, ручной выбор | «Откатить код» / «Доработать вручную» |
 | `rolling_back` → `rolled_back` | tick | вернуть каталоги из backup-а, снять maintenance, очистить кеш | — |
+| прерван в `applying`/`migrating` | следующий tick | `recoverInterrupted()` → `failed_after_swap`, таймер отката от последнего прогресса | автооткат через `auto_rollback_after_minutes` |
+| прерван в `verifying` | следующий tick | проверка идемпотентна и повторяется (не переводится в ошибку) | `done` / `failed_after_swap` |
 
 Разделение по тикам принципиально: в процессе N загружен старый код, в N+1 — уже
 новый. Попытка сделать `migrate` и `Artisan::call` в том же процессе после подмены
@@ -127,6 +129,20 @@ php scripts/build-hosting-zip.php --version=1.17.7 --update-safe --output-dir=re
 Блокировки: `withoutOverlapping(5)` на `nabilet:update:tick` в `routes/console.php`
 плюс `locked_at` в `system_updates` (одновременно не более одного обновления).
 Повтор тика идемпотентен: он делает ровно один переход и сверяет ожидаемый статус.
+
+Тик обязан иметь `evenInMaintenanceMode()`: шаг `applying` включает режим
+обслуживания до замены файлов, а Laravel без этого флага не запускает события
+расписания в maintenance. Без флага обновление навсегда остаётся в `migrating`,
+а сайт — в HTTP 503. `nabilet:update:pull` в обслуживании запускаться не должен.
+
+**Диагностика зависаний.** `UpdateOrchestrator::diagnostics()` отдаёт `stuck`,
+`reasons` (`UPDATE_STATUS_STALE`, `UPDATE_LOCK_STALE`,
+`SCHEDULER_STALE_DURING_UPDATE`, `MAINTENANCE_WITHOUT_ACTIVE_UPDATE`,
+`ROLLBACK_PENDING`, `SCHEDULER_STALE_IN_MAINTENANCE`), возраст записи, свежесть
+метки планировщика и `next_action`. Она входит в ответ админского статуса
+(`GET /api/v1/admin/system/update/status`) и MCP-диагностики; тик пишет
+предупреждение в канал `alerts` с дедупликацией; страница 503 показывает
+`state_age_seconds` и `stuck` в JSON и предупреждение в HTML.
 
 ## 5. Подмена файлов
 

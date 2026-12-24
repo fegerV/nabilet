@@ -860,10 +860,18 @@ final class AgentDiagnostics
             return ['available' => false, 'note' => 'Таблица обновлений недоступна.'];
         }
 
+        $diagnostics = ['available' => false];
+        try {
+            $diagnostics = app(\Nabilet\Modules\Updater\Services\UpdateOrchestrator::class)->diagnostics();
+        } catch (\Throwable) {
+            // Диагностика зависаний не должна ронять общий отчёт.
+        }
+
         return [
             'available' => true,
             'latest' => $row === null ? null : (array) $row,
             'cron_heartbeat_fresh' => $this->updateStorage->heartbeatFresh(180),
+            'diagnostics' => $diagnostics,
         ];
     }
 

@@ -151,8 +151,17 @@ Schedule::command('events:sync-status')->hourly()->withoutOverlapping(30);
  *
  * `withoutOverlapping(5)` защищает от гонки двух кронов; дополнительно в БД есть
  * `system_updates.locked_at` для случая нескольких узлов.
+ *
+ * `evenInMaintenanceMode()` обязателен: шаг `applying` включает режим
+ * обслуживания до замены файлов, а Laravel без флага не запускает события
+ * расписания в обслуживании. Без него обновление навсегда застревает в
+ * `migrating`, а сайт остаётся с HTTP 503. Блокировка от параллельного
+ * запуска сохраняется: `withoutOverlapping(5)` и глобальный лок в оркестраторе.
  */
-Schedule::command('nabilet:update:tick')->everyMinute()->withoutOverlapping(5);
+Schedule::command('nabilet:update:tick')
+    ->everyMinute()
+    ->withoutOverlapping(5)
+    ->evenInMaintenanceMode();
 
 /*
  * HTTPS Pull Deploy: раз в 5 минут проверяет канал обновлений и, если есть

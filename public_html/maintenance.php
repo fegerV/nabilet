@@ -53,6 +53,10 @@ $progress = [
     'rolling_back' => 50, 'rolled_back' => 100, 'cancelled' => 100,
 ];
 $schedulerFresh = is_file($heartbeat) && (time() - (int) filemtime($heartbeat)) < 300;
+$stateAge = $stateFile !== null ? max(0, time() - (int) @filemtime($stateFile)) : null;
+$activeStatuses = ['preparing', 'ready', 'applying', 'migrating', 'verifying', 'rolling_back'];
+$stuck = in_array($status, $activeStatuses, true)
+    && (! $schedulerFresh || ($stateAge !== null && $stateAge > 900));
 $payload = [
     'status' => $status,
     'label' => $labels[$status] ?? $labels['unknown'],
@@ -60,6 +64,8 @@ $payload = [
     'step' => is_array($state) && is_string($state['step'] ?? null) ? $state['step'] : null,
     'target_version' => is_array($state) && is_string($state['target_version'] ?? null) ? $state['target_version'] : null,
     'scheduler_fresh' => $schedulerFresh,
+    'state_age_seconds' => $stateAge,
+    'stuck' => $stuck,
     'checked_at' => gmdate('c'),
 ];
 
@@ -110,6 +116,8 @@ http_response_code($failed ? 503 : 200);
   </div>
   <?php if ($failed): ?>
     <div class="warn">Автоматическое обновление остановлено. Не пытайтесь запускать его повторно: администратору нужно проверить журнал и при необходимости выполнить аварийный откат.</div>
+  <?php elseif ($stuck): ?>
+    <div class="warn">Обновление не продвигается: планировщик давно не отмечался или шаг не меняется. Проверьте cron и журнал обновления.</div>
   <?php elseif (!$schedulerFresh): ?>
     <div class="warn">Планировщик давно не отмечался. Если прогресс не меняется, проверьте задание cron.</div>
   <?php endif; ?>

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\Updater\Services;
 
+use Illuminate\Contracts\Foundation\MaintenanceMode;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -221,6 +222,7 @@ final class UpdateOrchestrator
         $result = $this->storage->withGlobalLock(function (): array {
             $this->storage->touchHeartbeat();
             $this->recoverInterrupted();
+            $this->reportStuck();
 
             return $this->tickLocked();
         });
@@ -232,6 +234,12 @@ final class UpdateOrchestrator
      * Обновление, прерванное SIGKILL/перезапуском PHP, оставалось в APPLYING
      * навсегда: блокировка истекала, а статус — нет. Переводим его в состояние,
      * из которого планировщик сможет инициировать откат.
+     *
+     * VERIFYING сюда намеренно не входит: проверка только читает состояние и
+     * идемпотентна, поэтому следующий тик просто повторит её. Объявлять такое
+     * обновление failed_after_swap опасно: после завершённых миграций откат
+     * файлов заблокирован до восстановления БД, и рабочий сайт остался бы
+     * закрытым навсегда.
      */
     private function recoverInterrupted(): void
     {
@@ -241,7 +249,7 @@ final class UpdateOrchestrator
         // признак — давность последнего сохранения статуса: нормальный тик
         // обновляет `updated_at`, а SIGKILL оставляет старую метку.
         $stale = SystemUpdate::query()
-            ->whereIn('status', [UpdateStatus::APPLYING, UpdateStatus::MIGRATING, UpdateStatus::VERIFYING])
+            ->whereIn('status', [UpdateStatus::APPLYING, UpdateStatus::MIGRATING])
             ->where('updated_at', '<=', now()->subMinutes($staleMinutes))
             ->orderBy('id')
             ->get();
@@ -251,13 +259,23 @@ final class UpdateOrchestrator
             if (! UpdateStatus::canTransition((string) $update->status, UpdateStatus::FAILED_AFTER_SWAP)) {
                 continue;
             }
+            $previousStatus = (string) $update->status;
+            $previousStep = $update->step === null ? null : (string) $update->step;
+            // Таймер автоотката стартует от последнего реального прогресса,
+            // а не от момента обнаружения: иначе простой процесса добавлял бы
+            // к недоступности сайта ещё и auto_rollback_after_minutes.
+            $lastProgress = $update->updated_at ?? now();
             $update->status = UpdateStatus::FAILED_AFTER_SWAP;
             $update->step = 'interrupted_by_process_exit';
             $update->error = 'Обновление прервано завершением процесса; требуется откат.';
-            $update->finished_at = now();
+            $update->finished_at = $lastProgress;
             $update->save();
             $this->writeState($update);
-            Log::channel('alerts')->warning('self-update: обнаружено прерванное обновление', ['update_id' => $update->id]);
+            Log::channel('alerts')->warning('self-update: обнаружено прерванное обновление', [
+                'update_id' => $update->id,
+                'status' => $previousStatus,
+                'step' => $previousStep,
+            ]);
         }
     }
 
@@ -654,7 +672,7 @@ final class UpdateOrchestrator
         // Отдельный статус до подмены нужен, чтобы при сбое тик знал: файлы уже
         // тронуты, и надо оставить сайт в режиме обслуживания до ручного разбора.
         $this->transition($update, UpdateStatus::APPLYING, 'swapping');
-        $this->applier->apply((int) $update->id);
+        $this->applier->apply((int) $update->id, $this->siteRoot());
         $this->transition($update, UpdateStatus::MIGRATING, 'swap_done');
 
         return ['handled' => true, 'status' => UpdateStatus::MIGRATING, 'message' => 'Файлы обновлены, применяются миграции'];
@@ -672,6 +690,9 @@ final class UpdateOrchestrator
             'to_version' => (string) $update->to_version,
         ]);
 
+        // `--force` обязателен: сайт в этот момент в режиме обслуживания
+        // (и обычно production), а без флага команда migrate запросила бы
+        // подтверждение и не выполнилась бы тиком крона.
         $exit = Artisan::call('migrate', ['--force' => true]);
         $output = trim(Artisan::output());
 
@@ -706,14 +727,15 @@ final class UpdateOrchestrator
     /** @return array{handled: bool, status: string, message: string} */
     private function verify(SystemUpdate $update): array
     {
-        $identity = app(InstalledRelease::class)->identity();
+        $root = $this->siteRoot();
+        $identity = app(InstalledRelease::class)->identity($root);
         $installed = $identity['version'];
         $installedCommit = $identity['commit'];
         $expectedCommit = $this->expectedCommit((int) $update->id);
         $expectedBuild = $this->expectedBuildNumber((int) $update->id);
         $target = (string) $update->to_version;
         $healthy = ! in_array($this->probe->status(), [HealthProbe::DOWN, HealthProbe::ERROR], true);
-        $filesOk = is_file(base_path('vendor/autoload.php')) && is_file(base_path('public_html/index.php'));
+        $filesOk = is_file($root . '/vendor/autoload.php') && is_file($root . '/public_html/index.php');
         $commitOk = $expectedCommit === '' || hash_equals($expectedCommit, $installedCommit);
         $buildOk = $expectedBuild === null || $identity['build_number'] === $expectedBuild;
         $migrationState = $this->journal->migrationState((int) $update->id);
@@ -733,7 +755,7 @@ final class UpdateOrchestrator
                 $migrationState . ($this->hasPendingMigrations() ? ' (есть неприменённые)' : ''),
             ), true);
 
-            return ['handled' => true, 'status' => UpdateStatus::FAILED_AFTER_SWAP, 'message' => 'Миграции не применены'];
+            return ['handled' => true, 'status' => UpdateStatus::FAILED_AFTER_SWAP, 'message' => 'Проверка не прошла'];
         }
 
         $http = app(UpdateHttpVerifier::class);
@@ -741,7 +763,9 @@ final class UpdateOrchestrator
         $this->journal->record((int) $update->id, 'http_verified', ['status' => 'done', 'checks' => $checks]);
         $this->applier->maintenanceOff();
         try {
-            $http->verify($target, $expectedCommit, false);
+            // Повторная ПОЛНАЯ проверка уже без режима обслуживания: сайт
+            // обязан отвечать 200 без обходной cookie, иначе обновление не done.
+            $http->verify($target, $expectedCommit);
         } catch (\Throwable $e) {
             $this->applier->maintenanceOn();
             throw $e;
@@ -769,7 +793,7 @@ final class UpdateOrchestrator
     /** @return array{handled: bool, status: string, message: string} */
     private function rollBack(SystemUpdate $update): array
     {
-        $this->applier->rollback((int) $update->id);
+        $this->applier->rollback((int) $update->id, $this->siteRoot());
         $this->transition($update, UpdateStatus::ROLLED_BACK, 'restored');
         $update->finished_at = now();
         $update->save();
@@ -964,5 +988,164 @@ final class UpdateOrchestrator
             'locked' => $update->locked_at !== null,
         ];
         $this->storage->writeState((int) $update->id, $state);
+    }
+
+    /**
+     * Диагностика зависших обновлений: почему тик не двигает запись и что делать.
+     *
+     * Только читает состояние (БД, маркер планировщика, режим обслуживания) и не
+     * запускает команд. Используется админским статусом, MCP-диагностикой и
+     * алертом из tick().
+     *
+     * @return array<string, mixed>
+     */
+    public function diagnostics(): array
+    {
+        $now = now();
+        $staleMinutes = max(5, (int) config('updates.lock_stale_minutes', 15));
+        $stuckMinutes = max(1, (int) config('updates.stuck_after_minutes', 15));
+
+        try {
+            /** @var SystemUpdate|null $active */
+            $active = SystemUpdate::query()
+                ->whereIn('status', UpdateStatus::ACTIVE)
+                ->orderBy('id')
+                ->first();
+            /** @var SystemUpdate|null $rollback */
+            $rollback = SystemUpdate::query()
+                ->where('status', UpdateStatus::FAILED_AFTER_SWAP)
+                ->orderByDesc('id')
+                ->first();
+        } catch (\Throwable) {
+            return [
+                'available' => false,
+                'stuck' => false,
+                'reasons' => [],
+                'error' => 'Таблица system_updates недоступна.',
+            ];
+        }
+
+        $maintenance = app(MaintenanceMode::class)->active();
+        $heartbeatFile = $this->storage->heartbeatFile();
+        $heartbeatAge = is_file($heartbeatFile) ? max(0, time() - (int) @filemtime($heartbeatFile)) : null;
+        $maxHeartbeatAge = max(60, (int) config('updates.heartbeat_max_age_seconds', 180));
+        $heartbeatFresh = $heartbeatAge !== null && $heartbeatAge <= $maxHeartbeatAge;
+
+        $reasons = [];
+        $age = null;
+        if ($active !== null) {
+            $updated = $active->updated_at;
+            $age = $updated !== null ? max(0, $now->getTimestamp() - $updated->getTimestamp()) : null;
+            if ($age !== null && $age >= $stuckMinutes * 60) {
+                $reasons[] = 'UPDATE_STATUS_STALE';
+            }
+            if ($active->locked_at !== null
+                && $active->locked_at->lessThanOrEqualTo($now->copy()->subMinutes($staleMinutes))) {
+                $reasons[] = 'UPDATE_LOCK_STALE';
+            }
+            if (! $heartbeatFresh && in_array((string) $active->status, [
+                UpdateStatus::APPLYING,
+                UpdateStatus::MIGRATING,
+                UpdateStatus::VERIFYING,
+            ], true)) {
+                $reasons[] = 'SCHEDULER_STALE_DURING_UPDATE';
+            }
+        } elseif ($maintenance) {
+            $reasons[] = 'MAINTENANCE_WITHOUT_ACTIVE_UPDATE';
+        }
+
+        if ($rollback !== null && $maintenance && $rollback->finished_at !== null
+            && $rollback->finished_at->lessThanOrEqualTo($now->copy()->subMinutes($stuckMinutes))) {
+            $reasons[] = 'ROLLBACK_PENDING';
+        }
+        if ($maintenance && ! $heartbeatFresh) {
+            $reasons[] = 'SCHEDULER_STALE_IN_MAINTENANCE';
+        }
+
+        $reasons = array_values(array_unique($reasons));
+        $latest = $active ?? $rollback;
+        $latestAge = $age;
+        if ($latest !== null && $latest !== $active) {
+            $updated = $latest->updated_at;
+            $latestAge = $updated !== null ? max(0, $now->getTimestamp() - $updated->getTimestamp()) : null;
+        }
+
+        return [
+            'available' => true,
+            'stuck' => $reasons !== [],
+            'reasons' => $reasons,
+            'update_id' => $latest?->id,
+            'status' => $latest !== null ? (string) $latest->status : null,
+            'step' => $latest !== null && $latest->step !== null ? (string) $latest->step : null,
+            'age_seconds' => $latestAge,
+            'stale_after_seconds' => $stuckMinutes * 60,
+            'maintenance' => $maintenance,
+            'scheduler_heartbeat_fresh' => $heartbeatFresh,
+            'scheduler_heartbeat_age_seconds' => $heartbeatAge,
+            'next_action' => $this->diagnosticNextAction($reasons),
+        ];
+    }
+
+    /** @param list<string> $reasons */
+    private function diagnosticNextAction(array $reasons): ?string
+    {
+        if (in_array('ROLLBACK_PENDING', $reasons, true)) {
+            return 'DB_RESTORE_OR_ROLLBACK_CHECK';
+        }
+        if (in_array('MAINTENANCE_WITHOUT_ACTIVE_UPDATE', $reasons, true)) {
+            return 'EMERGENCY_RECOVERY_OR_MAINTENANCE_OFF';
+        }
+        if (in_array('SCHEDULER_STALE_DURING_UPDATE', $reasons, true)
+            || in_array('SCHEDULER_STALE_IN_MAINTENANCE', $reasons, true)
+            || in_array('UPDATE_STATUS_STALE', $reasons, true)
+            || in_array('UPDATE_LOCK_STALE', $reasons, true)) {
+            return 'CHECK_SCHEDULER_AND_RUN_TICK';
+        }
+
+        return null;
+    }
+
+    /** Предупреждение о зависании — один раз на состав причин за интервал диагностики. */
+    private function reportStuck(): void
+    {
+        $diagnostics = $this->diagnostics();
+        if (! (bool) ($diagnostics['stuck'] ?? false)) {
+            return;
+        }
+
+        $key = 'updates:stuck-alert:' . sha1((string) json_encode([
+            'reasons' => $diagnostics['reasons'] ?? [],
+            'update_id' => $diagnostics['update_id'] ?? null,
+            'status' => $diagnostics['status'] ?? null,
+        ]));
+        try {
+            if (! Cache::add($key, true, now()->addMinutes(max(1, (int) config('updates.stuck_after_minutes', 15))))) {
+                return;
+            }
+        } catch (\Throwable) {
+            // Кэш недоступен — лишний сигнал лучше тишины.
+        }
+
+        Log::channel('alerts')->warning('self-update: обнаружено зависшее обновление', [
+            'update_id' => $diagnostics['update_id'] ?? null,
+            'status' => $diagnostics['status'] ?? null,
+            'step' => $diagnostics['step'] ?? null,
+            'reasons' => $diagnostics['reasons'] ?? [],
+            'age_seconds' => $diagnostics['age_seconds'] ?? null,
+            'maintenance' => $diagnostics['maintenance'] ?? null,
+            'scheduler_heartbeat_fresh' => $diagnostics['scheduler_heartbeat_fresh'] ?? null,
+            'next_action' => $diagnostics['next_action'] ?? null,
+        ]);
+    }
+
+    /** Корень сайта для подмены и проверки; в тестах подменяется через config. */
+    private function siteRoot(): string
+    {
+        $configured = config('updates.site_root');
+        if (is_string($configured) && trim($configured) !== '') {
+            return rtrim($configured, '/\\');
+        }
+
+        return rtrim(base_path(), '/\\');
     }
 }
