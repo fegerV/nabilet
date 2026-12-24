@@ -192,7 +192,55 @@ return new class extends Migration
      */
     private function enforcesCheckConstraints(): bool
     {
-        return in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true);
+        if (! in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            return false;
+        }
+
+        $version = $this->serverVersion();
+
+        // Стаб верификатора (tools/laravel-stub.php) версии не отдаёт:
+        // считаем CHECK доступными, чтобы SQL-паритет с бандлом проверялся.
+        if ($version === '') {
+            return true;
+        }
+
+        $numeric = $this->numericVersion($version);
+
+        if (stripos($version, 'mariadb') !== false) {
+            return version_compare($numeric, '10.2.1', '>=');
+        }
+
+        return version_compare($numeric, '8.0.16', '>=');
+    }
+
+    /**
+     * Строка версии сервера, например «8.0.18» или «10.4.32-MariaDB».
+     * Алиас обязателен: на MySQL колонка `select version()` зовётся `version()`.
+     */
+    private function serverVersion(): string
+    {
+        $row = DB::selectOne('select version() as srv_version');
+
+        if (is_object($row) && property_exists($row, 'srv_version')) {
+            return trim((string) $row->srv_version);
+        }
+
+        return '';
+    }
+
+    /**
+     * Числовой префикс версии: «8.0.18» из «8.0.18-log», «10.4.32» из
+     * «10.4.32-MariaDB»; префикс совместимости MariaDB «5.5.5-» отбрасывается.
+     */
+    private function numericVersion(string $version): string
+    {
+        $version = preg_replace('/^5\.5\.\d+-/', '', $version);
+
+        if (preg_match('/^(\d+(?:\.\d+)*)/', $version, $m) === 1) {
+            return $m[1];
+        }
+
+        return '';
     }
 
     /**

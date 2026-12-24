@@ -593,6 +593,168 @@ jobs:
         run: php tools/ci-print-phpunit-failures.php phpunit-junit.xml
 
   # ───────────────────────────────────────────────────────────────────────────
+  # The PHP test suite, against a real MySQL 5.7.
+  #
+  # Production hosting (TimeWeb) still ships MySQL 5.7, which parses but does
+  # not enforce CHECK constraints. The version guards must degrade cleanly:
+  # every guarded migration succeeds and prints SKIPPED, the tables/columns and
+  # triggers are still created, and the application suite passes with only the
+  # CHECK-specific assertions skipped. `phpunit` above stays the authoritative
+  # full-enforcement run on MySQL 8.4.
+  # ───────────────────────────────────────────────────────────────────────────
+  mysql57:
+    name: PHP test suite (MySQL 5.7)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    services:
+      mysql:
+        image: mirror.gcr.io/library/mysql:5.7
+        env:
+          MYSQL_ROOT_PASSWORD: rootpass
+          MYSQL_DATABASE: nabilet_test_suite
+        ports:
+          # phpunit.xml pins 3307, exactly like the MySQL 8.4 job above.
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -prootpass"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, mbstring, openssl, pdo, pdo_mysql
+          coverage: none
+          tools: none
+
+      - name: Wait for MySQL 5.7 to accept connections
+        run: |
+          for i in $(seq 1 60); do
+            if mysql -h 127.0.0.1 -P 3307 -uroot -prootpass -e "SELECT 1" >/dev/null 2>&1; then
+              version=$(mysql -h 127.0.0.1 -P 3307 -uroot -prootpass -N -B -e "SELECT VERSION();")
+              echo "mysql is ready after ${i}s: ${version}"
+              case "$version" in
+                5.7.*) exit 0 ;;
+                *) echo "::error::expected MySQL 5.7, got ${version}"; exit 1 ;;
+              esac
+            fi
+            sleep 1
+          done
+          echo "::error::mysql 5.7 never became ready"
+          exit 1
+
+      - name: Validate the lock is in sync with composer.json
+        run: composer validate --no-check-publish --strict
+
+      - name: Install dependencies from the lock
+        run: composer install --prefer-dist --no-interaction --no-progress --no-scripts
+
+      - name: Dump the autoloader
+        run: composer dump-autoload --optimize --no-scripts
+
+      - name: Point the environment file at the CI database
+        run: |
+          cp .env.example .env
+          sed -i 's/^DB_HOST=.*/DB_HOST=127.0.0.1/'     .env
+          sed -i 's/^DB_PORT=.*/DB_PORT=3307/'          .env
+          sed -i 's/^DB_DATABASE=.*/DB_DATABASE=nabilet_test_suite/' .env
+          sed -i 's/^DB_USERNAME=.*/DB_USERNAME=root/'  .env
+          sed -i 's/^DB_PASSWORD=.*/DB_PASSWORD=rootpass/' .env
+          grep -E '^DB_(HOST|PORT|DATABASE|USERNAME)=' .env
+
+      - name: Generate an application key
+        run: php artisan key:generate --ansi
+
+      - name: The shipped configuration template is production-safe
+        run: php artisan config:validate
+
+      # The immutability triggers need this flag on MySQL 5.7 as well; the
+      # migration is fail-soft, so without it the job would silently test a
+      # database missing its triggers.
+      - name: Allow trigger creation without SUPER
+        run: |
+          mysql -h 127.0.0.1 -P 3307 -uroot -prootpass \
+            -e "SET GLOBAL log_bin_trust_function_creators = 1;"
+
+      # Apply the Laravel migrations once outside PHPUnit so the degraded path
+      # is observed explicitly: every CHECK-guarded migration must finish and
+      # print SKIPPED instead of failing on ADD/DROP CONSTRAINT. The tables and
+      # columns before the CHECK block must still exist, and MySQL 5.7 must
+      # report zero CHECK constraints.
+      - name: Laravel migrations degrade cleanly on MySQL 5.7
+        run: |
+          set -euo pipefail
+          migration_log=$(mktemp)
+          php artisan migrate:fresh --force 2>&1 | tee "$migration_log"
+
+          for marker in \
+            '! SKIPPED add_check_constraints' \
+            '! SKIPPED add_users_status_check' \
+            '! SKIPPED add_inventory_items_status_check' \
+            '! SKIPPED add_events_status_check' \
+            '! SKIPPED add_login_logs_event' \
+            '! SKIPPED add_status_vocabularies' \
+            '! SKIPPED ck_follow_notifications_status' \
+            '! SKIPPED bonus ledger CHECKs' \
+            '! SKIPPED referral CHECKs' \
+            '! SKIPPED raffle CHECKs' \
+            '! SKIPPED privacy CHECK constraints'; do
+            grep -qF "$marker" "$migration_log" \
+              || { echo "::error::missing degraded guard warning: ${marker}"; exit 1; }
+          done
+          echo "all 11 CHECK-guarded migrations reported SKIPPED"
+
+          Q() { mysql -h 127.0.0.1 -P 3307 -uroot -prootpass -N -B -e "$2" "$1" 2>/dev/null; }
+
+          checks=$(Q nabilet_test_suite "SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_schema='nabilet_test_suite' AND constraint_type='CHECK';")
+          [ "$checks" = "0" ] \
+            || { echo "::error::MySQL 5.7 reports ${checks} CHECK constraints; expected 0"; exit 1; }
+
+          for table in bonus_accounts bonus_transactions referrals raffles raffle_prizes raffle_entries raffle_winners follow_notifications; do
+            present=$(Q nabilet_test_suite "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='nabilet_test_suite' AND table_name='${table}';")
+            [ "$present" = "1" ] \
+              || { echo "::error::guarded migration did not create table ${table}"; exit 1; }
+          done
+
+          for spec in orders.bonus_amount consents.withdrawn_at privacy_requests.due_at login_logs.event; do
+            table=${spec%%.*}
+            column=${spec#*.}
+            present=$(Q nabilet_test_suite "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='nabilet_test_suite' AND table_name='${table}' AND column_name='${column}';")
+            [ "$present" = "1" ] \
+              || { echo "::error::guarded migration did not add column ${spec}"; exit 1; }
+          done
+
+          triggers=$(Q nabilet_test_suite "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='nabilet_test_suite';")
+          [ "$triggers" = "3" ] \
+            || { echo "::error::expected 3 triggers on MySQL 5.7, found ${triggers}"; exit 1; }
+          echo "degraded schema verified: guarded tables/columns present, 0 CHECKs, ${triggers} triggers"
+
+      - name: Run the test suite on MySQL 5.7
+        run: timeout 1800 php vendor/bin/phpunit --debug --log-events-text phpunit-events.log --log-junit phpunit-junit.xml
+
+      - name: Publish the MySQL 5.7 diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phpunit-mysql57-diagnostics
+          path: |
+            phpunit-junit.xml
+            phpunit-events.log
+          if-no-files-found: ignore
+
+      - name: Print the failing MySQL 5.7 tests as annotations
+        if: failure()
+        run: php tools/ci-print-phpunit-failures.php phpunit-junit.xml
+
+  # ───────────────────────────────────────────────────────────────────────────
   # The frontend: types, unit tests, and a real bundle.
   #
   # `vue-tsc` is the only thing that reads the .vue templates and the typed

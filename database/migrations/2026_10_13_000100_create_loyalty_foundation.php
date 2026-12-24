@@ -136,12 +136,97 @@ return new class extends Migration
             // Словарь `queued|sent|failed` — как у `notifications.status`
             // (`ck_notifications_status`). Blueprint CHECK на существующей
             // таблице не выражает, поэтому сырым DDL — как в остальных сплитах
-            // словарей (013–017).
-            DB::statement(
-                'ALTER TABLE follow_notifications'
-                . " ADD CONSTRAINT ck_follow_notifications_status"
-                . " CHECK (status IN ('queued','sent','failed'))"
-            );
+            // словарей (013–017). На MySQL < 8.0.16 / MariaDB < 10.2.1
+            // `ALTER TABLE ... ADD CONSTRAINT ... CHECK` не исполняется —
+            // пропускаем громко, таблица и данные при этом создаются.
+            if ($this->enforcesCheckConstraints()) {
+                DB::statement(
+                    'ALTER TABLE follow_notifications'
+                    . " ADD CONSTRAINT ck_follow_notifications_status"
+                    . " CHECK (status IN ('queued','sent','failed'))"
+                );
+            } else {
+                $this->warn(
+                    "\n  ! SKIPPED ck_follow_notifications_status: сервер БД не\n"
+                    . "    исполняет CHECK (нужен MySQL 8.0.16+ / MariaDB 10.2.1+).\n"
+                    . "    Таблица follow_notifications создана, но словарь status\n"
+                    . "    держит только код. migrate:status покажет «Ran».\n\n"
+                );
+            }
+        }
+    }
+
+    /**
+     * Драйверы и версии, которые действительно исполняют CHECK:
+     * MySQL 8.0.16+ и MariaDB 10.2.1+. Более старые серверы (включая
+     * MySQL 5.7) разбирают `ALTER TABLE ... ADD CONSTRAINT ... CHECK` и
+     * молча отбрасывают его, поэтому гард смотрит на версию сервера.
+     */
+    private function enforcesCheckConstraints(): bool
+    {
+        if (! in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+            return false;
+        }
+
+        $version = $this->serverVersion();
+
+        // Стаб верификатора (tools/laravel-stub.php) версии не отдаёт:
+        // считаем CHECK доступными, чтобы SQL-паритет с бандлом проверялся.
+        if ($version === '') {
+            return true;
+        }
+
+        $numeric = $this->numericVersion($version);
+
+        if (stripos($version, 'mariadb') !== false) {
+            return version_compare($numeric, '10.2.1', '>=');
+        }
+
+        return version_compare($numeric, '8.0.16', '>=');
+    }
+
+    private function serverVersion(): string
+    {
+        $row = DB::selectOne('select version() as srv_version');
+
+        if (is_object($row) && property_exists($row, 'srv_version')) {
+            return trim((string) $row->srv_version);
+        }
+
+        return '';
+    }
+
+    private function numericVersion(string $version): string
+    {
+        $version = preg_replace('/^5\.5\.\d+-/', '', $version);
+
+        if (preg_match('/^(\d+(?:\.\d+)*)/', $version, $m) === 1) {
+            return $m[1];
+        }
+
+        return '';
+    }
+
+    /**
+     * Предупреждение о пропущенном CHECK без опоры на STDERR.
+     *
+     * STDERR существует только в CLI: под mod_cgi/FPM на шаред-хостинге
+     * константы STDERR нет, и fwrite(STDERR, ...) ронял установку
+     * фатальной ошибкой «Undefined constant STDERR» (TimeWeb).
+     * В веб-контексте предупреждение уходит в журнал с префиксом «Installer:».
+     */
+    private function warn(string $message): void
+    {
+        if (defined('STDERR')) {
+            fwrite(STDERR, $message);
+
+            return;
+        }
+
+        try {
+            \Illuminate\Support\Facades\Log::warning('Installer: ' . rtrim($message));
+        } catch (\Throwable) {
+            // нет журнала — не блокируем миграцию
         }
     }
 
