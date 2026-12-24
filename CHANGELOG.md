@@ -1,3 +1,10 @@
+## [1.17.18] - 2026-12-24
+
+### Changed
+
+- Переменная окружения NABILET_UPDATE_PRIVATE_KEY_PEM в CI workflow release-hosting.yml
+- Обновление номера версии и CHANGELOG к v1.17.18
+
 ## [1.17.17] - 2026-12-23
 
 ### Added
