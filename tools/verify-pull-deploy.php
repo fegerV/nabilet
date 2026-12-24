@@ -341,6 +341,49 @@ check(
     str_contains($publish, '--check-signature'),
 );
 
+// ── 12a. Публикация без checkout: gh должен знать репозиторий ───────────────
+// Job `publish` скачивает артефакт и не делает checkout, поэтому без GH_REPO
+// (или --repo) gh падает с «fatal: not a git repository».
+$publishSection = (string) strstr($publish, 'name: Publish signed build to the staging channel');
+$publishSection = $publishSection !== '' ? (string) strstr($publishSection, 'name: Publish channel summary', true) : '';
+check(
+    'publish job passes GH_REPO explicitly because it has no checkout',
+    $publishSection !== ''
+        && str_contains($publishSection, 'GH_REPO: ${{ github.repository }}'),
+);
+$ghCommands = preg_match_all('/\bgh\s+(release|repo|api)\b/', $publishSection);
+check('publish job has gh commands to check', is_int($ghCommands) && $ghCommands > 0);
+check(
+    'publish job never treats any gh release view error as a missing release',
+    ! str_contains($publishSection, 'if ! gh release view')
+        && ! preg_match('/gh release view[^\n]*2>\s*\/dev\/null/', $publishSection)
+        && str_contains($publishSection, 'release not found')
+        && str_contains($publishSection, 'exit 1'),
+);
+$uploadStart = strpos($publishSection, "gh release upload \"\$TAG\"");
+$uploadManifestPos = strpos($publishSection, 'gh release upload "$TAG" staging-artifact/manifest.json');
+$uploadBeforeManifest = ($uploadStart !== false && $uploadManifestPos !== false && $uploadStart < $uploadManifestPos)
+    ? substr($publishSection, $uploadStart, $uploadManifestPos - $uploadStart)
+    : '';
+check(
+    'archive and checksum are uploaded before the new manifest',
+    $uploadBeforeManifest !== ''
+        && str_contains($uploadBeforeManifest, 'staging-artifact/*.zip')
+        && str_contains($uploadBeforeManifest, 'staging-artifact/*.sha256'),
+);
+// Остальные workflow: любой job с gh release обязан иметь checkout либо GH_REPO.
+foreach (glob($root . '/.github/workflows/*.yml') ?: [] as $workflowFile) {
+    $workflow = (string) file_get_contents($workflowFile);
+    if (! preg_match('/\bgh\s+release\b/', $workflow)) {
+        continue;
+    }
+    $name = basename($workflowFile);
+    check(
+        'workflow with gh release can resolve the repository: ' . $name,
+        str_contains($workflow, 'actions/checkout@') || str_contains($workflow, 'GH_REPO:'),
+    );
+}
+
 // ── 13. QA-очистка без SSH ──────────────────────────────────────────────────
 check(
     'staging QA can clean synthetic data without SSH',

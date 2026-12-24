@@ -241,24 +241,39 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # Job не делает checkout, поэтому gh не может определить репозиторий
+          # из .git: задаём его явно для всех команд gh в этом шаге.
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
+          ASSETS=""
+          VIEW_ERR="$RUNNER_TEMP/release-view.err"
+          if ASSETS=$(gh release view "$TAG" --json assets -q '.assets[].name' 2>"$VIEW_ERR"); then
+            :
+          elif grep -qiE 'release not found|HTTP 404|Not Found' "$VIEW_ERR"; then
+            # Релиза действительно нет — только в этом случае создаём его.
             gh release create "$TAG" \
               --title "Staging channel (rolling)" \
               --notes "Канал подписанных development-сборок для тестового стенда. Не является стабильным релизом." \
               --prerelease \
               --target "$SHA"
+            ASSETS=""
+          else
+            # Ошибка авторизации или сети не должна выглядеть как отсутствие релиза.
+            echo "::error::gh release view не удался (не «релиз не найден»): $(cat "$VIEW_ERR")"
+            exit 1
           fi
           # Канал хранит только последнюю сборку: старые ассеты удаляем.
-          gh release view "$TAG" --json assets -q '.assets[].name' | while read -r name; do
+          while IFS= read -r name; do
             [ -n "$name" ] || continue
             gh release delete-asset "$TAG" "$name" --yes
-          done
+          done <<< "$ASSETS"
+          # Сначала архив и checksum, манифест — последним: лента не должна
+          # указать на сборку, файлов которой ещё нет в релизе.
           gh release upload "$TAG" \
-            staging-artifact/manifest.json \
             staging-artifact/*.zip \
             staging-artifact/*.sha256
+          gh release upload "$TAG" staging-artifact/manifest.json
 
       - name: Publish channel summary
         shell: bash
