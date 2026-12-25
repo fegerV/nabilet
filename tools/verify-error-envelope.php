@@ -83,6 +83,14 @@ const ACCEPTED = [
         'RFC 7009 §2.2 revocation errors use flat OAuth JSON.',
     'Modules/OAuth/Http/Controllers/OAuthAuthorizeController.php#E1' =>
         'RFC 6749 §4.1.2.1 authorization response uses error/error_description/state/iss query parameters; the flat array is a transient internal redirect payload.',
+
+    // Внутренний класс проверки client_assertion: возвращает `['valid' => bool, 'error' => string|null]`
+    // как результат валидации, а не HTTP-ответ. Ключ `error` — внутренняя метка причины, а не
+    // структура §66. HTTP-ответ формируется контроллером, который использует §66 или RFC 6749.
+    'Modules/OAuth/Support/OAuthClientJwtAuthentication.php#E1' =>
+        'Внутренний результат проверки (не HTTP-ответ): `valid` + `error` как причина отказа.',
+    'Modules/OAuth/Support/OAuthClientJwtAuthentication.php#E2' =>
+        'Внутренний результат проверки (не HTTP-ответ): `valid` + `error` как причина отказа.',
 ];
 
 /** The only keys the §66 envelope defines inside `error`. */
