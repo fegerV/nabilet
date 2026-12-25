@@ -148,7 +148,7 @@ final class AgentAdminController extends Controller
             'rate_limit' => '60 запросов/мин на токен',
             'checks' => [
                 'route_registered' => $routeRegistered,
-                'active_personal_tokens' => $activeTokens,
+                'active_tokens' => $activeTokens,
                 'oauth_available' => $hasOAuth,
                 'ok' => $ok,
                 'message' => $this->connectionMessage($ok, $routeRegistered, $hasOAuth, $hasPat),

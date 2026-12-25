@@ -252,7 +252,9 @@ final class OAuthClientResolver
 
         // Совместимость заявленных методов аутентификации клиента с теми,
         // что поддерживает сервер. Сервер поддерживает none и private_key_jwt.
-        // Документ обязан объявлять хотя бы один поддерживаемый метод.
+        // Документ обязан объявлять хотя бы один поддерживаемый метод — либо
+        // в списке token_endpoint_auth_methods_supported, либо явно в
+        // token_endpoint_auth_method.
         $methodsSupported = $document['token_endpoint_auth_methods_supported'] ?? null;
         $hasCompatible = false;
         if (is_array($methodsSupported)) {
@@ -261,6 +263,12 @@ final class OAuthClientResolver
                     $hasCompatible = true;
                     break;
                 }
+            }
+        }
+        if (! $hasCompatible) {
+            $claimedMethod = $document['token_endpoint_auth_method'] ?? null;
+            if (is_string($claimedMethod) && self::serverSupports($claimedMethod)) {
+                $hasCompatible = true;
             }
         }
         if (! $hasCompatible) {

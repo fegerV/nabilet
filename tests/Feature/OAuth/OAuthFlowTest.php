@@ -148,7 +148,7 @@ final class OAuthFlowTest extends TestCase
 
         $conf = ['config' => ini_get('openssl.cnf')];
         $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA] + $conf);
-        $this->assertTrue($key !== false);
+        $this->assertTrue(is_object($key), 'openssl_pkey_new должен вернуть объект ключа');
         $privateKeyPem = '';
         $this->assertTrue(openssl_pkey_export($key, $privateKeyPem, null, $conf));
         $publicKeyPem = openssl_pkey_get_details($key)['key'];
@@ -185,7 +185,7 @@ final class OAuthFlowTest extends TestCase
     private function jwkModulusFromPem(string $pem): string
     {
         $key = openssl_pkey_get_public($pem);
-        $this->assertIsResource($key);
+        $this->assertTrue(is_object($key) || is_resource($key), 'openssl_pkey_get_public должен вернуть ключ');
         $details = openssl_pkey_get_details($key);
         $this->assertArrayHasKey('rsa', $details);
 
@@ -195,6 +195,7 @@ final class OAuthFlowTest extends TestCase
     private function jwkExponentFromPem(string $pem): string
     {
         $key = openssl_pkey_get_public($pem);
+        $this->assertTrue(is_object($key) || is_resource($key), 'openssl_pkey_get_public должен вернуть ключ');
         $details = openssl_pkey_get_details($key);
 
         return self::base64urlEncode($details['rsa']['e']);
@@ -286,6 +287,8 @@ final class OAuthFlowTest extends TestCase
 
     public function test_unauthenticated_mcp_request_carries_resource_metadata_challenge(): void
     {
+        config('app.url', 'https://test.example');
+
         $response = $this->postJson('/mcp', [
             'jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => new \stdClass(),
         ], ['Accept' => 'application/json, text/event-stream']);

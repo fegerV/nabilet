@@ -33,7 +33,7 @@ test.describe('oauth connection', () => {
     expect(as.revocation_endpoint).toBe(`${baseUrl}/oauth/revoke`)
     expect(as.response_types_supported).toContain('code')
     expect(as.grant_types_supported).toEqual(expect.arrayContaining(['authorization_code', 'refresh_token']))
-    expect(as.token_endpoint_auth_methods_supported).toEqual(['none'])
+    expect(as.token_endpoint_auth_methods_supported).toEqual(expect.arrayContaining(['none', 'private_key_jwt']))
     expect(as.code_challenge_methods_supported).toEqual(['S256'])
     expect(as.scopes_supported).toEqual(expect.arrayContaining(['mcp:read', 'offline_access']))
 
