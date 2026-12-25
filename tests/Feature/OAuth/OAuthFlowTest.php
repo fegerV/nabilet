@@ -157,7 +157,7 @@ final class OAuthFlowTest extends TestCase
         $publicKeyPem = openssl_pkey_get_details($key)['key'];
         $this->assertIsString($publicKeyPem);
 
-        $kid = 'test-kid-' . Str::random(8);
+        $kid = 'test-kid';
         $now = time();
         $header = json_encode([
             'alg' => 'RS256',
