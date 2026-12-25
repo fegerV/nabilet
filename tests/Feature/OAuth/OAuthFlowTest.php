@@ -134,6 +134,9 @@ final class OAuthFlowTest extends TestCase
         ])->assertOk()->json();
         $this->assertNotEmpty($tokens['access_token']);
         $this->assertNotEmpty($tokens['refresh_token']);
+        // JWKS-запрос должен был произойти во время обмена токена (проверка,
+        // что Http::fake вернул закэшированный или подделанный ответ).
+        Http::assertSentCount(2);
     }
 
     /**
