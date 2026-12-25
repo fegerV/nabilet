@@ -237,10 +237,10 @@ final class OAuthClientJwtAuthentication
         //   BIT STRING (unused bit + RSAPublicKey DER)
         // }
         $algorithm = chr(0x30) . self::derLength(
-            strlen(chr(0x06) . self::derLength(15) . chr(0x2a) . chr(0x86) . chr(0x48) . chr(0x86) . chr(0xf7) . chr(0x0d) . chr(0x01) . chr(0x01) . chr(0x0b)) +
+            strlen(chr(0x06) . self::derLength(9) . chr(0x2a) . chr(0x86) . chr(0x48) . chr(0x86) . chr(0xf7) . chr(0x0d) . chr(0x01) . chr(0x01) . chr(0x0b)) +
             strlen(chr(0x05) . chr(0x00))
         ) .
-            chr(0x06) . self::derLength(15) . chr(0x2a) . chr(0x86) . chr(0x48) . chr(0x86) . chr(0xf7) . chr(0x0d) . chr(0x01) . chr(0x01) . chr(0x0b) .
+            chr(0x06) . self::derLength(9) . chr(0x2a) . chr(0x86) . chr(0x48) . chr(0x86) . chr(0xf7) . chr(0x0d) . chr(0x01) . chr(0x01) . chr(0x0b) .
             chr(0x05) . chr(0x00);
 
         $bitString = chr(0x03) . self::derLength(strlen($rsapub) + 1) . chr(0x00) . $rsapub;
