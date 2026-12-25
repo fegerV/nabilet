@@ -1,5 +1,8 @@
 <?php
 
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Route;
+use Laravel\Mcp\Server\Middleware\AddWwwAuthenticateHeader;
 use Laravel\Mcp\Facades\Mcp;
 use Nabilet\Modules\Agent\Http\Middleware\EnsureAgentAbility;
 use Nabilet\Modules\Agent\Mcp\DiagnosticMcpServer;
@@ -27,7 +30,12 @@ use Nabilet\Modules\OAuth\Http\Middleware\ResolveOAuthAccessToken;
  * Данные каждого инструмента ограничены организациями владельца токена
  * (`AgentScope`); инструменты объявлены read-only аннотациями.
  */
-Mcp::web('/mcp', NabiletAgentServer::class)
+
+// Mcp::web() добавляет AddWwwAuthenticateHeader, который конфликтует с
+// ResolveOAuthAccessToken: оба пишут WWW-Authenticate, но ResolveOAuth должен
+// класть resource_metadata из OAuthIssuer, а не из маршрута mcp.oauth.*.
+// Удаляем AddWwwAuthenticateHeader из списка middleware маршрута.
+$route = Mcp::web('/mcp', NabiletAgentServer::class)
     ->middleware([
         'agent.mcp-log',
         ResolveOAuthAccessToken::class,
@@ -35,6 +43,18 @@ Mcp::web('/mcp', NabiletAgentServer::class)
         EnsureAgentAbility::class,
         'throttle:60,1',
     ]);
+
+$middleware = $route->middleware();
+$route->action['middleware'] = array_values(array_filter(
+    $middleware,
+    fn (string $m): bool => $m !== AddWwwAuthenticateHeader::class,
+));
+
+Route::get('/mcp', fn (): Response => response('', 405)->header('Allow', 'POST'))
+    ->middleware(\Laravel\Mcp\Server\Middleware\ValidateOrigin::class);
+
+Route::delete('/mcp', fn (): Response => response('', 405)->header('Allow', 'POST'))
+    ->middleware(\Laravel\Mcp\Server\Middleware\ValidateOrigin::class);
 
 // Диагностический MCP-endpoint (/mcp-test) без OAuth и токенов.
 // Доступен только при включённом режиме в админке; автоотключение через

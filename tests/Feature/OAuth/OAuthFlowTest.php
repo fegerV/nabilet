@@ -112,7 +112,7 @@ final class OAuthFlowTest extends TestCase
         $this->assertSame('cimd', $client->type);
         $this->assertSame(OAuthClientJwtAuthentication::METHOD, $client->token_endpoint_auth_method);
         $this->assertSame($jwksUri, $client->jwks_uri);
-        Http::assertSentCount(2); // CIMD + JWKS
+        Http::assertSentCount(1); // Только CIMD-документ; JWKS запрашивается позже при обмене токена
 
         $verifier = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
         [$nonce, $params] = $this->startAuthorization(['client_id' => $clientIdUrl], Pkce::challenge($verifier), 'mcp:read');

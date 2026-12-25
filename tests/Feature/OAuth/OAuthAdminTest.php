@@ -84,6 +84,7 @@ final class OAuthAdminTest extends TestCase
                 'grant_types' => ['authorization_code'],
                 'response_types' => ['code'],
                 'token_endpoint_auth_method' => 'none',
+                'token_endpoint_auth_methods_supported' => ['none'],
             ]),
         ]);
 
@@ -168,8 +169,18 @@ final class OAuthAdminTest extends TestCase
     {
         $url = 'https://chatgpt.com/oauth/client.json';
         \Illuminate\Support\Facades\Http::fakeSequence()
-            ->push(['client_id' => $url, 'redirect_uris' => ['https://chatgpt.com/old']])
-            ->push(['client_id' => $url, 'redirect_uris' => ['https://chatgpt.com/new']]);
+            ->push([
+                'client_id' => $url,
+                'redirect_uris' => ['https://chatgpt.com/old'],
+                'token_endpoint_auth_method' => 'none',
+                'token_endpoint_auth_methods_supported' => ['none'],
+            ])
+            ->push([
+                'client_id' => $url,
+                'redirect_uris' => ['https://chatgpt.com/new'],
+                'token_endpoint_auth_method' => 'none',
+                'token_endpoint_auth_methods_supported' => ['none'],
+            ]);
         $first = OAuthClientResolver::resolve($url);
         $this->assertNotNull($first);
         $this->travel(2)->hours();
