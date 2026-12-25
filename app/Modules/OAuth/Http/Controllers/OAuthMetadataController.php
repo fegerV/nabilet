@@ -7,6 +7,7 @@ namespace Nabilet\Modules\OAuth\Http\Controllers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Routing\Controller;
 use Nabilet\Modules\OAuth\Domain\OAuthScope;
+use Nabilet\Modules\OAuth\Support\OAuthClientJwtAuthentication;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
 use Nabilet\Modules\OAuth\Support\OAuthSettings;
 
@@ -42,7 +43,7 @@ final class OAuthMetadataController extends Controller
             'code_challenge_methods_supported' => ['S256'],
             'grant_types_supported' => ['authorization_code', 'refresh_token'],
             'response_types_supported' => ['code'],
-            'token_endpoint_auth_methods_supported' => ['none'],
+            'token_endpoint_auth_methods_supported' => ['none', OAuthClientJwtAuthentication::METHOD],
             'scopes_supported' => OAuthScope::all(),
             'revocation_endpoint_auth_methods_supported' => ['none'],
         ];

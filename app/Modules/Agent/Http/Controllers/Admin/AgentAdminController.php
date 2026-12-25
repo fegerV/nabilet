@@ -15,6 +15,8 @@ use Nabilet\Core\Errors\NotFoundError;
 use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Core\Support\Paging;
 use Nabilet\Modules\Agent\Mcp\NabiletAgentServer;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Http;
 use Nabilet\Modules\Agent\Mcp\Tools\ContentTool;
 use Nabilet\Modules\Agent\Mcp\Tools\DiagnosticsTool;
 use Nabilet\Modules\Agent\Models\AgentAction;
@@ -121,12 +123,16 @@ final class AgentAdminController extends Controller
                 ->count();
         }
 
-        $ok = $routeRegistered && $activeTokens > 0;
+        $mcpAuthMethods = $this->mcpAuthMethods();
+        $hasOAuth = in_array('oauth2', $mcpAuthMethods, true);
+        $hasPat = $activeTokens > 0;
+
+        $ok = $routeRegistered && ($hasOAuth || $hasPat);
 
         return response()->json(['data' => [
             'endpoint' => url('/mcp'),
             'transport' => 'Streamable HTTP',
-            'auth_header' => 'Authorization: Bearer <токен>',
+            'auth_methods' => $mcpAuthMethods,
             'capabilities' => AgentCapabilities::labels(),
             'groups' => $groups,
             'client_config' => [
@@ -134,7 +140,7 @@ final class AgentAdminController extends Controller
                     'nabilet' => [
                         'type' => 'remote',
                         'url' => url('/mcp'),
-                        'headers' => ['Authorization' => 'Bearer {env:NABILET_AGENT_TOKEN}'],
+                        'headers' => ['Authorization' => 'Bearer <токен или OAuth>'],
                         'enabled' => true,
                     ],
                 ],
@@ -142,13 +148,10 @@ final class AgentAdminController extends Controller
             'rate_limit' => '60 запросов/мин на токен',
             'checks' => [
                 'route_registered' => $routeRegistered,
-                'active_tokens' => $activeTokens,
+                'active_personal_tokens' => $activeTokens,
+                'oauth_available' => $hasOAuth,
                 'ok' => $ok,
-                'message' => $ok
-                    ? 'Маршрут /mcp доступен и есть активный токен с agent:read.'
-                    : (!$routeRegistered
-                        ? 'Маршрут /mcp не зарегистрирован: проверьте маршруты приложения.'
-                        : 'Нет активного токена с agent:read — выпустите токен выше.'),
+                'message' => $this->connectionMessage($ok, $routeRegistered, $hasOAuth, $hasPat),
             ],
             'docs' => 'docs/MCP-INTEGRATION.md',
         ]]);
@@ -237,6 +240,64 @@ final class AgentAdminController extends Controller
             'expires_at' => $expiresAt?->toIso8601String(),
             'token' => $token->plainTextToken,
         ]], 201);
+    }
+
+    /**
+     * Поддерживаемые способы аутентификации MCP.
+     */
+    private function mcpAuthMethods(): array
+    {
+        $methods = ['bearer_pat'];
+
+        try {
+            $server = (array) Http::get('/.well-known/oauth-authorization-server')->json();
+            if (! empty($server['token_endpoint_auth_methods_supported'])) {
+                $methods[] = 'oauth2';
+            }
+        } catch (\Throwable) {
+            // Дискovery недоступен — oauth2 не гарантирован.
+        }
+
+        if (Auth::check()) {
+            try {
+                $activeTokens = (int) DB::table('personal_access_tokens')
+                    ->where('tokenable_id', (int) Auth::id())
+                    ->where('tokenable_type', User::class)
+                    ->where('last_used_at', '>', now()->subDay())
+                    ->count();
+                if ($activeTokens > 0) {
+                    $methods[] = 'pat_active';
+                }
+            } catch (\Throwable) {
+                // БД недоступна — токены не проверяются.
+            }
+        }
+
+        return array_values(array_unique($methods));
+    }
+
+    private function connectionMessage(bool $ok, bool $routeRegistered, bool $hasOAuth, bool $hasPat): string
+    {
+        if ($ok) {
+            $auth = $hasOAuth ? 'OAuth2' : '';
+            if ($hasPat && $auth !== '') {
+                $auth .= ' или персональный токен';
+            } elseif ($hasPat) {
+                $auth = 'персональный токен';
+            }
+
+            return 'Маршрут /mcp доступен' . ($auth !== '' ? ', подключение возможно через ' . $auth : '') . '.';
+        }
+
+        if (! $routeRegistered) {
+            return 'Маршрут /mcp не зарегистрирован: проверьте маршруты приложения.';
+        }
+
+        if ($hasOAuth) {
+            return 'OAuth2 доступен, но маршрут /mcp недоступен. Проверьте сервис.';
+        }
+
+        return 'Нет активного способа аутентификации: настройте OAuth2 или выпустите персональный токен.';
     }
 
     /**

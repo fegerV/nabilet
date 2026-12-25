@@ -12,6 +12,7 @@ use Illuminate\Support\Str;
 use Nabilet\Modules\Core\Users\Models\User;
 use Nabilet\Modules\OAuth\Domain\Pkce;
 use Nabilet\Modules\OAuth\Support\CimdNetworkPolicy;
+use Nabilet\Modules\OAuth\Support\OAuthClientJwtAuthentication;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Nabilet\Modules\OAuth\Support\OAuthSettings;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
@@ -34,6 +35,7 @@ final class OAuthFlowTest extends TestCase
     {
         parent::setUp();
         config([
+            'app.url' => 'https://test.example',
             'nabilet.platform_admins' => [self::EMAIL],
             'nabilet.single_tenant_admin' => false,
         ]);
@@ -78,37 +80,129 @@ final class OAuthFlowTest extends TestCase
         $this->assertStringContainsString('Require all denied', $htaccess);
     }
 
-    public function test_cimd_client_completes_authorization_and_token_exchange(): void
+    public function test_cimd_client_with_private_key_jwt_completes_authorization_and_token_exchange(): void
     {
-        $url = 'https://chatgpt.com/oauth/client.json';
+        [$clientIdUrl, $jwksUri, $privateKeyPem, $publicKeyPem, $clientAssertion] = $this->cimdPrivateKeyJwtCircuit();
+
         Http::fake([
-            $url => Http::response([
-                'client_id' => $url,
+            $clientIdUrl => Http::response([
+                'client_id' => $clientIdUrl,
                 'client_name' => 'ChatGPT',
                 'redirect_uris' => [self::REDIRECT],
                 'grant_types' => ['authorization_code', 'refresh_token'],
                 'response_types' => ['code'],
-                'token_endpoint_auth_method' => 'private_key_jwt',
-                'token_endpoint_auth_methods_supported' => ['none', 'private_key_jwt'],
-                'jwks_uri' => 'https://chatgpt.com/oauth/jwks.json',
+                'token_endpoint_auth_method' => OAuthClientJwtAuthentication::METHOD,
+                'token_endpoint_auth_methods_supported' => ['none', OAuthClientJwtAuthentication::METHOD],
+                'jwks_uri' => $jwksUri,
+            ]),
+            $jwksUri => Http::response([
+                'keys' => [[
+                    'kty' => 'RSA',
+                    'alg' => 'RS256',
+                    'use' => 'sig',
+                    'kid' => 'test-kid',
+                    'n' => $this->jwkModulusFromPem($publicKeyPem),
+                    'e' => $this->jwkExponentFromPem($publicKeyPem),
+                ]],
             ]),
         ]);
 
-        $client = OAuthClientResolver::resolve($url);
+        $client = OAuthClientResolver::resolve($clientIdUrl);
         $this->assertNotNull($client);
         $this->assertSame('cimd', $client->type);
-        Http::assertSentCount(1); // документ кешируется в oauth_clients
+        $this->assertSame(OAuthClientJwtAuthentication::METHOD, $client->token_endpoint_auth_method);
+        $this->assertSame($jwksUri, $client->jwks_uri);
+        Http::assertSentCount(2); // CIMD + JWKS
 
         $verifier = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
-        [$nonce, $params] = $this->startAuthorization(['client_id' => $url], Pkce::challenge($verifier), 'mcp:read');
+        [$nonce, $params] = $this->startAuthorization(['client_id' => $clientIdUrl], Pkce::challenge($verifier), 'mcp:read');
         $this->login($nonce);
         $location = $this->approve($nonce, $params);
         parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
         $this->assertSame(OAuthIssuer::issuer(), $query['iss']);
 
-        $tokens = $this->exchange(['client_id' => $url], (string) $query['code'], $verifier, $params['resource'])
-            ->assertOk()->json();
+        // Обмен кода с client_assertion (private_key_jwt).
+        $tokens = $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientIdUrl,
+            'code' => $query['code'],
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+            'resource' => $params['resource'],
+            'client_assertion_type' => 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+            'client_assertion' => $clientAssertion,
+        ])->assertOk()->json();
         $this->assertNotEmpty($tokens['access_token']);
+        $this->assertNotEmpty($tokens['refresh_token']);
+    }
+
+    /**
+     * Сгенерировать RSA ключи, JWKS и client_assertion JWT для CIMD-клиента.
+     *
+     * @return array{0: string, 1: string, 2: string, 3: string, 4: string}
+     */
+    private function cimdPrivateKeyJwtCircuit(): array
+    {
+        $clientIdUrl = 'https://test-chatgpt.example/oauth/client.json';
+        $jwksUri = 'https://test-chatgpt.example/oauth/jwks.json';
+
+        $conf = ['config' => ini_get('openssl.cnf')];
+        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA] + $conf);
+        $this->assertTrue($key !== false);
+        $privateKeyPem = '';
+        $this->assertTrue(openssl_pkey_export($key, $privateKeyPem, null, $conf));
+        $publicKeyPem = openssl_pkey_get_details($key)['key'];
+        $this->assertIsString($publicKeyPem);
+
+        $kid = 'test-kid-' . Str::random(8);
+        $now = time();
+        $header = json_encode([
+            'alg' => 'RS256',
+            'kid' => $kid,
+            'typ' => 'JWT',
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $payload = json_encode([
+            'iss' => $clientIdUrl,
+            'sub' => $clientIdUrl,
+            'aud' => rtrim((string) config('app.url', ''), '/') . '/oauth/token',
+            'jti' => Str::ulid()->toBase32(),
+            'exp' => $now + 300,
+            'iat' => $now,
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+        $signed = self::base64urlEncode($header) . '.' . self::base64urlEncode($payload);
+        $signature = '';
+        $ok = openssl_sign($signed, $signature, $key, OPENSSL_ALGO_SHA256);
+        $this->assertTrue($ok);
+        $clientAssertion = $signed . '.' . self::base64urlEncode($signature);
+
+        return [$clientIdUrl, $jwksUri, $privateKeyPem, $publicKeyPem, $clientAssertion];
+    }
+
+    /**
+     * JWK-атрибуты из PEM-ключа.
+     */
+    private function jwkModulusFromPem(string $pem): string
+    {
+        $key = openssl_pkey_get_public($pem);
+        $this->assertIsResource($key);
+        $details = openssl_pkey_get_details($key);
+        $this->assertArrayHasKey('rsa', $details);
+
+        return self::base64urlEncode($details['rsa']['n']);
+    }
+
+    private function jwkExponentFromPem(string $pem): string
+    {
+        $key = openssl_pkey_get_public($pem);
+        $details = openssl_pkey_get_details($key);
+
+        return self::base64urlEncode($details['rsa']['e']);
+    }
+
+    private static function base64urlEncode(string $data): string
+    {
+        return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
     }
 
     public function test_lost_pending_session_is_not_reported_as_unknown_client(): void

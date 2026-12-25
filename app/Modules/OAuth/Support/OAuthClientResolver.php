@@ -60,6 +60,8 @@ final class OAuthClientResolver
 
         $document['_fetched_at'] = now()->timestamp;
 
+        $clientAuthMethod = self::resolveAuthMethod($document);
+
         return OAuthClient::query()->updateOrCreate(['client_id_hash' => $hash], [
             'public_id' => $client?->public_id ?? PublicId::generate(),
             'client_id' => $clientId,
@@ -69,7 +71,7 @@ final class OAuthClientResolver
             'redirect_uris' => array_values(array_map('strval', (array) ($document['redirect_uris'] ?? []))),
             'grant_types' => (array) ($document['grant_types'] ?? ['authorization_code']),
             'response_types' => (array) ($document['response_types'] ?? ['code']),
-            'token_endpoint_auth_method' => 'none',
+            'token_endpoint_auth_method' => $clientAuthMethod,
             'jwks_uri' => isset($document['jwks_uri']) ? (string) $document['jwks_uri'] : null,
             'metadata' => $document,
         ]);
@@ -249,17 +251,26 @@ final class OAuthClientResolver
         }
 
         // Совместимость заявленных методов аутентификации клиента с теми,
-        // что поддерживает сервер (для CIMD-клиентов обязателен `none`).
+        // что поддерживает сервер. Сервер поддерживает none и private_key_jwt.
+        // Документ обязан объявлять хотя бы один поддерживаемый метод.
         $methodsSupported = $document['token_endpoint_auth_methods_supported'] ?? null;
-        if (is_array($methodsSupported) && ! in_array('none', $methodsSupported, true)) {
+        $hasCompatible = false;
+        if (is_array($methodsSupported)) {
+            foreach ($methodsSupported as $m) {
+                if (self::serverSupports((string) $m)) {
+                    $hasCompatible = true;
+                    break;
+                }
+            }
+        }
+        if (! $hasCompatible) {
             self::audit($clientId, 'cimd.invalid_document', 'auth_method_incompatible');
 
             return null;
         }
         if (isset($document['token_endpoint_auth_method'])
             && is_string($document['token_endpoint_auth_method'])
-            && $document['token_endpoint_auth_method'] !== 'none'
-            && ! (is_array($methodsSupported) && in_array('none', $methodsSupported, true))) {
+            && ! self::serverSupports($document['token_endpoint_auth_method'])) {
             self::audit($clientId, 'cimd.invalid_document', 'auth_method_incompatible');
 
             return null;
@@ -287,6 +298,29 @@ final class OAuthClientResolver
         }
 
         return app(CimdNetworkPolicy::class)->addresses($host) !== [];
+    }
+
+    /**
+     * Определить метод аутентификации клиента из CIMD-документа.
+     * Возвращает один из поддерживаемых сервером методов, или 'none' если
+     * документ не заявляет явно.
+     */
+    private static function resolveAuthMethod(array $document): string
+    {
+        $claimed = $document['token_endpoint_auth_method'] ?? null;
+        if (is_string($claimed) && self::serverSupports($claimed)) {
+            return $claimed;
+        }
+
+        return 'none';
+    }
+
+    /**
+     * Сервер поддерживает ли метод аутентификации.
+     */
+    private static function serverSupports(string $method): bool
+    {
+        return in_array($method, [OAuthClientJwtAuthentication::METHOD, 'none', 'client_secret_post', 'client_secret_basic'], true);
     }
 
     /** В журнал уходит только хэш client_id и код ошибки — без URL и секретов. */

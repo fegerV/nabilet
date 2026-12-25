@@ -17,7 +17,9 @@ use Nabilet\Modules\OAuth\Support\OAuthAuthorizationService;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
 use Nabilet\Modules\OAuth\Support\OAuthScopeService;
+use Illuminate\Support\Facades\Log;
 use Nabilet\Core\Support\Sha256Hex;
+use Nabilet\Modules\OAuth\Support\OAuthClientJwtAuthentication;
 use Nabilet\Modules\OAuth\Support\OAuthTokenService;
 
 /**
@@ -29,6 +31,8 @@ use Nabilet\Modules\OAuth\Support\OAuthTokenService;
  */
 final class OAuthTokenController extends Controller
 {
+    private const METHOD_PRIVATE_KEY_JWT = 'private_key_jwt';
+
     public function issue(Request $request): JsonResponse
     {
         OAuthAuditService::record('token.request_received', null, null, [
@@ -68,7 +72,7 @@ final class OAuthTokenController extends Controller
             return $this->error('invalid_client', 'Unknown client.', 401);
         }
 
-        if (! $this->verifyClientSecret($request, $client)) {
+        if (! $this->verifyClientAuthentication($request, $client)) {
             OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
                 'grant_type' => $grant, 'error' => 'invalid_client',
             ], $request);
@@ -225,11 +229,38 @@ final class OAuthTokenController extends Controller
         return $this->noStore($issued);
     }
 
-    /** Проверка секрета клиента для client_secret_post / client_secret_basic. */
-    private function verifyClientSecret(Request $request, \Nabilet\Modules\OAuth\Models\OAuthClient $client): bool
+    /**
+     * Проверка аутентификации клиента: none, client_secret_post/basic,
+     * client_assertion (private_key_jwt).
+     */
+    private function verifyClientAuthentication(Request $request, \Nabilet\Modules\OAuth\Models\OAuthClient $client): bool
     {
         $method = (string) $client->token_endpoint_auth_method;
+
         if ($method === 'none') {
+            return true;
+        }
+
+        if ($method === self::METHOD_PRIVATE_KEY_JWT) {
+            $assertion = trim((string) $request->input('client_assertion', ''));
+            if ($assertion === '') {
+                return false;
+            }
+
+            $result = OAuthClientJwtAuthentication::verify(
+                $client,
+                $assertion,
+                rtrim((string) config('app.url', ''), '/') . '/oauth/token',
+            );
+
+            if (! $result['valid']) {
+                Log::debug('OAuth client_assertion rejected', [
+                    'client_id_hash' => $client->client_id_hash,
+                    'error'          => $result['error'] ?? 'unknown',
+                ]);
+                return false;
+            }
+
             return true;
         }
 
