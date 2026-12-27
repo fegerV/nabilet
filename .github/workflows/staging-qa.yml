@@ -264,7 +264,7 @@ jobs:
       # при создании организации, плюс сборка просроченных данных (аварийное
       # завершение, когда журнал не успел записаться). Реальные данные не трогает.
       - name: Verify synthetic QA data cleanup over SSH (including abnormal termination)
-        if: always() && inputs.cleanup_transport != 'api'
+        if: always() && inputs.cleanup_transport != 'api' && contains(fromJSON('["functional","regression"]'), inputs.mode)
         env:
           SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
           SSH_USER: ${{ secrets.STAGING_SSH_USER }}
@@ -322,7 +322,9 @@ jobs:
       # админский эндпоинт. Эндпоинт не принимает ни имени команды, ни
       # аргументов, ни пути — только штамп и окно времени.
       - name: Verify synthetic QA data cleanup over Admin API (no SSH)
-        if: always() && inputs.cleanup_transport == 'api'
+        # Только функциональные режимы создают синтетические организации;
+        # smoke/oauth/visual читают установленный стенд и данных не создают.
+        if: always() && inputs.cleanup_transport == 'api' && contains(fromJSON('["functional","regression"]'), inputs.mode)
         shell: bash
         run: |
           set -euo pipefail
