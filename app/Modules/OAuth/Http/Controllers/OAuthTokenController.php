@@ -7,18 +7,19 @@ namespace Nabilet\Modules\OAuth\Http\Controllers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\DB;
 use Nabilet\Modules\Core\Users\Models\User;
 use Nabilet\Modules\Core\Users\Support\StaffRole;
 use Nabilet\Modules\OAuth\Domain\OAuthScope;
 use Nabilet\Modules\OAuth\Domain\ResourceIdentifier;
 use Nabilet\Modules\OAuth\Models\OAuthAccessToken;
+use Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest;
 use Nabilet\Modules\OAuth\Support\OAuthAuditService;
 use Nabilet\Modules\OAuth\Support\OAuthAuthorizationService;
+use Nabilet\Modules\OAuth\Support\OAuthClientAuthenticator;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
 use Nabilet\Modules\OAuth\Support\OAuthScopeService;
-use Nabilet\Core\Support\Sha256Hex;
-use Nabilet\Modules\OAuth\Support\OAuthClientJwtAuthentication;
 use Nabilet\Modules\OAuth\Support\OAuthTokenService;
 
 /**
@@ -30,8 +31,6 @@ use Nabilet\Modules\OAuth\Support\OAuthTokenService;
  */
 final class OAuthTokenController extends Controller
 {
-    private const METHOD_PRIVATE_KEY_JWT = 'private_key_jwt';
-
     public function issue(Request $request): JsonResponse
     {
         $requestedGrant = (string) $request->input('grant_type', '');
@@ -54,17 +53,7 @@ final class OAuthTokenController extends Controller
             return $this->error('unsupported_grant_type', 'Only authorization_code and refresh_token are supported.');
         }
 
-        $clientId = trim((string) $request->input('client_id', ''));
-        if ($clientId === '') {
-            $header = (string) $request->header('Authorization', '');
-            if (str_starts_with($header, 'Basic ')) {
-                $decoded = base64_decode(substr($header, 6), true);
-                if (is_string($decoded) && str_contains($decoded, ':')) {
-                    [$user] = explode(':', $decoded, 2);
-                    $clientId = trim((string) $user);
-                }
-            }
-        }
+        $clientId = OAuthClientAuthenticator::clientIdFromRequest($request);
         $client = OAuthClientResolver::resolve($clientId);
         if ($client === null) {
             OAuthAuditService::record('token.exchange_failed', null, OAuthClientResolver::hash($clientId), [
@@ -74,7 +63,7 @@ final class OAuthTokenController extends Controller
             return $this->error('invalid_client', 'Unknown client.', 401);
         }
 
-        $auth = $this->verifyClientAuthentication($request, $client);
+        $auth = OAuthClientAuthenticator::verify($request, $client);
         if (! $auth['valid']) {
             // В журнал уходит только безопасный код этапа проверки клиента.
             // Сам client_assertion, подпись, ключи и секреты не логируются.
@@ -120,73 +109,103 @@ final class OAuthTokenController extends Controller
             return $this->error('invalid_request', 'code, code_verifier and redirect_uri are required.');
         }
 
-        $consumed = OAuthAuthorizationService::consumeCodeDetailed(
-            $code,
-            $client,
-            $redirectUri,
-            $verifier,
-            $audience,
-        );
-        $row = $consumed['row'];
-        if ($row === null) {
-            OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
+        // Погашение кода, проверка владельца и прав, выпуск токена и отметка
+        // транзакции согласия — одна транзакция БД. При сбое между шагами
+        // код не остаётся «сожжённым» без выданного токена.
+        /** @var array{error?: string, reason?: string, user_id?: int|null, scopes?: list<string>, issued?: array<string, mixed>} $outcome */
+        $outcome = DB::transaction(function () use ($code, $client, $redirectUri, $verifier, $audience): array {
+            $consumed = OAuthAuthorizationService::consumeCodeDetailed(
+                $code,
+                $client,
+                $redirectUri,
+                $verifier,
+                $audience,
+            );
+            $row = $consumed['row'];
+            if ($row === null) {
+                return ['error' => 'invalid_grant', 'reason' => $consumed['reason'], 'user_id' => null];
+            }
+
+            $userId = (int) $row->user_id;
+            /** @var User|null $user */
+            $user = User::query()->find($userId);
+            if ($user === null || ! StaffRole::isStaff($user)) {
+                return ['error' => 'invalid_grant', 'reason' => 'owner_not_staff', 'user_id' => null];
+            }
+
+            $scopes = OAuthScopeService::allowedFor($user, (array) $row->scopes);
+            if ($scopes === []) {
+                return ['error' => 'invalid_scope', 'reason' => 'no_permitted_scopes', 'user_id' => $userId];
+            }
+
+            $issued = OAuthTokenService::issue(
+                (string) $client->client_id_hash,
+                $userId,
+                $scopes,
+                $audience,
+            );
+
+            // Отметить транзакцию согласия как обменённую (если код привязан).
+            if ($row->request_nonce_hash !== null) {
+                /** @var OAuthAuthorizationRequest|null $tx */
+                $tx = OAuthAuthorizationRequest::query()
+                    ->where('nonce_hash', $row->request_nonce_hash)
+                    ->lockForUpdate()
+                    ->first();
+                if ($tx !== null && $tx->status === OAuthAuthorizationRequest::STATUS_CODE_ISSUED) {
+                    OAuthAuthorizationService::markExchanged($tx);
+                }
+            }
+
+            $client->forceFill(['last_used_at' => now()])->save();
+
+            return ['user_id' => $userId, 'scopes' => $scopes, 'issued' => $issued, 'reason' => 'ok'];
+        });
+
+        $error = $outcome['error'] ?? null;
+        if ($error !== null) {
+            $reason = (string) ($outcome['reason'] ?? 'unknown');
+            $validationPassed = ! in_array($reason, [
+                'unknown_code', 'code_already_used', 'code_expired',
+                'redirect_uri_mismatch', 'resource_mismatch', 'pkce_failed',
+            ], true);
+            if ($validationPassed) {
+                OAuthAuditService::record('token.validation_passed', $outcome['user_id'] ?? null, (string) $client->client_id_hash, [
+                    'grant_type' => 'authorization_code',
+                    'resource' => $audience,
+                    'http_status' => 200,
+                ], $request);
+            }
+            OAuthAuditService::record('token.exchange_failed', $error === 'invalid_scope' ? ($outcome['user_id'] ?? null) : null, (string) $client->client_id_hash, [
                 'grant_type' => 'authorization_code',
-                'error' => 'invalid_grant',
-                'reason' => $consumed['reason'],
+                'error' => $error,
+                'reason' => $reason,
                 'http_status' => 400,
             ], $request);
+
+            if ($error === 'invalid_scope') {
+                return $this->error('invalid_scope', 'No permitted scopes requested.');
+            }
+            if ($reason === 'owner_not_staff') {
+                return $this->error('invalid_grant', 'Token owner is no longer an administrator.');
+            }
 
             return $this->error('invalid_grant', 'Invalid, expired or replayed authorization code.');
         }
 
-        OAuthAuditService::record('token.validation_passed', (int) $row->user_id, (string) $client->client_id_hash, [
+        OAuthAuditService::record('token.validation_passed', (int) ($outcome['user_id'] ?? 0), (string) $client->client_id_hash, [
             'grant_type' => 'authorization_code',
             'resource' => $audience,
             'http_status' => 200,
         ], $request);
-
-        /** @var User|null $user */
-        $user = User::query()->find((int) $row->user_id);
-        if ($user === null || ! StaffRole::isStaff($user)) {
-            OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
-                'grant_type' => 'authorization_code', 'error' => 'invalid_grant', 'reason' => 'owner_not_staff', 'http_status' => 400,
-            ], $request);
-
-            return $this->error('invalid_grant', 'Token owner is no longer an administrator.');
-        }
-
-        $scopes = OAuthScopeService::allowedFor($user, (array) $row->scopes);
-        if ($scopes === []) {
-            OAuthAuditService::record('token.exchange_failed', (int) $row->user_id, (string) $client->client_id_hash, [
-                'grant_type' => 'authorization_code', 'error' => 'invalid_scope', 'reason' => 'no_permitted_scopes', 'http_status' => 400,
-            ], $request);
-
-            return $this->error('invalid_scope', 'No permitted scopes requested.');
-        }
-
-        $issued = OAuthTokenService::issue(
-            (string) $client->client_id_hash,
-            (int) $user->id,
-            $scopes,
-            $audience,
-        );
-
-        // Отметить транзакцию согласия как обменённую (если код привязан).
-        if ($row->request_nonce_hash !== null) {
-            $tx = \Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest::query()
-                ->where('nonce_hash', $row->request_nonce_hash)
-                ->first();
-            if ($tx !== null && $tx->status === \Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest::STATUS_CODE_ISSUED) {
-                OAuthAuthorizationService::markExchanged($tx);
-            }
-        }
-
-        $client->forceFill(['last_used_at' => now()])->save();
-        OAuthAuditService::record('token.issued', (int) $user->id, (string) $client->client_id_hash, [
-            'grant_type' => 'authorization_code', 'scopes' => implode(' ', $scopes), 'resource' => $audience, 'http_status' => 200,
+        OAuthAuditService::record('token.issued', (int) ($outcome['user_id'] ?? 0), (string) $client->client_id_hash, [
+            'grant_type' => 'authorization_code',
+            'scopes' => implode(' ', (array) ($outcome['scopes'] ?? [])),
+            'resource' => $audience,
+            'http_status' => 200,
         ], $request);
 
-        return $this->noStore($issued);
+        return $this->noStore((array) ($outcome['issued'] ?? []));
     }
 
     private function refresh(Request $request, \Nabilet\Modules\OAuth\Models\OAuthClient $client, string $audience): JsonResponse
@@ -251,62 +270,6 @@ final class OAuthTokenController extends Controller
         ], $request);
 
         return $this->noStore($issued);
-    }
-
-    /**
-     * Проверка аутентификации клиента: none, client_assertion
-     * (private_key_jwt), а также client_secret_post/basic для ранее
-     * зарегистрированных клиентов (новым DCR-клиентам секрет не выдаётся).
-     *
-     * @return array{valid: bool, error?: string}
-     */
-    private function verifyClientAuthentication(Request $request, \Nabilet\Modules\OAuth\Models\OAuthClient $client): array
-    {
-        $method = (string) $client->token_endpoint_auth_method;
-
-        if ($method === 'none') {
-            return ['valid' => true];
-        }
-
-        if ($method === self::METHOD_PRIVATE_KEY_JWT) {
-            $assertion = trim((string) $request->input('client_assertion', ''));
-            if ($assertion === '') {
-                return ['valid' => false, 'error' => 'client_assertion_missing'];
-            }
-
-            return OAuthClientJwtAuthentication::verify(
-                $client,
-                $assertion,
-                rtrim((string) config('app.url', ''), '/') . '/oauth/token',
-            );
-        }
-
-        $secret = '';
-        if ($method === 'client_secret_post') {
-            $secret = trim((string) $request->input('client_secret', ''));
-        } elseif ($method === 'client_secret_basic') {
-            $header = (string) $request->header('Authorization', '');
-            if (str_starts_with($header, 'Basic ')) {
-                $decoded = base64_decode(substr($header, 6), true);
-                if (is_string($decoded) && str_contains($decoded, ':')) {
-                    [$user, $pass] = explode(':', $decoded, 2);
-                    if (hash_equals((string) $user, (string) $client->client_id)) {
-                        $secret = (string) $pass;
-                    }
-                }
-            }
-        } else {
-            // Неподдерживаемый метод аутентификации — отклоняем.
-            return ['valid' => false, 'error' => 'unsupported_auth_method'];
-        }
-
-        if ($secret === '' || $client->client_secret_hash === null) {
-            return ['valid' => false, 'error' => 'invalid_client_secret'];
-        }
-
-        return hash_equals((string) $client->client_secret_hash, Sha256Hex::of($secret))
-            ? ['valid' => true]
-            : ['valid' => false, 'error' => 'invalid_client_secret'];
     }
 
     private function error(string $error, string $description, int $status = 400): JsonResponse

@@ -6,7 +6,6 @@ namespace Nabilet\Modules\OAuth\Support;
 
 use Nabilet\Core\Support\Sha256Hex;
 
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Nabilet\Modules\Core\Support\PublicId;
 use Nabilet\Modules\OAuth\Domain\RedirectUri;
@@ -167,96 +166,60 @@ final class OAuthClientResolver
      */
     private static function fetchCimdWithStage(string $clientId): array
     {
-        // Ручное следование редиректам: каждый адрес проверяется ДО запроса.
-        // Авто-redirect Guzzle пропустил бы приватный промежуточный хост.
-        $url = $clientId;
-        for ($hop = 0; $hop <= 3; $hop++) {
-            if (! self::urlIsSafe($url)) {
-                self::audit($clientId, 'cimd.unsafe_host', 'hop_' . $hop);
+        // Единый защищённый загрузчик: проверка HTTPS/публичного хоста,
+        // ручные редиректы, закрепление проверенного IP, лимит размера.
+        $result = OAuthRemoteJsonFetcher::fetchJson(
+            $clientId,
+            (int) config('oauth.cimd_max_bytes', 16384),
+            (int) config('oauth.cimd_timeout_seconds', 5),
+            'NABILET-OAuth-CIMD/1.0',
+        );
+        if (! $result['ok']) {
+            $error = $result['error'] ?? 'network_error';
+            if ($error === 'unsafe_host') {
+                self::audit($clientId, 'cimd.unsafe_host', 'unsafe_host');
 
                 return [null, 'unsafe_host'];
             }
-            try {
-                $host = trim((string) parse_url($url, PHP_URL_HOST), '[]');
-                $addresses = app(CimdNetworkPolicy::class)->addresses($host);
-                if ($addresses === [] || ! extension_loaded('curl')) {
-                    self::audit($clientId, 'cimd.unsafe_host', 'dns_or_pinned_transport_unavailable');
+            if ($error === 'dns_or_transport_unavailable') {
+                self::audit($clientId, 'cimd.unsafe_host', 'dns_or_pinned_transport_unavailable');
 
-                    return [null, 'dns_or_transport_unavailable'];
-                }
-                $address = $addresses[0];
-                $pinned = str_contains($address, ':') ? '[' . $address . ']' : $address;
-                $limit = (int) config('oauth.cimd_max_bytes', 16384);
-                $response = Http::withHeaders([
-                    'Accept' => 'application/json',
-                    'User-Agent' => 'NABILET-OAuth-CIMD/1.0',
-                ])
-                    ->withoutRedirecting()
-                    ->setHandler(new \GuzzleHttp\Handler\CurlHandler())
-                    ->withOptions([
-                        'proxy' => '',
-                        'decode_content' => false,
-                        'curl' => [CURLOPT_RESOLVE => [$host . ':443:' . $pinned]],
-                        'on_headers' => static function (\Psr\Http\Message\ResponseInterface $response) use ($limit): void {
-                            if ((int) $response->getHeaderLine('Content-Length') > $limit) {
-                                throw new \RuntimeException('CIMD response too large');
-                            }
-                        },
-                        'progress' => static function ($total, $downloaded) use ($limit): void {
-                            if ($total > $limit || $downloaded > $limit) {
-                                throw new \RuntimeException('CIMD response too large');
-                            }
-                        },
-                    ])
-                    ->timeout((int) config('oauth.cimd_timeout_seconds', 5))
-                    ->get($url);
-            } catch (\Throwable $e) {
-                self::audit($clientId, 'cimd.fetch_failed', 'network_error_hop_' . $hop);
+                return [null, 'dns_or_transport_unavailable'];
+            }
+            if ($error === 'unsafe_redirect') {
+                self::audit($clientId, 'cimd.unsafe_host', 'empty_redirect');
+
+                return [null, 'unsafe_redirect'];
+            }
+            if ($error === 'too_many_redirects') {
+                self::audit($clientId, 'cimd.fetch_failed', 'too_many_redirects');
+
+                return [null, 'too_many_redirects'];
+            }
+            if ($error === 'network_error') {
+                self::audit($clientId, 'cimd.fetch_failed', 'network_error');
                 Log::warning('OAuth CIMD: документ недоступен', [
-                    'host' => (string) (parse_url($url, PHP_URL_HOST) ?? ''),
+                    'host' => (string) (parse_url($clientId, PHP_URL_HOST) ?? ''),
                 ]);
 
                 return [null, 'network_error'];
             }
+            if ($error === 'too_large') {
+                self::audit($clientId, 'cimd.invalid_document', 'too_large');
 
-            $status = $response->status();
-            if ($status >= 300 && $status < 400 && $response->hasHeader('Location')) {
-                $next = trim((string) $response->header('Location'));
-                if ($next === '') {
-                    self::audit($clientId, 'cimd.unsafe_host', 'empty_redirect');
-
-                    return [null, 'unsafe_redirect'];
-                }
-                if ($hop >= 3) {
-                    self::audit($clientId, 'cimd.fetch_failed', 'too_many_redirects');
-
-                    return [null, 'too_many_redirects'];
-                }
-                $resolved = \GuzzleHttp\Psr7\UriResolver::resolve(
-                    new \GuzzleHttp\Psr7\Uri($url),
-                    new \GuzzleHttp\Psr7\Uri($next),
-                );
-                $url = (string) $resolved;
-                continue;
+                return [null, 'too_large'];
             }
-            break;
+            if ($error === 'invalid_json') {
+                self::audit($clientId, 'cimd.invalid_document', 'schema_mismatch');
+
+                return [null, 'schema_mismatch'];
+            }
+            self::audit($clientId, 'cimd.fetch_failed', $error);
+
+            return [null, $error];
         }
 
-        if (! $response->successful()) {
-            $status = $response->status();
-            self::audit($clientId, 'cimd.fetch_failed', 'http_' . $status);
-
-            return [null, 'http_' . $status];
-        }
-
-        $body = $response->body();
-        if (strlen($body) > (int) config('oauth.cimd_max_bytes', 16384)) {
-            self::audit($clientId, 'cimd.invalid_document', 'too_large');
-
-            return [null, 'too_large'];
-        }
-
-        $document = json_decode($body, true);
+        $document = $result['json'] ?? [];
         if (! is_array($document)
             || (string) ($document['client_id'] ?? '') !== $clientId
             || ! is_array($document['redirect_uris'] ?? null)

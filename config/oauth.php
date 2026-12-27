@@ -18,7 +18,7 @@ return [
     'cimd_enabled' => filter_var(env('NABILET_OAUTH_CIMD_ENABLED', true), FILTER_VALIDATE_BOOL),
     'dcr_enabled' => filter_var(env('NABILET_OAUTH_DCR_ENABLED', true), FILTER_VALIDATE_BOOL),
 
-    // CIMD требует публичного DNS и cURL с закреплением проверенного IP.
+    // CIMD и JWKS требуют публичного DNS и cURL с закреплением проверенного IP.
     // При недоступности безопасного транспорта используйте DCR/регистрацию клиента.
 
     // Короткоживущий access token. MCP-сессия не должна зависеть от
@@ -38,6 +38,11 @@ return [
     'cimd_cache_seconds' => max(60, min(86400, (int) env('NABILET_OAUTH_CIMD_CACHE', 3600))),
     'cimd_timeout_seconds' => max(2, min(15, (int) env('NABILET_OAUTH_CIMD_TIMEOUT', 5))),
     'cimd_max_bytes' => max(1024, min(65536, (int) env('NABILET_OAUTH_CIMD_MAX_BYTES', 16384))),
+
+    // JWKS клиента (private_key_jwt) загружается тем же защищённым
+    // загрузчиком, что и CIMD-документ: лимит размера и таймаут.
+    'jwks_timeout_seconds' => max(2, min(15, (int) env('NABILET_OAUTH_JWKS_TIMEOUT', 5))),
+    'jwks_max_bytes' => max(1024, min(262144, (int) env('NABILET_OAUTH_JWKS_MAX_BYTES', 65536))),
 
     'max_redirect_uris' => max(1, min(20, (int) env('NABILET_OAUTH_MAX_REDIRECT_URIS', 5))),
     // Меньше, чем поддерживается scopes, нельзя: ChatGPT запрашивает широкий

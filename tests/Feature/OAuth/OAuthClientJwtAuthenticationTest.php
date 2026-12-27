@@ -6,6 +6,7 @@ namespace Tests\Feature\OAuth;
 
 use Illuminate\Support\Facades\Http;
 use Nabilet\Modules\OAuth\Models\OAuthClient;
+use Nabilet\Modules\OAuth\Support\CimdNetworkPolicy;
 use Nabilet\Modules\OAuth\Support\OAuthClientJwtAuthentication;
 use Tests\TestCase;
 
@@ -18,7 +19,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
 {
     private const CLIENT_ID = 'https://chatgpt.test/oauth/client.json';
     private const JWKS_URI = 'https://chatgpt.test/oauth/jwks.json';
-    private const TOKEN_ENDPOINT = 'https://test.example/oauth/token';
+    private const ISSUER = 'https://test.example';
     private const KID = 'test-kid';
 
     /** @var array{private: \OpenSSLAsymmetricKey, public: string, n: string, e: string} */
@@ -28,6 +29,19 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
     {
         parent::setUp();
         cache()->flush();
+        // JWKS-загрузчик проверяет публичность хоста через DNS; в тестах
+        // сеть не используется.
+        $this->app->instance(CimdNetworkPolicy::class, new class extends CimdNetworkPolicy {
+            public function addresses(string $host): array
+            {
+                $host = strtolower(trim($host, '[]'));
+                if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+                    return parent::addresses($host);
+                }
+
+                return str_ends_with($host, '.invalid') ? [] : ['93.184.216.34'];
+            }
+        });
 
         $key = openssl_pkey_new([
             'private_key_bits' => 2048,
@@ -72,7 +86,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $this->assertSame($this->keys['n'], $importedDetails['rsa']['n']);
         $this->assertSame($this->keys['e'], $importedDetails['rsa']['e']);
 
-        $result = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::ISSUER);
         $this->assertTrue($result['valid'], (string) ($result['error'] ?? ''));
     }
 
@@ -82,7 +96,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
             'n' => self::base64urlEncode("\x00" . $this->keys['n']),
         ]);
 
-        $result = OAuthClientJwtAuthentication::verify($this->client(), $this->assertion(), self::TOKEN_ENDPOINT);
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $this->assertion(), self::ISSUER);
         $this->assertTrue($result['valid'], (string) ($result['error'] ?? ''));
     }
 
@@ -95,7 +109,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $signature[0] = chr(ord($signature[0]) ^ 0xff);
         $tampered = $parts[0] . '.' . $parts[1] . '.' . self::base64urlEncode($signature);
 
-        $result = OAuthClientJwtAuthentication::verify($this->client(), $tampered, self::TOKEN_ENDPOINT);
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $tampered, self::ISSUER);
         $this->assertFalse($result['valid']);
         $this->assertSame('invalid_signature', $result['error'] ?? null);
     }
@@ -107,7 +121,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $result = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion(['kid' => 'another-kid']),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($result['valid']);
         $this->assertSame('key_not_found', $result['error'] ?? null);
@@ -120,7 +134,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $result = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['exp' => time() - 120]),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($result['valid']);
         $this->assertSame('claims_expired', $result['error'] ?? null);
@@ -133,22 +147,39 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $result = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['aud' => 'https://other.example/oauth/token']),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($result['valid']);
         $this->assertSame('claims_aud_mismatch', $result['error'] ?? null);
     }
 
-    public function test_audience_array_containing_token_endpoint_is_accepted(): void
+    public function test_audience_is_issuer_only_and_token_endpoint_or_multiple_audiences_are_rejected(): void
     {
         $this->fakeJwks();
 
-        $result = OAuthClientJwtAuthentication::verify(
+        // RFC 10070: аудитория — issuer, а не URL token endpoint.
+        $tokenEndpoint = OAuthClientJwtAuthentication::verify(
             $this->client(),
-            $this->assertion([], ['aud' => ['https://other.example', self::TOKEN_ENDPOINT]]),
-            self::TOKEN_ENDPOINT,
+            $this->assertion([], ['aud' => self::ISSUER . '/oauth/token']),
+            self::ISSUER,
         );
-        $this->assertTrue($result['valid'], (string) ($result['error'] ?? ''));
+        $this->assertFalse($tokenEndpoint['valid']);
+        $this->assertSame('claims_aud_mismatch', $tokenEndpoint['error'] ?? null);
+
+        $multiple = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['aud' => ['https://other.example', self::ISSUER]]),
+            self::ISSUER,
+        );
+        $this->assertFalse($multiple['valid']);
+        $this->assertSame('claims_aud_mismatch', $multiple['error'] ?? null);
+
+        $single = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['aud' => [self::ISSUER]]),
+            self::ISSUER,
+        );
+        $this->assertTrue($single['valid'], (string) ($single['error'] ?? ''));
     }
 
     public function test_wrong_issuer_and_subject_are_rejected(): void
@@ -158,7 +189,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $iss = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['iss' => 'https://evil.example/client.json']),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($iss['valid']);
         $this->assertSame('claims_iss_mismatch', $iss['error'] ?? null);
@@ -166,7 +197,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $sub = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['sub' => 'https://evil.example/client.json']),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($sub['valid']);
         $this->assertSame('claims_sub_mismatch', $sub['error'] ?? null);
@@ -179,7 +210,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $result = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion(['alg' => 'HS256']),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($result['valid']);
         $this->assertSame('unsupported_alg', $result['error'] ?? null);
@@ -192,7 +223,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $noJti = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['jti' => null]),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($noJti['valid']);
         $this->assertSame('claims_jti_missing', $noJti['error'] ?? null);
@@ -200,7 +231,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $future = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['iat' => time() + 600]),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($future['valid']);
         $this->assertSame('claims_iat_future', $future['error'] ?? null);
@@ -211,10 +242,10 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $this->fakeJwks();
         $assertion = $this->assertion();
 
-        $first = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $first = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::ISSUER);
         $this->assertTrue($first['valid'], (string) ($first['error'] ?? ''));
 
-        $second = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $second = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::ISSUER);
         $this->assertFalse($second['valid']);
         $this->assertSame('replayed_jti', $second['error'] ?? null);
     }
@@ -226,10 +257,10 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $parts = explode('.', $assertion);
         $bad = $parts[0] . '.' . $parts[1] . '.' . self::base64urlEncode(str_repeat("\x01", 256));
 
-        $rejected = OAuthClientJwtAuthentication::verify($this->client(), $bad, self::TOKEN_ENDPOINT);
+        $rejected = OAuthClientJwtAuthentication::verify($this->client(), $bad, self::ISSUER);
         $this->assertFalse($rejected['valid']);
 
-        $valid = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $valid = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::ISSUER);
         $this->assertTrue($valid['valid'], (string) ($valid['error'] ?? ''));
     }
 
@@ -237,7 +268,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
     {
         Http::fake([self::JWKS_URI => Http::response('unavailable', 503)]);
 
-        $result = OAuthClientJwtAuthentication::verify($this->client(), $this->assertion(), self::TOKEN_ENDPOINT);
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $this->assertion(), self::ISSUER);
         $this->assertFalse($result['valid']);
         $this->assertSame('jwks_unavailable', $result['error'] ?? null);
     }
@@ -247,7 +278,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $result = OAuthClientJwtAuthentication::verify(
             $this->client(''),
             $this->assertion(),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($result['valid']);
         $this->assertSame('jwks_uri_missing', $result['error'] ?? null);
@@ -260,10 +291,26 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $result = OAuthClientJwtAuthentication::verify(
             $this->client('http://chatgpt.test/oauth/jwks.json'),
             $this->assertion(),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($result['valid']);
         $this->assertSame('jwks_uri_unsafe', $result['error'] ?? null);
+        Http::assertNothingSent();
+    }
+
+    public function test_jwks_uri_on_private_or_unresolvable_host_is_rejected_without_network_call(): void
+    {
+        Http::fake();
+
+        foreach (['https://127.0.0.1/jwks.json', 'https://169.254.169.254/jwks.json', 'https://unresolvable.invalid/jwks.json'] as $uri) {
+            $result = OAuthClientJwtAuthentication::verify(
+                $this->client($uri),
+                $this->assertion(),
+                self::ISSUER,
+            );
+            $this->assertFalse($result['valid'], $uri);
+            $this->assertSame('jwks_uri_unsafe', $result['error'] ?? null, $uri);
+        }
         Http::assertNothingSent();
     }
 
@@ -278,7 +325,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         // ложный invalid_signature — проверяем ровно исходные сегменты.
         $headerJson = "{\n  \"typ\": \"JWT\", \"alg\": \"RS256\", \"kid\": \"test-kid\"\n}";
         $payloadJson = '{"iss":' . json_encode(self::CLIENT_ID, JSON_UNESCAPED_SLASHES) . ','
-            . '"aud":' . json_encode(self::TOKEN_ENDPOINT) . ','
+            . '"aud":' . json_encode(self::ISSUER) . ','
             . '"exp":' . ($now + 300) . ','
             . '"sub":' . json_encode(self::CLIENT_ID, JSON_UNESCAPED_SLASHES) . ','
             . '"jti":"nonstandard-json-jti",'
@@ -288,7 +335,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $this->assertTrue(openssl_sign($signed, $signature, $this->keys['private'], OPENSSL_ALGO_SHA256));
         $assertion = $signed . '.' . self::base64urlEncode($signature);
 
-        $result = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::ISSUER);
         $this->assertTrue($result['valid'], (string) ($result['error'] ?? ''));
     }
 
@@ -309,7 +356,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
             'e' => self::base64urlEncode($otherDetails['rsa']['e']),
         ]);
 
-        $result = OAuthClientJwtAuthentication::verify($this->client(), $this->assertion(), self::TOKEN_ENDPOINT);
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $this->assertion(), self::ISSUER);
         $this->assertFalse($result['valid']);
         $this->assertSame('invalid_signature', $result['error'] ?? null);
     }
@@ -327,7 +374,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
             $header . '.' . $payload . '.' . str_replace('-', '+', $signature),
             ' ' . $header . '.' . $payload . '.' . $signature,
         ] as $malformed) {
-            $result = OAuthClientJwtAuthentication::verify($this->client(), $malformed, self::TOKEN_ENDPOINT);
+            $result = OAuthClientJwtAuthentication::verify($this->client(), $malformed, self::ISSUER);
             $this->assertFalse($result['valid'], 'Должен быть отклонён: ' . substr($malformed, 0, 24));
             $this->assertSame('invalid_token', $result['error'] ?? null);
         }
@@ -341,7 +388,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $nbf = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['nbf' => $future]),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($nbf['valid']);
         $this->assertSame('claims_nbf_future', $nbf['error'] ?? null);
@@ -349,7 +396,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $iat = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['iat' => $future]),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($iat['valid']);
         $this->assertSame('claims_iat_future', $iat['error'] ?? null);
@@ -362,7 +409,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $tooLong = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['exp' => time() + 7200]),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($tooLong['valid']);
         $this->assertSame('claims_exp_too_long', $tooLong['error'] ?? null);
@@ -370,7 +417,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $missing = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion([], ['exp' => null]),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($missing['valid']);
         $this->assertSame('claims_exp_missing', $missing['error'] ?? null);
@@ -383,7 +430,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $result = OAuthClientJwtAuthentication::verify(
             $this->client(),
             $this->assertion(['crit' => ['b64'], 'b64' => false]),
-            self::TOKEN_ENDPOINT,
+            self::ISSUER,
         );
         $this->assertFalse($result['valid']);
         $this->assertSame('unsupported_crit', $result['error'] ?? null);
@@ -456,7 +503,7 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $payload = [
             'iss' => self::CLIENT_ID,
             'sub' => self::CLIENT_ID,
-            'aud' => self::TOKEN_ENDPOINT,
+            'aud' => self::ISSUER,
             'jti' => bin2hex(random_bytes(16)),
             'iat' => $now,
             'exp' => $now + 300,

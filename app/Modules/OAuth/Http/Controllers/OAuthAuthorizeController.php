@@ -207,13 +207,23 @@ final class OAuthAuthorizeController extends Controller
         }
 
         if ($request->input('decision') !== 'approve') {
-            OAuthAuthorizationService::denyRequest($tx);
-            OAuthAuditService::record('authorize.denied', (int) $subject->id, (string) $client->client_id_hash, [
-                'result' => 'access_denied',
-                'transaction_id' => self::transactionId($nonce),
-            ], $request);
+            $result = OAuthAuthorizationService::denyRequest($tx);
+            $outcome = $result['outcome'];
+            if ($outcome === 'denied') {
+                OAuthAuditService::record('authorize.denied', (int) $subject->id, (string) $client->client_id_hash, [
+                    'result' => 'access_denied',
+                    'transaction_id' => self::transactionId($nonce),
+                ], $request);
 
-            return $this->redirectError(self::paramsFromRequest($tx), 'access_denied', 'Access denied by the user.');
+                return $this->redirectError(self::paramsFromRequest($tx), 'access_denied', 'Access denied by the user.');
+            }
+            // Параллельный approve уже выпустил код или транзакция уже
+            // завершена: нельзя отправлять клиенту ложный access_denied.
+            if ($result['request'] !== null) {
+                return $this->completedPage($result['request']);
+            }
+
+            return $this->lostRequest($request, $nonce, null);
         }
 
         // Повторная проверка потолка прав на шаге подтверждения.

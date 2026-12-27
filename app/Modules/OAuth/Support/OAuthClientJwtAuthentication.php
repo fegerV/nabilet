@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\OAuth\Support;
 
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Nabilet\Core\Support\Sha256Hex;
 use Nabilet\Modules\OAuth\Models\OAuthClient;
@@ -13,8 +12,9 @@ use Nabilet\Modules\OAuth\Models\OAuthClient;
  * Проверка client_assertion JWT (private_key_jwt) для CIMD-клиентов.
  *
  * JWT проверяется по JWKS из документа клиента (RFC 7523, RFC 8725):
- *   alg = RS256, iss = sub = client_id, aud = URL token endpoint,
- *   exp не истёк и не дальше 1 часа, nbf/iat не в будущем, jti одноразовый.
+ *   alg = RS256, iss = sub = client_id, aud = issuer сервера авторизации
+ *   (RFC 10070, единственная аудитория), exp не истёк и не дальше 1 часа,
+ *   nbf/iat не в будущем, jti одноразовый.
  * Подпись проверяется публичным ключом из JWKS (n, e → SubjectPublicKeyInfo).
  *
  * Каждый отказ возвращает машинный код причины (`error`), пригодный для
@@ -34,7 +34,7 @@ final class OAuthClientJwtAuthentication
     /**
      * @return array{valid: bool, error?: string}
      */
-    public static function verify(OAuthClient $client, string $assertion, string $tokenEndpointUrl): array
+    public static function verify(OAuthClient $client, string $assertion, string $issuer): array
     {
         if ($client->token_endpoint_auth_method !== self::METHOD) {
             return self::reject('client_assertion_not_expected');
@@ -44,7 +44,7 @@ final class OAuthClientJwtAuthentication
         if ($jwksUri === '') {
             return self::reject('jwks_uri_missing');
         }
-        if (! self::isHttpsUrl($jwksUri)) {
+        if (! OAuthRemoteJsonFetcher::isSafeHttpsUrl($jwksUri)) {
             return self::reject('jwks_uri_unsafe');
         }
 
@@ -69,9 +69,15 @@ final class OAuthClientJwtAuthentication
         }
 
         $now = time();
-        $claimError = self::claimError($payload, (string) $client->client_id, $tokenEndpointUrl, $now);
+        $claimError = self::claimError($payload, (string) $client->client_id, $issuer, $now);
         if ($claimError !== null) {
             return self::reject($claimError);
+        }
+
+        // JWKS-адрес тоже сетевой: до запроса проверяем публичность хоста,
+        // как для CIMD-документа (защита от SSRF).
+        if (! OAuthRemoteJsonFetcher::isPublicHttpsUrl($jwksUri)) {
+            return self::reject('jwks_uri_unsafe');
         }
 
         $jwks = self::jwksFromUri($jwksUri);
@@ -182,21 +188,6 @@ final class OAuthClientJwtAuthentication
         ];
     }
 
-    private static function isHttpsUrl(string $url): bool
-    {
-        $parts = parse_url($url);
-        if (! is_array($parts)
-            || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
-            || empty($parts['host'])
-            || isset($parts['fragment'])
-            || isset($parts['user'])
-            || isset($parts['pass'])) {
-            return false;
-        }
-
-        return true;
-    }
-
     private static function base64urlDecode(string $data): string
     {
         // RFC 7515: base64url без padding и посторонних символов. Строгая
@@ -222,7 +213,7 @@ final class OAuthClientJwtAuthentication
      *
      * @param array<string, mixed> $payload
      */
-    private static function claimError(array $payload, string $clientId, string $tokenEndpointUrl, int $now): ?string
+    private static function claimError(array $payload, string $clientId, string $issuer, int $now): ?string
     {
         if (($payload['iss'] ?? null) !== $clientId) {
             return 'claims_iss_mismatch';
@@ -231,10 +222,12 @@ final class OAuthClientJwtAuthentication
             return 'claims_sub_mismatch';
         }
 
+        // RFC 10070: audience — идентификатор issuer сервера авторизации.
+        // Допускается строка issuer или массив ровно из одного issuer;
+        // token endpoint и несколько аудиторий отклоняются.
         $aud = $payload['aud'] ?? null;
-        $audOk = is_string($aud)
-            ? $aud === $tokenEndpointUrl
-            : (is_array($aud) && in_array($tokenEndpointUrl, $aud, true));
+        $audOk = $aud === $issuer
+            || (is_array($aud) && array_is_list($aud) && count($aud) === 1 && $aud[0] === $issuer);
         if (! $audOk) {
             return 'claims_aud_mismatch';
         }
@@ -387,7 +380,8 @@ final class OAuthClientJwtAuthentication
     }
 
     /**
-     * Загрузить JWKS из кеша или сети. Возвращает массив документа.
+     * Загрузить JWKS из кеша или сети через единый защищённый загрузчик
+     * (те же SSRF-проверки, закрепление IP и лимиты, что у CIMD).
      *
      * @return array<string, mixed>
      */
@@ -401,32 +395,30 @@ final class OAuthClientJwtAuthentication
             return $cached;
         }
 
-        try {
-            $response = Http::timeout(5)->get($jwksUri);
-            if (! $response->successful()) {
-                Log::warning('OAuth JWKS fetch failed', [
-                    'status' => $response->status(),
-                ]);
-                return [];
-            }
-
-            $jwks = $response->json();
-            if (! is_array($jwks) || empty($jwks['keys'] ?? null)) {
-                Log::warning('OAuth invalid JWKS document', [
-                    'status' => $response->status(),
-                ]);
-                return [];
-            }
-
-            /** @var array<string, mixed> $jwks */
-            cache()->put($cacheKey, $jwks, 3600);
-
-            return $jwks;
-        } catch (\Throwable $e) {
-            Log::warning('OAuth JWKS network error', [
-                'error' => get_class($e),
+        $result = OAuthRemoteJsonFetcher::fetchJson(
+            $jwksUri,
+            (int) config('oauth.jwks_max_bytes', 65536),
+            (int) config('oauth.jwks_timeout_seconds', 5),
+            'NABILET-OAuth-JWKS/1.0',
+        );
+        if (! $result['ok']) {
+            Log::warning('OAuth JWKS fetch failed', [
+                'error' => $result['error'] ?? 'unknown',
             ]);
+
             return [];
         }
+
+        $jwks = $result['json'] ?? [];
+        if (! is_array($jwks['keys'] ?? null) || $jwks['keys'] === []) {
+            Log::warning('OAuth invalid JWKS document');
+
+            return [];
+        }
+
+        /** @var array<string, mixed> $jwks */
+        cache()->put($cacheKey, $jwks, 3600);
+
+        return $jwks;
     }
 }

@@ -137,8 +137,12 @@ final class OAuthTokenService
         });
     }
 
-    /** Отзыв одного токена или всей его grant'. */
-    public static function revoke(string $token): bool
+    /**
+     * Отзыв одного токена или всей его grant'. Если передан clientIdHash,
+     * отзывается только токен, принадлежащий этому клиенту (RFC 7009).
+     * Неизвестный или чужой токен — успешный no-op без раскрытия.
+     */
+    public static function revoke(string $token, ?string $clientIdHash = null): bool
     {
         if (self::isRefreshToken($token)) {
             $hash = self::hash($token);
@@ -148,11 +152,15 @@ final class OAuthTokenService
             return false;
         }
 
+        $query = OAuthAccessToken::query()->where(function ($q) use ($hash): void {
+            $q->where('token_hash', $hash)->orWhere('refresh_token_hash', $hash);
+        });
+        if ($clientIdHash !== null) {
+            $query->where('client_id_hash', $clientIdHash);
+        }
+
         /** @var OAuthAccessToken|null $row */
-        $row = OAuthAccessToken::query()
-            ->where('token_hash', $hash)
-            ->orWhere('refresh_token_hash', $hash)
-            ->first();
+        $row = $query->first();
 
         if ($row === null) {
             // RFC 7009: отзыв неизвестного токена — успешный no-op.

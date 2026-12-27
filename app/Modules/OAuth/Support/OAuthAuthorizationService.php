@@ -333,29 +333,43 @@ final class OAuthAuthorizationService
         });
     }
 
-    public static function denyRequest(OAuthAuthorizationRequest $request): void
+    /**
+     * Атомарно отклонить транзакцию под блокировкой строки.
+     *
+     * Возвращает фактический исход: denied — отказ применён; already_denied,
+     * code_issued, exchanged, expired — состояние уже было терминальным
+     * (например, параллельный approve успел выпустить код); missing — строки нет.
+     *
+     * @return array{outcome: string, request: OAuthAuthorizationRequest|null}
+     */
+    public static function denyRequest(OAuthAuthorizationRequest $request): array
     {
-        DB::transaction(function () use ($request): void {
+        return DB::transaction(function () use ($request): array {
             /** @var OAuthAuthorizationRequest|null $locked */
             $locked = OAuthAuthorizationRequest::query()
                 ->where('id', $request->id)
                 ->lockForUpdate()
                 ->first();
             if ($locked === null) {
-                return;
+                return ['outcome' => 'missing', 'request' => null];
             }
-            if (in_array($locked->status, [
-                OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
-                OAuthAuthorizationRequest::STATUS_EXCHANGED,
-                OAuthAuthorizationRequest::STATUS_DENIED,
-                OAuthAuthorizationRequest::STATUS_EXPIRED,
-            ], true)) {
-                return;
+            $status = (string) $locked->status;
+            if ($status === OAuthAuthorizationRequest::STATUS_CODE_ISSUED
+                || $status === OAuthAuthorizationRequest::STATUS_EXCHANGED) {
+                return ['outcome' => 'code_issued', 'request' => $locked];
+            }
+            if ($status === OAuthAuthorizationRequest::STATUS_DENIED) {
+                return ['outcome' => 'already_denied', 'request' => $locked];
+            }
+            if ($status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
+                return ['outcome' => 'expired', 'request' => $locked];
             }
             $locked->forceFill([
                 'status' => OAuthAuthorizationRequest::STATUS_DENIED,
                 'updated_at' => now(),
             ])->save();
+
+            return ['outcome' => 'denied', 'request' => $locked];
         });
     }
 

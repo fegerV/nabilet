@@ -174,7 +174,7 @@ final class OAuthFlowTest extends TestCase
         $payload = json_encode([
             'iss' => $clientIdUrl,
             'sub' => $clientIdUrl,
-            'aud' => rtrim((string) config('app.url', ''), '/') . '/oauth/token',
+            'aud' => OAuthIssuer::issuer(),
             'jti' => Str::ulid()->toBase32(),
             'exp' => $now + 300,
             'iat' => $now,
@@ -384,6 +384,40 @@ final class OAuthFlowTest extends TestCase
         parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
         $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
 
+        $this->postJson('/oauth/revoke', [
+            'token' => $tokens['access_token'],
+            'client_id' => $client['client_id'],
+        ])->assertOk();
+
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $this->mcp($tokens['access_token'], 'tools/list', [])->assertStatus(401);
+    }
+
+    public function test_revoke_requires_client_authentication_and_token_ownership(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        [$nonce, $params] = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce, $params);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $tokens = $this->exchange($client, (string) $query['code'], $verifier, $params['resource'])->assertOk()->json();
+
+        // Без client_id и без аутентификации отзыв отклоняется.
+        $this->postJson('/oauth/revoke', [
+            'token' => $tokens['access_token'],
+        ])->assertStatus(401)->assertJsonPath('error', 'invalid_client');
+
+        // Другой клиент не может отозвать чужой токен: 200 no-op, токен жив.
+        $other = $this->newClient()[0];
+        $this->postJson('/oauth/revoke', [
+            'token' => $tokens['access_token'],
+            'client_id' => $other['client_id'],
+        ])->assertOk();
+
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $this->mcp($tokens['access_token'], 'tools/list', [])->assertOk();
+
+        // Владелец отзывает токен — после этого MCP его не принимает.
         $this->postJson('/oauth/revoke', [
             'token' => $tokens['access_token'],
             'client_id' => $client['client_id'],
