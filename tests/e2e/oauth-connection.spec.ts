@@ -66,18 +66,6 @@ test.describe('oauth connection', () => {
     const { verifier, challenge } = pkce()
     const authorizeUrl = `${baseUrl}/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}&scope=mcp:read+offline_access&state=${encodeURIComponent(nonceState)}`
 
-    // The callback goes to ChatGPT, which is outside the test stand. Intercept
-    // the navigation but only AFTER the browser really follows the redirect
-    // from the consent form (Chrome enforces CSP form-action on that redirect).
-    let callbackUrl = ''
-    await page.route('https://chatgpt.com/connector_platform_oauth_redirect**', async (route) => {
-      callbackUrl = route.request().url()
-      await route.fulfill({
-        status: 200,
-        contentType: 'text/html; charset=utf-8',
-        body: '<!doctype html><html><body>ChatGPT OAuth callback</body></html>',
-      })
-    })
     const cspErrors: string[] = []
     page.on('console', (msg) => {
       if (msg.type() === 'error' && /Content Security Policy|form-action/i.test(msg.text())) {
@@ -109,16 +97,28 @@ test.describe('oauth connection', () => {
     // 3. Real click in Chrome on the HTML consent form. The browser must
     // follow the 303 redirect to the ChatGPT callback (this is the regression
     // that used to fail silently under CSP `form-action 'self'`).
-    await page.getByRole('button', { name: 'Разрешить' }).click()
-    await expect.poll(() => callbackUrl, { timeout: 15_000 }).not.toBe('')
-    expect(cspErrors).toEqual([])
-
-    const redirectUrl = new URL(callbackUrl)
+    //
+    // Playwright does not run route handlers for the target of a redirect
+    // (redirected requests are continued without a route), so listen to the
+    // real network events: the 303 response with Location, then the browser
+    // navigation to that exact callback URL.
+    const [approveResponse, callbackRequest] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/oauth/authorize') && r.request().method() === 'POST'),
+      page.waitForRequest((r) => r.isNavigationRequest() && r.url().startsWith(`${redirectUri}?`), { timeout: 15_000 }),
+      page.getByRole('button', { name: 'Разрешить' }).click(),
+    ])
+    expect(approveResponse.status()).toBe(303)
+    const location = approveResponse.headers()['location'] ?? ''
+    const redirectUrl = new URL(location)
     expect(redirectUrl.origin + redirectUrl.pathname).toBe(redirectUri)
     expect(redirectUrl.searchParams.get('state')).toBe(nonceState)
     expect(redirectUrl.searchParams.get('iss')).toBe(baseUrl)
     const code = redirectUrl.searchParams.get('code')
     expect(code).toBeTruthy()
+
+    // The browser really followed the 303 to the callback and CSP did not block it.
+    expect(callbackRequest.url()).toBe(location)
+    expect(cspErrors).toEqual([])
 
     // 4. Code exchange. ChatGPT omits `resource` on exchange; audience comes
     // from the authorization code.
