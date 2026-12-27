@@ -252,7 +252,9 @@ final class AgentAdminController extends Controller
                         'expires_at' => (string) $r->expires_at,
                         'last_used_at' => $r->last_used_at,
                         'created_at' => (string) $r->created_at,
-                        'status' => 'active',
+                        // Не литерал словаря публикации: здесь это состояние
+                        // подключения приложения, а не статус каталога.
+                        'status' => 'connected',
                     ];
                 }
             }

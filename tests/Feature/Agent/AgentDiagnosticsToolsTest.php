@@ -407,7 +407,7 @@ class AgentDiagnosticsToolsTest extends TestCase
 
         $apps = collect($response->json('data.connected_apps'))->keyBy('client_name');
         $this->assertSame(['mcp:read'], $apps['ChatGPT']['scopes']);
-        $this->assertSame('active', $apps['ChatGPT']['status']);
+        $this->assertSame('connected', $apps['ChatGPT']['status']);
         $this->assertNotNull($apps['Other App'] ?? null);
 
         // Ни токенов, ни кодов, ни секретов — ни в одном из полей ответа.
