@@ -6,6 +6,7 @@ namespace Nabilet\Modules\OAuth\Support;
 
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Nabilet\Core\Support\Sha256Hex;
 use Nabilet\Modules\OAuth\Models\OAuthClient;
 
 /**
@@ -122,7 +123,7 @@ final class OAuthClientJwtAuthentication
         }
 
         $ttl = max(60, $exp - $now + self::CLOCK_SKEW);
-        $key = 'oauth_client_assertion_jti_' . hash('sha256', (string) $client->client_id_hash . "\0" . $jti);
+        $key = 'oauth_client_assertion_jti_' . Sha256Hex::of((string) $client->client_id_hash . "\0" . $jti);
 
         return (bool) cache()->add($key, 1, $ttl);
     }

@@ -118,7 +118,7 @@ final class OAuthFlowTest extends TestCase
         Http::assertSentCount(1); // Только CIMD-документ; JWKS запрашивается позже при обмене токена
 
         $verifier = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
-        [$nonce, $params] = $this->startAuthorization(['client_id' => $clientIdUrl], Pkce::challenge($verifier), 'mcp:read');
+        [$nonce, $params] = $this->startAuthorization(['client_id' => $clientIdUrl], Pkce::challenge($verifier), 'mcp:read offline_access');
         $this->login($nonce);
         $location = $this->approve($nonce, $params);
         parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
