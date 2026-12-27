@@ -35,7 +35,7 @@ final class OAuthClientAuthenticator
     }
 
     /**
-     * @return array{valid: bool, error?: string}
+     * @return array{valid: bool, reason?: string}
      */
     public static function verify(Request $request, OAuthClient $client): array
     {
@@ -48,7 +48,7 @@ final class OAuthClientAuthenticator
         if ($method === OAuthClientJwtAuthentication::METHOD) {
             $assertion = trim((string) $request->input('client_assertion', ''));
             if ($assertion === '') {
-                return ['valid' => false, 'error' => 'client_assertion_missing'];
+                return ['valid' => false, 'reason' => 'client_assertion_missing'];
             }
 
             // RFC 10070: единственная аудитория client_assertion — issuer
@@ -76,15 +76,15 @@ final class OAuthClientAuthenticator
             }
         } else {
             // Неподдерживаемый метод аутентификации — отклоняем.
-            return ['valid' => false, 'error' => 'unsupported_auth_method'];
+            return ['valid' => false, 'reason' => 'unsupported_auth_method'];
         }
 
         if ($secret === '' || $client->client_secret_hash === null) {
-            return ['valid' => false, 'error' => 'invalid_client_secret'];
+            return ['valid' => false, 'reason' => 'invalid_client_secret'];
         }
 
         return hash_equals((string) $client->client_secret_hash, Sha256Hex::of($secret))
             ? ['valid' => true]
-            : ['valid' => false, 'error' => 'invalid_client_secret'];
+            : ['valid' => false, 'reason' => 'invalid_client_secret'];
     }
 }

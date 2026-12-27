@@ -9,8 +9,16 @@ import { defineConfig, devices } from '@playwright/test'
  *   - тесты лежат в tests/e2e/staging и НЕ подхватываются hosting-e2e;
  *   - пишет машиночитаемый qa-report.json (id, commit, url, expected, actual,
  *     screenshot, trace) через собственный репортёр.
+ *
+ * БЕЗОПАСНОСТЬ АРТЕФАКТОВ: авторизованные staging-сценарии работают с
+ * реальными токенами, кодами и cookie. Поэтому несанифицированные trace,
+ * скриншоты при падении и видео по умолчанию ОТКЛЮЧЕНЫ. Диагностика остаётся
+ * в qa-report.json (этап, HTTP-статус, безопасная причина). Включать
+ * несанифицированные артефакты можно только явным флагом для локальной
+ * отладки неавторизованных сценариев.
  */
 const baseURL = process.env.QA_BASE_URL || process.env.STAGING_URL || ''
+const unsafeArtifacts = process.env.QA_ALLOW_UNSAFE_ARTIFACTS === '1'
 
 export default defineConfig({
   testDir: './tests/e2e/staging',
@@ -33,8 +41,8 @@ export default defineConfig({
     actionTimeout: 20_000,
     navigationTimeout: 30_000,
     launchOptions: { args: ['--no-sandbox', '--disable-dev-shm-usage'] },
-    trace: 'retain-on-failure',
-    screenshot: 'only-on-failure',
+    trace: unsafeArtifacts ? 'retain-on-failure' : 'off',
+    screenshot: unsafeArtifacts ? 'only-on-failure' : 'off',
     video: 'off',
     ...devices['Desktop Chrome'],
   },

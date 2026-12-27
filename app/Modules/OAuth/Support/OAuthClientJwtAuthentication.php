@@ -32,7 +32,7 @@ final class OAuthClientJwtAuthentication
     private const MAX_ASSERTION_LIFETIME = 3600;
 
     /**
-     * @return array{valid: bool, error?: string}
+     * @return array{valid: bool, reason?: string}
      */
     public static function verify(OAuthClient $client, string $assertion, string $issuer): array
     {
@@ -92,6 +92,15 @@ final class OAuthClientJwtAuthentication
 
         $publicKeyPem = self::publicKeyPemFromJwks($jwks, $kid);
         if ($publicKeyPem === null) {
+            // Ротация JWKS: новый kid может появиться до истечения кеша.
+            // Перезагружаем документ один раз в обход кеша и ищем ключ снова.
+            $jwks = self::jwksFromUri($jwksUri, true);
+            if ($jwks === []) {
+                return self::reject('jwks_unavailable');
+            }
+            $publicKeyPem = self::publicKeyPemFromJwks($jwks, $kid);
+        }
+        if ($publicKeyPem === null) {
             return self::reject('key_not_found');
         }
 
@@ -123,13 +132,13 @@ final class OAuthClientJwtAuthentication
     }
 
     /**
-     * @return array{valid: false, error: string}
+     * @return array{valid: false, reason: string}
      */
     private static function reject(string $code): array
     {
         Log::debug('OAuth client_assertion rejected', ['reason' => $code]);
 
-        return ['valid' => false, 'error' => $code];
+        return ['valid' => false, 'reason' => $code];
     }
 
     /**
@@ -385,14 +394,16 @@ final class OAuthClientJwtAuthentication
      *
      * @return array<string, mixed>
      */
-    private static function jwksFromUri(string $jwksUri): array
+    private static function jwksFromUri(string $jwksUri, bool $forceRefresh = false): array
     {
         $cacheKey = 'oauth_jwks_' . sha1($jwksUri);
 
-        $cached = cache()->get($cacheKey);
-        if (is_array($cached)) {
-            /** @var array<string, mixed> $cached */
-            return $cached;
+        if (! $forceRefresh) {
+            $cached = cache()->get($cacheKey);
+            if (is_array($cached)) {
+                /** @var array<string, mixed> $cached */
+                return $cached;
+            }
         }
 
         $result = OAuthRemoteJsonFetcher::fetchJson(
@@ -403,7 +414,7 @@ final class OAuthClientJwtAuthentication
         );
         if (! $result['ok']) {
             Log::warning('OAuth JWKS fetch failed', [
-                'error' => $result['error'] ?? 'unknown',
+                'reason' => $result['reason'] ?? 'unknown',
             ]);
 
             return [];

@@ -37,6 +37,22 @@ interface QAEntry {
   run_url: string
 }
 
+/**
+ * Обрезает секретные значения из строк отчёта: JWT, OAuth-токены, длинные
+ * hex/base64-строки, приватные ключи и параметры code/token/assertion.
+ * Отчёт не должен содержать ни одного секрета, даже если ошибка пришла из
+ * сообщения Playwright с URL или телом ответа.
+ */
+function sanitize(value: string): string {
+  return String(value ?? '')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[redacted-key]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[redacted-jwt]')
+    .replace(/(?:mcp_at_|mcp_rt_)[A-Za-z0-9_-]{8,}/g, '[redacted-token]')
+    .replace(/\b[A-Fa-f0-9]{32,}\b/g, '[redacted-token]')
+    .replace(/([?&](?:code|code_verifier|client_assertion|refresh_token|access_token|token|state)=)[^&\s]+/gi, '$1[redacted]')
+    .replace(/((?:access_token|refresh_token|client_assertion|code_verifier|code)["']?\s*[:=]\s*["']?)[^"'&\s,}]+/gi, '$1[redacted]')
+}
+
 function annotation(test: TestCase, type: string): string {
   const found = test.annotations.filter((a) => a.type === type)
   return found.length > 0 ? String(found[found.length - 1].description ?? '') : ''
@@ -81,12 +97,12 @@ export default class QAReporter implements Reporter {
       }
     }
 
-    const error = result.error?.message ? result.error.message.split('\n').slice(0, 12).join('\n') : ''
+    const error = result.error?.message ? sanitize(result.error.message.split('\n').slice(0, 12).join('\n')) : ''
     const id = meta.id || annotation(test, 'qa-id') || `${test.parent.title} / ${test.title}`
     const url = meta.url || annotation(test, 'qa-url') || process.env.QA_BASE_URL || process.env.STAGING_URL || ''
-    const expected = meta.expected || annotation(test, 'qa-expected') || 'сценарий завершается без ошибок'
-    const actual = meta.actual || annotation(test, 'qa-actual')
-      || (result.status === 'passed' ? 'совпадает с ожидаемым' : (error || result.status))
+    const expected = sanitize(meta.expected || annotation(test, 'qa-expected') || 'сценарий завершается без ошибок')
+    const actual = sanitize(meta.actual || annotation(test, 'qa-actual')
+      || (result.status === 'passed' ? 'совпадает с ожидаемым' : (error || result.status)))
 
     this.entries.push({
       id,

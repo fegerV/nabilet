@@ -217,13 +217,15 @@ final class OAuthAuthorizeController extends Controller
 
                 return $this->redirectError(self::paramsFromRequest($tx), 'access_denied', 'Access denied by the user.');
             }
+            if ($outcome === 'expired') {
+                return $this->lostRequest($request, $nonce, $result['request']);
+            }
+            if ($outcome === 'missing' || $result['request'] === null) {
+                return $this->lostRequest($request, $nonce, null);
+            }
             // Параллельный approve уже выпустил код или транзакция уже
             // завершена: нельзя отправлять клиенту ложный access_denied.
-            if ($result['request'] !== null) {
-                return $this->completedPage($result['request']);
-            }
-
-            return $this->lostRequest($request, $nonce, null);
+            return $this->completedPage($result['request']);
         }
 
         // Повторная проверка потолка прав на шаге подтверждения.
@@ -233,18 +235,8 @@ final class OAuthAuthorizeController extends Controller
         }
 
         $issued = OAuthAuthorizationService::approveAndIssueCode($tx, $client, (int) $subject->id, $scopes);
-        if ($issued === null) {
-            return $this->errorPage('Состояние запроса авторизации изменилось. Начните подключение заново.');
-        }
-        if (isset($issued['already'])) {
-            // Двойной клик/повторная отправка формы: код уже выпущен ранее,
-            // второй код не создаём. Первый редирект уже ушёл клиенту.
-            OAuthAuditService::record('authorize.repeated', (int) $subject->id, (string) $client->client_id_hash, [
-                'result' => 'already_issued',
-                'transaction_id' => self::transactionId($nonce),
-            ], $request);
-
-            return $this->completedPage($issued['already']);
+        if ($issued['outcome'] !== 'issued') {
+            return $this->approvalFailure($request, $nonce, $issued['outcome'], $issued['request']);
         }
 
         OAuthAuthorizationService::saveConsent((int) $subject->id, $client, $scopes, (string) $tx->resource);
@@ -257,6 +249,37 @@ final class OAuthAuthorizeController extends Controller
         ], $request);
 
         return $this->redirectWithCode($request, $client, $subject, $tx, (string) $issued['code']);
+    }
+
+    /**
+     * Ответ на фактический исход approveAndIssueCode: expired, denied, missing,
+     * already (code_issued/exchanged) различаются и не дают ложных сообщений.
+     */
+    private function approvalFailure(
+        Request $request,
+        string $nonce,
+        string $outcome,
+        ?OAuthAuthorizationRequest $tx,
+    ): \Illuminate\Http\Response {
+        if ($outcome === 'expired') {
+            return $this->lostRequest($request, $nonce, $tx);
+        }
+        if ($outcome === 'missing') {
+            return $this->lostRequest($request, $nonce, null);
+        }
+        if ($outcome === 'denied' && $tx !== null) {
+            return $this->completedPage($tx);
+        }
+        if ($outcome === 'already' && $tx !== null) {
+            OAuthAuditService::record('authorize.repeated', $tx->user_id !== null ? (int) $tx->user_id : null, (string) $tx->client_id_hash, [
+                'result' => 'already_issued',
+                'transaction_id' => self::transactionId($nonce),
+            ], $request);
+
+            return $this->completedPage($tx);
+        }
+
+        return $this->errorPage('Состояние запроса авторизации изменилось. Начните подключение заново.');
     }
 
     /** @return array<string, mixed>|\Illuminate\Http\Response */
@@ -342,15 +365,10 @@ final class OAuthAuthorizeController extends Controller
     {
         $scopes = (array) $tx->scopes;
         $issued = OAuthAuthorizationService::approveAndIssueCode($tx, $client, (int) $subject->id, $scopes);
-        if ($issued === null) {
-            return $this->errorPage('Состояние запроса авторизации изменилось. Начните подключение заново.');
-        }
-        if (isset($issued['already'])) {
-            // Уже был выпущен код (гонка двух GET с nonce после одобрения) —
-            // повторный выпуск запрещён, завершённую авторизацию не ломаем.
-            return $this->completedPage($issued['already']);
-        }
         $nonce = self::currentNonce($request);
+        if ($issued['outcome'] !== 'issued') {
+            return $this->approvalFailure($request, $nonce, $issued['outcome'], $issued['request']);
+        }
         OAuthAuditService::record('authorize.approved', (int) $subject->id, (string) $client->client_id_hash, [
             'scopes' => implode(' ', $scopes), 'resource' => $tx->resource, 'result' => 'ok',
             'transaction_id' => self::transactionId($nonce),

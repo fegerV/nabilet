@@ -203,7 +203,8 @@ jobs:
           if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
           npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/functional.spec.ts "${GREP_ARG[@]}"
 
-      # oauth — диагностика MCP/OAuth 2.1 (только чтение).
+      # oauth — диагностика MCP/OAuth 2.1 (только чтение) + полные сценарии
+      # DCR и CIMD/private_key_jwt с эфемерными QA-ключами и очисткой.
       - name: OAuth / MCP diagnostics
         if: contains(fromJSON('["oauth","regression"]'), inputs.mode)
         env:
@@ -212,6 +213,18 @@ jobs:
           GREP_ARG=()
           if [ -n "$QA_RERUN_TEST" ]; then GREP_ARG=(--grep "$QA_RERUN_TEST"); fi
           npx playwright test --config=playwright.staging.config.ts tests/e2e/staging/oauth.spec.ts "${GREP_ARG[@]}"
+
+      # Восстановительная очистка OAuth QA: удаляет только клиентов с
+      # QA-префиксом и эфемерные CIMD-фикстуры из журнала, в том числе после
+      # прерванного/упавшего прогона. Выполняется ДО отчёта и всегда.
+      - name: Recover OAuth QA clients and fixtures
+        if: always() && contains(fromJSON('["oauth","regression"]'), inputs.mode)
+        env:
+          QA_BASE_URL: ${{ secrets.STAGING_URL }}
+          QA_ADMIN_EMAIL: ${{ secrets.STAGING_ADMIN_EMAIL }}
+          QA_ADMIN_PASSWORD: ${{ secrets.STAGING_ADMIN_PASSWORD }}
+        run: |
+          node scripts/qa/oauth-qa-cleanup.mjs recovery
 
       # visual — скриншоты витрины и админки на desktop 1440×900 / mobile 390×844.
       - name: Visual (desktop and mobile screenshots)
@@ -227,7 +240,7 @@ jobs:
         if: always()
         run: |
           set -e
-          INPUTS=$(ls qa-*.json 2>/dev/null | grep -v '^qa-report.json$' || true)
+          INPUTS=$(ls qa-*.json 2>/dev/null | grep -vE '^(qa-report\.json|qa-oauth-cleanup\.json)$' || true)
           if [ -n "$INPUTS" ]; then
             # shellcheck disable=SC2086
             php scripts/qa/merge-qa-report.php qa-report.json $INPUTS || true
@@ -641,5 +654,6 @@ jobs:
             qa-report.json
             qa-issues.json
             qa-synthetic-cleanup.json
+            qa-oauth-cleanup.json
           if-no-files-found: ignore
           retention-days: 30

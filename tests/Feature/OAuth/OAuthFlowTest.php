@@ -67,6 +67,57 @@ final class OAuthFlowTest extends TestCase
         $this->assertTrue($server['client_id_metadata_document_supported']);
         $this->assertSame(OAuthIssuer::tokenEndpoint(), $server['token_endpoint']);
         $this->assertSame(['none', OAuthClientJwtAuthentication::METHOD], $server['token_endpoint_auth_methods_supported']);
+        $this->assertSame(['none', OAuthClientJwtAuthentication::METHOD], $server['revocation_endpoint_auth_methods_supported']);
+        $this->assertSame(['RS256'], $server['token_endpoint_auth_signing_alg_values_supported']);
+        $this->assertSame(['RS256'], $server['revocation_endpoint_auth_signing_alg_values_supported']);
+    }
+
+    public function test_revocation_endpoint_accepts_private_key_jwt_advertised_in_metadata(): void
+    {
+        [$clientIdUrl, $jwksUri, $privateKeyPem, $publicKeyPem] = $this->cimdPrivateKeyJwtCircuit();
+        Http::fake([
+            $clientIdUrl => Http::response([
+                'client_id' => $clientIdUrl,
+                'client_name' => 'Revoke Client',
+                'redirect_uris' => [self::REDIRECT],
+                'token_endpoint_auth_method' => OAuthClientJwtAuthentication::METHOD,
+                'token_endpoint_auth_methods_supported' => ['none', OAuthClientJwtAuthentication::METHOD],
+                'jwks_uri' => $jwksUri,
+            ]),
+            $jwksUri => Http::response(['keys' => [[
+                'kty' => 'RSA', 'alg' => 'RS256', 'use' => 'sig', 'kid' => 'test-kid',
+                'n' => $this->jwkModulusFromPem($publicKeyPem),
+                'e' => $this->jwkExponentFromPem($publicKeyPem),
+            ]]]),
+        ]);
+
+        $client = OAuthClientResolver::resolve($clientIdUrl);
+        $this->assertNotNull($client);
+        $userId = (int) User::query()->where('email', self::EMAIL)->value('id');
+        $issued = OAuthTokenService::issue((string) $client->client_id_hash, $userId, ['mcp:read'], OAuthIssuer::resource());
+
+        // private_key_jwt подписывается тем же временным QA-ключом.
+        $key = openssl_pkey_get_private($privateKeyPem);
+        $this->assertNotFalse($key);
+        $now = time();
+        $header = self::base64urlEncode((string) json_encode(['alg' => 'RS256', 'kid' => 'test-kid', 'typ' => 'JWT']));
+        $payload = self::base64urlEncode((string) json_encode([
+            'iss' => $clientIdUrl, 'sub' => $clientIdUrl, 'aud' => OAuthIssuer::issuer(),
+            'jti' => \Illuminate\Support\Str::ulid()->toBase32(), 'iat' => $now, 'exp' => $now + 300,
+        ], JSON_UNESCAPED_SLASHES));
+        $signature = '';
+        $this->assertTrue(openssl_sign($header . '.' . $payload, $signature, $key, OPENSSL_ALGO_SHA256));
+        $assertion = $header . '.' . $payload . '.' . self::base64urlEncode($signature);
+
+        $this->postJson('/oauth/revoke', [
+            'token' => $issued['access_token'],
+            'client_id' => $clientIdUrl,
+            'client_assertion_type' => 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+            'client_assertion' => $assertion,
+        ])->assertOk();
+
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $this->mcp($issued['access_token'], 'tools/list', [])->assertStatus(401);
     }
 
     public function test_hosting_htaccess_permits_oauth_discovery_but_blocks_secrets(): void

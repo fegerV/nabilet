@@ -251,39 +251,44 @@ final class OAuthAuthorizationService
     /**
      * Атомарно одобрить транзакцию и выпустить ровно один authorization code.
      *
-     * Возвращает ['code' => string, 'request' => OAuthAuthorizationRequest] при
-     * успехе; ['already' => OAuthAuthorizationRequest] если код уже был выпущен
-     * (повторный submit); null если статус не допускает выпуск.
+     * Возвращает фактический исход под блокировкой:
+     *   issued       — код выпущен (code + request);
+     *   already      — код уже был выпущен/обменян (request), второй не создаётся;
+     *   denied       — транзакция отклонена ранее (request);
+     *   expired      — TTL истёк или статус expired (request);
+     *   missing      — строки нет;
+     *   mismatch     — пользователь не совпадает;
+     *   invalid      — статус не допускает выпуск.
      *
-     * @return array{code?: string, already?: OAuthAuthorizationRequest, request?: OAuthAuthorizationRequest}|null
+     * @return array{outcome: string, request: OAuthAuthorizationRequest|null, code?: string}
      */
     public static function approveAndIssueCode(
         OAuthAuthorizationRequest $request,
         OAuthClient $client,
         int $userId,
         array $scopes,
-    ): ?array {
-        return DB::transaction(function () use ($request, $client, $userId, $scopes): ?array {
+    ): array {
+        return DB::transaction(function () use ($request, $client, $userId, $scopes): array {
             /** @var OAuthAuthorizationRequest|null $locked */
             $locked = OAuthAuthorizationRequest::query()
                 ->where('id', $request->id)
                 ->lockForUpdate()
                 ->first();
             if ($locked === null) {
-                return null;
+                return ['outcome' => 'missing', 'request' => null];
             }
             // Терминальные статусы проверяются ДО TTL: повторный POST после
             // истечения TTL всё равно отвечает «код уже выпущен», а не
             // «сессия потеряна»; второй код не создаётся.
             if ($locked->status === OAuthAuthorizationRequest::STATUS_CODE_ISSUED
                 || $locked->status === OAuthAuthorizationRequest::STATUS_EXCHANGED) {
-                return ['already' => $locked];
+                return ['outcome' => 'already', 'request' => $locked];
             }
-            if (in_array($locked->status, [
-                OAuthAuthorizationRequest::STATUS_DENIED,
-                OAuthAuthorizationRequest::STATUS_EXPIRED,
-            ], true)) {
-                return null;
+            if ($locked->status === OAuthAuthorizationRequest::STATUS_DENIED) {
+                return ['outcome' => 'denied', 'request' => $locked];
+            }
+            if ($locked->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
+                return ['outcome' => 'expired', 'request' => $locked];
             }
             // TTL проверяется внутри блокировки.
             if ($locked->expires_at !== null && $locked->expires_at->lte(now())) {
@@ -292,7 +297,7 @@ final class OAuthAuthorizationService
                     'updated_at' => now(),
                 ])->save();
 
-                return null;
+                return ['outcome' => 'expired', 'request' => $locked];
             }
             // Допустимые исходные статусы: authenticated (после логина) и pending
             // (согласие уже есть — код выпускается сразу, без экрана согласия).
@@ -301,13 +306,13 @@ final class OAuthAuthorizationService
                 OAuthAuthorizationRequest::STATUS_AUTHENTICATED,
                 OAuthAuthorizationRequest::STATUS_APPROVED,
             ], true)) {
-                return null;
+                return ['outcome' => 'invalid', 'request' => $locked];
             }
             // Транзакция может быть ещё pending при уже существующем согласии:
             // user_id тогда присваивается сейчас. Если пользователь уже
             // зафиксирован — он должен совпадать (защита от подмены аккаунта).
             if ($locked->user_id !== null && (int) $locked->user_id !== $userId) {
-                return null;
+                return ['outcome' => 'mismatch', 'request' => $locked];
             }
 
             $code = self::issueCode(
@@ -329,7 +334,7 @@ final class OAuthAuthorizationService
                 'updated_at' => now(),
             ])->save();
 
-            return ['code' => $code, 'request' => $locked];
+            return ['outcome' => 'issued', 'request' => $locked, 'code' => $code];
         });
     }
 
@@ -362,6 +367,16 @@ final class OAuthAuthorizationService
                 return ['outcome' => 'already_denied', 'request' => $locked];
             }
             if ($status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
+                return ['outcome' => 'expired', 'request' => $locked];
+            }
+            // TTL проверяется внутри блокировки: просроченный pending не
+            // превращается в denied и не выдаёт ложный access_denied.
+            if ($locked->expires_at !== null && $locked->expires_at->lte(now())) {
+                $locked->forceFill([
+                    'status' => OAuthAuthorizationRequest::STATUS_EXPIRED,
+                    'updated_at' => now(),
+                ])->save();
+
                 return ['outcome' => 'expired', 'request' => $locked];
             }
             $locked->forceFill([

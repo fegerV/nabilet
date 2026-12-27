@@ -28,7 +28,7 @@ final class OAuthRemoteJsonFetcher
     private const MAX_REDIRECTS = 3;
 
     /**
-     * @return array{ok: bool, json?: array<string, mixed>, error?: string}
+     * @return array{ok: bool, json?: array<string, mixed>, reason?: string}
      */
     public static function fetchJson(
         string $url,
@@ -42,17 +42,24 @@ final class OAuthRemoteJsonFetcher
 
         for ($hop = 0; $hop <= self::MAX_REDIRECTS; $hop++) {
             if (! self::isSafeHttpsUrl($current)) {
-                return ['ok' => false, 'error' => 'unsafe_host'];
+                return ['ok' => false, 'reason' => 'unsafe_host'];
             }
 
             $host = strtolower(trim((string) parse_url($current, PHP_URL_HOST), '[]'));
             $addresses = app(CimdNetworkPolicy::class)->addresses($host);
-            if ($addresses === [] || ! extension_loaded('curl')) {
-                return ['ok' => false, 'error' => 'dns_or_transport_unavailable'];
+            if ($addresses === []) {
+                return [
+                    'ok' => false,
+                    'reason' => filter_var($host, FILTER_VALIDATE_IP) !== false
+                        ? 'unsafe_host'
+                        : 'dns_or_transport_unavailable',
+                ];
+            }
+            if (! extension_loaded('curl')) {
+                return ['ok' => false, 'reason' => 'dns_or_transport_unavailable'];
             }
 
-            $address = $addresses[0];
-            $pinned = str_contains($address, ':') ? '[' . $address . ']' : $address;
+            $address = self::preferredAddress($addresses);
             $limitExceeded = false;
 
             try {
@@ -65,7 +72,7 @@ final class OAuthRemoteJsonFetcher
                     ->withOptions([
                         'proxy' => '',
                         'decode_content' => false,
-                        'curl' => [CURLOPT_RESOLVE => [$host . ':443:' . $pinned]],
+                        'curl' => self::curlResolveOption($host, $address),
                         'on_headers' => static function (ResponseInterface $response) use ($limit, &$limitExceeded): void {
                             if ((int) $response->getHeaderLine('Content-Length') > $limit) {
                                 $limitExceeded = true;
@@ -84,45 +91,79 @@ final class OAuthRemoteJsonFetcher
             } catch (\Throwable $e) {
                 return [
                     'ok' => false,
-                    'error' => $limitExceeded ? 'too_large' : 'network_error',
+                    'reason' => $limitExceeded ? 'too_large' : 'network_error',
                 ];
             }
 
             $status = $response->status();
             if ($status >= 300 && $status < 400 && $response->hasHeader('Location')) {
                 $next = trim((string) $response->header('Location'));
-                if ($next === '') {
-                    return ['ok' => false, 'error' => 'unsafe_redirect'];
+                if ($next === '' || preg_match('/[\x00-\x20\x7f]/', $next) === 1) {
+                    return ['ok' => false, 'reason' => 'unsafe_redirect'];
                 }
                 if ($hop >= self::MAX_REDIRECTS) {
-                    return ['ok' => false, 'error' => 'too_many_redirects'];
+                    return ['ok' => false, 'reason' => 'too_many_redirects'];
                 }
-                $current = (string) UriResolver::resolve(
-                    new Uri($current),
-                    new Uri($next),
-                );
+                try {
+                    $current = (string) UriResolver::resolve(
+                        new Uri($current),
+                        new Uri($next),
+                    );
+                } catch (\Throwable) {
+                    return ['ok' => false, 'reason' => 'unsafe_redirect'];
+                }
                 continue;
             }
 
             if (! $response->successful()) {
-                return ['ok' => false, 'error' => 'http_' . $response->status()];
+                return ['ok' => false, 'reason' => 'http_' . $response->status()];
             }
 
             $body = $response->body();
             if (strlen($body) > $limit) {
-                return ['ok' => false, 'error' => 'too_large'];
+                return ['ok' => false, 'reason' => 'too_large'];
             }
 
             $json = json_decode($body, true);
             if (! is_array($json)) {
-                return ['ok' => false, 'error' => 'invalid_json'];
+                return ['ok' => false, 'reason' => 'invalid_json'];
             }
 
             /** @var array<string, mixed> $json */
             return ['ok' => true, 'json' => $json];
         }
 
-        return ['ok' => false, 'error' => 'too_many_redirects'];
+        return ['ok' => false, 'reason' => 'too_many_redirects'];
+    }
+
+    /**
+     * Предпочесть IPv4, если хост отдал оба семейства: на части хостингов
+     * исходящий IPv6 недоступен.
+     *
+     * @param list<string> $addresses
+     */
+    private static function preferredAddress(array $addresses): string
+    {
+        foreach ($addresses as $address) {
+            if (! str_contains($address, ':')) {
+                return $address;
+            }
+        }
+
+        return $addresses[0];
+    }
+
+    /**
+     * Закрепить соединение за проверенным IP (защита от DNS rebinding):
+     * cURL больше не резолвит host заново при установке соединения.
+     *
+     * @return array<int, list<string>>
+     */
+    public static function curlResolveOption(string $host, string $address): array
+    {
+        $pinned = str_contains($address, ':') ? '[' . $address . ']' : $address;
+
+        return [CURLOPT_RESOLVE => [$host . ':443:' . $pinned]];
     }
 
     /** HTTPS, порт 443 (или порт не указан), без user/pass и фрагмента. */

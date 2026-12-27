@@ -283,6 +283,143 @@ final class OAuthChatGptCycleTest extends TestCase
         $this->assertStringContainsString('истекло', (string) $response->getContent());
     }
 
+    public function test_expired_pending_deny_is_reported_expired_not_completed(): void
+    {
+        [$client, , $challenge] = $this->newClient();
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $nonceHash = \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::hash($nonce);
+
+        // TTL истёк между логином и отказом; статус ещё authenticated.
+        DB::table('oauth_authorization_requests')
+            ->where('nonce_hash', $nonceHash)
+            ->update(['expires_at' => now()->subMinute()]);
+
+        $response = $this->post('/oauth/authorize', ['nonce' => $nonce, 'decision' => 'deny']);
+        $response->assertOk()->assertHeaderMissing('Location');
+        $content = (string) $response->getContent();
+        $this->assertStringContainsString('истекло', $content);
+        $this->assertStringNotContainsString('уже завершено', $content);
+        $this->assertSame('expired', DB::table('oauth_authorization_requests')->where('nonce_hash', $nonceHash)->value('status'));
+        $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.denied')->count());
+        $this->assertDatabaseHas('oauth_audit', ['event' => 'authorize.session_lost']);
+    }
+
+    public function test_approval_and_denial_states_are_distinct_under_lock(): void
+    {
+        [$client, , $challenge] = $this->newClient();
+        $user = User::query()->where('email', self::EMAIL)->firstOrFail();
+        $clientModel = \Nabilet\Modules\OAuth\Models\OAuthClient::query()
+            ->where('client_id_hash', \Nabilet\Modules\OAuth\Support\OAuthClientResolver::hash((string) $client['client_id']))
+            ->firstOrFail();
+
+        $make = function (string $status, ?\DateTimeInterface $expiresAt = null) use ($clientModel, $user): \Nabilet\Modules\OAuth\Models\OAuthAuthorizationRequest {
+            $nonce = bin2hex(random_bytes(16));
+            $tx = \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::createRequest($nonce, [
+                'client_id_hash' => (string) $clientModel->client_id_hash,
+                'redirect_uri' => self::REDIRECT,
+                'code_challenge' => Pkce::challenge(str_repeat('a', 64)),
+                'resource' => \Nabilet\Modules\OAuth\Support\OAuthIssuer::resource(),
+                'scopes' => ['mcp:read'],
+                'state' => 'state',
+            ], null);
+            $tx->forceFill(['status' => $status, 'user_id' => $user->id, 'expires_at' => $expiresAt ?? now()->addMinutes(10)])->save();
+
+            return $tx;
+        };
+
+        // Просроченный pending: approve не выпускает код, deny не пишет denied.
+        $expiredApprove = $make('authenticated', now()->subMinute());
+        $out = \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::approveAndIssueCode(
+            $expiredApprove, $clientModel, (int) $user->id, ['mcp:read']
+        );
+        $this->assertSame('expired', $out['outcome']);
+        $this->assertSame('expired', $expiredApprove->fresh()?->status);
+        $this->assertSame(0, (int) DB::table('oauth_authorization_codes')->count());
+
+        $expiredDeny = $make('pending', now()->subMinute());
+        $denyOut = \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::denyRequest($expiredDeny);
+        $this->assertSame('expired', $denyOut['outcome']);
+        $this->assertSame('expired', $expiredDeny->fresh()?->status);
+
+        // denied: повторный deny — already_denied, approve — denied (без второго решения).
+        $denied = $make('denied');
+        $this->assertSame('already_denied', \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::denyRequest($denied)['outcome']);
+        $this->assertSame('denied', \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::approveAndIssueCode(
+            $denied, $clientModel, (int) $user->id, ['mcp:read']
+        )['outcome']);
+
+        // code_issued: approve — already, deny — code_issued, повторный код не создаётся.
+        $issued = $make('authenticated');
+        $first = \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::approveAndIssueCode(
+            $issued, $clientModel, (int) $user->id, ['mcp:read']
+        );
+        $this->assertSame('issued', $first['outcome']);
+        $this->assertNotEmpty($first['code'] ?? '');
+        $this->assertSame('already', \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::approveAndIssueCode(
+            $issued, $clientModel, (int) $user->id, ['mcp:read']
+        )['outcome']);
+        $this->assertSame('code_issued', \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::denyRequest($issued)['outcome']);
+        $this->assertSame(1, (int) DB::table('oauth_authorization_codes')->count());
+
+        // missing: строки нет.
+        $missing = new OAuthAuthorizationRequest();
+        $missing->id = 99999999;
+        $this->assertSame('missing', \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::denyRequest($missing)['outcome']);
+        $this->assertSame('missing', \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::approveAndIssueCode(
+            $missing, $clientModel, (int) $user->id, ['mcp:read']
+        )['outcome']);
+    }
+
+    public function test_exchange_rolls_back_code_consumption_when_token_creation_fails(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $code = (string) $query['code'];
+        $codeHash = \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::hash($code);
+
+        // Искусственный сбой между погашением кода и созданием access token.
+        $failOnce = true;
+        DB::listen(static function ($query) use (&$failOnce): void {
+            if ($failOnce && str_starts_with(strtolower($query->sql), 'insert into `oauth_access_tokens`')) {
+                $failOnce = false;
+                throw new \RuntimeException('simulated token creation failure');
+            }
+        });
+
+        $this->withoutExceptionHandling();
+        try {
+            $this->postJson('/oauth/token', [
+                'grant_type' => 'authorization_code',
+                'client_id' => $client['client_id'],
+                'code' => $code,
+                'code_verifier' => $verifier,
+                'redirect_uri' => self::REDIRECT,
+            ]);
+            $this->fail('Ожидалось исключение при создании токена');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('simulated token creation failure', $e->getMessage());
+        }
+
+        // Транзакция откатилась: код не погашен, токен не создан.
+        $this->assertNull(DB::table('oauth_authorization_codes')->where('code_hash', $codeHash)->value('used_at'));
+        $this->assertSame(0, (int) DB::table('oauth_access_tokens')->count());
+
+        // Корректный повторный обмен тем же кодом проходит.
+        $tokens = $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+        ])->assertOk()->json();
+        $this->assertNotEmpty($tokens['access_token'] ?? null);
+        $this->assertNotNull(DB::table('oauth_authorization_codes')->where('code_hash', $codeHash)->value('used_at'));
+    }
+
     public function test_pending_transaction_state_is_serializable(): void
     {
         [$client, , $challenge] = $this->newClient();

@@ -175,7 +175,7 @@ final class OAuthClientResolver
             'NABILET-OAuth-CIMD/1.0',
         );
         if (! $result['ok']) {
-            $error = $result['error'] ?? 'network_error';
+            $error = $result['reason'] ?? 'network_error';
             if ($error === 'unsafe_host') {
                 self::audit($clientId, 'cimd.unsafe_host', 'unsafe_host');
 

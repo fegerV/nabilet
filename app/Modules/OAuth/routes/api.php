@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Route;
 use Nabilet\Core\Http\Middleware\EnsurePlatformAdmin;
 use Nabilet\Modules\OAuth\Http\Controllers\Admin\OAuthAdminController;
+use Nabilet\Modules\OAuth\Http\Controllers\OAuthQaFixtureController;
 
 /*
  * Управление OAuth из админки — под обычной Bearer-сессией администратора.
@@ -27,5 +28,8 @@ Route::prefix('admin/oauth')->middleware(['auth:api', 'admin'])->group(function 
         Route::post('clients', [OAuthAdminController::class, 'createClient']);
         Route::delete('clients/{client}', [OAuthAdminController::class, 'deleteClient'])->whereNumber('client');
         Route::get('diagnostics', [OAuthAdminController::class, 'diagnostics']);
+        Route::post('qa-fixture', [OAuthQaFixtureController::class, 'create']);
+        Route::delete('qa-fixture/{id}', [OAuthQaFixtureController::class, 'delete'])
+            ->where('id', '[a-f0-9]{32}');
     });
 });

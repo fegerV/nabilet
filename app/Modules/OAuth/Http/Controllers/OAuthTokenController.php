@@ -70,7 +70,7 @@ final class OAuthTokenController extends Controller
             OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
                 'grant_type' => $grant,
                 'error' => 'invalid_client',
-                'reason' => $auth['error'] ?? 'unknown',
+                'reason' => $auth['reason'] ?? 'unknown',
                 'http_status' => 401,
             ], $request);
 

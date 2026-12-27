@@ -44,8 +44,10 @@ final class OAuthMetadataController extends Controller
             'grant_types_supported' => ['authorization_code', 'refresh_token'],
             'response_types_supported' => ['code'],
             'token_endpoint_auth_methods_supported' => ['none', OAuthClientJwtAuthentication::METHOD],
+            'token_endpoint_auth_signing_alg_values_supported' => ['RS256'],
             'scopes_supported' => OAuthScope::all(),
-            'revocation_endpoint_auth_methods_supported' => ['none'],
+            'revocation_endpoint_auth_methods_supported' => ['none', OAuthClientJwtAuthentication::METHOD],
+            'revocation_endpoint_auth_signing_alg_values_supported' => ['RS256'],
         ];
         if (OAuthSettings::enabled(OAuthSettings::CIMD)) {
             $metadata['client_id_metadata_document_supported'] = true;

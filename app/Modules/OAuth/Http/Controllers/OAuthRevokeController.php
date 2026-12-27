@@ -46,7 +46,7 @@ final class OAuthRevokeController extends Controller
             OAuthAuditService::record('token.revoked', null, (string) $client->client_id_hash, [
                 'grant_type' => 'revocation',
                 'result' => 'invalid_client',
-                'error' => $auth['error'] ?? 'unknown',
+                'error' => $auth['reason'] ?? 'unknown',
                 'http_status' => 401,
             ], $request);
 

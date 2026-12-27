@@ -298,6 +298,58 @@ final class OAuthAdminTest extends TestCase
         $this->assertSame('url_check', $invalid['stage']);
     }
 
+    public function test_platform_admin_can_create_serve_and_delete_ephemeral_qa_cimd_fixture(): void
+    {
+        config(['app.url' => 'https://staging.example']);
+        $user = $this->user('fixture@oauth.test', true, ['fixture@oauth.test']);
+        $n = rtrim(strtr(base64_encode(random_bytes(256)), '+/', '-_'), '=');
+        $e = rtrim(strtr(base64_encode("\x01\x00\x01"), '+/', '-_'), '=');
+
+        $created = $this->actingAs($user, 'api')->postJson('/api/v1/admin/oauth/qa-fixture', [
+            'stamp' => 'cimd-test-123456',
+            'redirect_uris' => ['https://chatgpt.com/connector_platform_oauth_redirect'],
+            'jwks' => [['kty' => 'RSA', 'kid' => 'qa-kid', 'n' => $n, 'e' => $e]],
+        ])->assertStatus(201)->json('data');
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{32}$/', (string) $created['id']);
+        $this->assertSame(
+            'https://staging.example/oauth/qa-fixtures/' . $created['id'] . '/client.json',
+            $created['client_id'],
+        );
+
+        $document = $this->getJson('/oauth/qa-fixtures/' . $created['id'] . '/client.json')->assertOk()->json();
+        $this->assertSame($created['client_id'], $document['client_id']);
+        $this->assertSame('private_key_jwt', $document['token_endpoint_auth_method']);
+        $this->assertSame(['private_key_jwt'], $document['token_endpoint_auth_methods_supported']);
+        $this->assertSame($created['jwks_uri'], $document['jwks_uri']);
+        $this->assertStringStartsWith('QA Staging OAuth CIMD ', (string) $document['client_name']);
+
+        $jwks = $this->getJson('/oauth/qa-fixtures/' . $created['id'] . '/jwks.json')->assertOk()->json();
+        $this->assertSame('RSA', $jwks['keys'][0]['kty']);
+        $this->assertSame('qa-kid', $jwks['keys'][0]['kid']);
+        $this->assertArrayNotHasKey('d', $jwks['keys'][0]);
+
+        $this->actingAs($user, 'api')
+            ->deleteJson('/api/v1/admin/oauth/qa-fixture/' . $created['id'])
+            ->assertOk()
+            ->assertJsonPath('data.deleted', true);
+        $this->getJson('/oauth/qa-fixtures/' . $created['id'] . '/client.json')->assertStatus(404);
+
+        // Приватные компоненты JWK отклоняются.
+        $this->actingAs($user, 'api')->postJson('/api/v1/admin/oauth/qa-fixture', [
+            'stamp' => 'cimd-test-123456',
+            'redirect_uris' => ['https://chatgpt.com/connector_platform_oauth_redirect'],
+            'jwks' => [['kty' => 'RSA', 'kid' => 'qa-kid', 'n' => $n, 'e' => $e, 'd' => $n]],
+        ])->assertStatus(422);
+
+        // Обычный админ организации не может создавать QA-фикстуры.
+        $ordinary = $this->user('ordinary-fixture@oauth.test', false, ['fixture@oauth.test']);
+        $this->actingAs($ordinary, 'api')->postJson('/api/v1/admin/oauth/qa-fixture', [
+            'stamp' => 'cimd-test-123456',
+            'redirect_uris' => ['https://chatgpt.com/connector_platform_oauth_redirect'],
+            'jwks' => [['kty' => 'RSA', 'kid' => 'qa-kid', 'n' => $n, 'e' => $e]],
+        ])->assertStatus(403);
+    }
+
     private function user(string $email, bool $platform, array $admins): User
     {
         config(['nabilet.platform_admins' => $admins, 'nabilet.single_tenant_admin' => false]);
