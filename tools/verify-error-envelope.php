@@ -87,8 +87,6 @@ const ACCEPTED = [
     // Внутренний класс проверки client_assertion: возвращает `['valid' => bool, 'error' => string|null]`
     // как результат валидации, а не HTTP-ответ. Ключ `error` — внутренняя метка причины, а не
     // структура §66. HTTP-ответ формируется контроллером, который использует §66 или RFC 6749.
-    'Modules/OAuth/Support/OAuthClientJwtAuthentication.php#E1' =>
-        'Внутренний результат проверки (не HTTP-ответ): `valid` + `error` как причина отказа.',
     'Modules/OAuth/Support/OAuthClientJwtAuthentication.php#E2' =>
         'Внутренний результат проверки (не HTTP-ответ): `valid` + `error` как причина отказа.',
 ];

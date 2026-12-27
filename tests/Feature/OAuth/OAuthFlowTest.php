@@ -66,6 +66,7 @@ final class OAuthFlowTest extends TestCase
         $this->assertTrue($server['authorization_response_iss_parameter_supported']);
         $this->assertTrue($server['client_id_metadata_document_supported']);
         $this->assertSame(OAuthIssuer::tokenEndpoint(), $server['token_endpoint']);
+        $this->assertSame(['none', OAuthClientJwtAuthentication::METHOD], $server['token_endpoint_auth_methods_supported']);
     }
 
     public function test_hosting_htaccess_permits_oauth_discovery_but_blocks_secrets(): void
@@ -107,6 +108,8 @@ final class OAuthFlowTest extends TestCase
             ]),
         ]);
 
+        // Аудит private_key_jwt: подпись, JWKS, алгоритмы, audience, issuer,
+        // subject, expiration, защита от повторного использования jti.
         $client = OAuthClientResolver::resolve($clientIdUrl);
         $this->assertNotNull($client);
         $this->assertSame('cimd', $client->type);
@@ -149,7 +152,11 @@ final class OAuthFlowTest extends TestCase
         $clientIdUrl = 'https://test-chatgpt.example/oauth/client.json';
         $jwksUri = 'https://test-chatgpt.example/oauth/jwks.json';
 
-        $conf = ['config' => ini_get('openssl.cnf')];
+        $conf = [];
+        $cnf = (string) ini_get('openssl.cnf');
+        if ($cnf !== '' && is_file($cnf)) {
+            $conf = ['config' => $cnf];
+        }
         $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA] + $conf);
         $this->assertTrue(is_object($key), 'openssl_pkey_new должен вернуть объект ключа');
         $privateKeyPem = '';

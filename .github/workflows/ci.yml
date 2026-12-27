@@ -583,6 +583,7 @@ jobs:
           path: |
             phpunit-junit.xml
             phpunit-events.log
+            storage/logs/*.log
           if-no-files-found: ignore
 
       # Лог джобы закрыт правами (read-only clone не авторизован), поэтому
@@ -748,6 +749,7 @@ jobs:
           path: |
             phpunit-junit.xml
             phpunit-events.log
+            storage/logs/*.log
           if-no-files-found: ignore
 
       - name: Print the failing MySQL 5.7 tests as annotations

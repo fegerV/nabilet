@@ -1,0 +1,349 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature\OAuth;
+
+use Illuminate\Support\Facades\Http;
+use Nabilet\Modules\OAuth\Models\OAuthClient;
+use Nabilet\Modules\OAuth\Support\OAuthClientJwtAuthentication;
+use Tests\TestCase;
+
+/**
+ * Изолированные криптографические тесты private_key_jwt (client_assertion):
+ * JWK → PEM (DER/SPKI), импорт через OpenSSL, проверка подписи, claims,
+ * kid, срока действия, audience и одноразовости jti.
+ */
+final class OAuthClientJwtAuthenticationTest extends TestCase
+{
+    private const CLIENT_ID = 'https://chatgpt.test/oauth/client.json';
+    private const JWKS_URI = 'https://chatgpt.test/oauth/jwks.json';
+    private const TOKEN_ENDPOINT = 'https://test.example/oauth/token';
+    private const KID = 'test-kid';
+
+    /** @var array{private: \OpenSSLAsymmetricKey, public: string, n: string, e: string} */
+    private array $keys;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        cache()->flush();
+
+        $key = openssl_pkey_new([
+            'private_key_bits' => 2048,
+            'private_key_type' => OPENSSL_KEYTYPE_RSA,
+        ]);
+        $this->assertNotFalse($key, 'openssl_pkey_new должен создать RSA-ключ');
+        $details = openssl_pkey_get_details($key);
+        $this->assertIsArray($details);
+        $this->assertArrayHasKey('rsa', $details);
+        $this->assertIsString($details['key']);
+
+        $this->keys = [
+            'private' => $key,
+            'public'  => $details['key'],
+            'n'       => $details['rsa']['n'],
+            'e'       => $details['rsa']['e'],
+        ];
+    }
+
+    public function test_jwk_roundtrip_produces_importable_pem_and_verifies_signature(): void
+    {
+        $this->fakeJwks();
+        $assertion = $this->assertion();
+
+        // Прямая проверка преобразования JWK → PEM: DER совпадает с нативным
+        // SPKI от OpenSSL, ключ импортируется, параметры n и e совпадают.
+        $method = new \ReflectionMethod(OAuthClientJwtAuthentication::class, 'rsaPublicKeyPem');
+        $method->setAccessible(true);
+        $derivedPem = $method->invoke(
+            null,
+            self::base64urlEncode($this->keys['n']),
+            self::base64urlEncode($this->keys['e']),
+        );
+        $this->assertIsString($derivedPem);
+        $this->assertSame($this->pemBody($this->keys['public']), $this->pemBody($derivedPem), 'SPKI DER должен побайтно совпадать с OpenSSL');
+
+        $imported = openssl_pkey_get_public($derivedPem);
+        $this->assertNotFalse($imported, 'openssl_pkey_get_public должен импортировать восстановленный PEM');
+        $importedDetails = openssl_pkey_get_details($imported);
+        $this->assertIsArray($importedDetails);
+        $this->assertArrayHasKey('rsa', $importedDetails);
+        $this->assertSame($this->keys['n'], $importedDetails['rsa']['n']);
+        $this->assertSame($this->keys['e'], $importedDetails['rsa']['e']);
+
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $this->assertTrue($result['valid'], (string) ($result['error'] ?? ''));
+    }
+
+    public function test_leading_zero_in_jwk_modulus_is_accepted(): void
+    {
+        $this->fakeJwks([
+            'n' => self::base64urlEncode("\x00" . $this->keys['n']),
+        ]);
+
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $this->assertion(), self::TOKEN_ENDPOINT);
+        $this->assertTrue($result['valid'], (string) ($result['error'] ?? ''));
+    }
+
+    public function test_invalid_signature_is_rejected(): void
+    {
+        $this->fakeJwks();
+        $assertion = $this->assertion();
+        $parts = explode('.', $assertion);
+        $signature = self::base64urlDecode($parts[2]);
+        $signature[0] = chr(ord($signature[0]) ^ 0xff);
+        $tampered = $parts[0] . '.' . $parts[1] . '.' . self::base64urlEncode($signature);
+
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $tampered, self::TOKEN_ENDPOINT);
+        $this->assertFalse($result['valid']);
+        $this->assertSame('invalid_signature', $result['error'] ?? null);
+    }
+
+    public function test_wrong_kid_is_rejected(): void
+    {
+        $this->fakeJwks();
+
+        $result = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion(['kid' => 'another-kid']),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($result['valid']);
+        $this->assertSame('key_not_found', $result['error'] ?? null);
+    }
+
+    public function test_expired_jwt_is_rejected(): void
+    {
+        $this->fakeJwks();
+
+        $result = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['exp' => time() - 120]),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($result['valid']);
+        $this->assertSame('claims_expired', $result['error'] ?? null);
+    }
+
+    public function test_wrong_audience_is_rejected(): void
+    {
+        $this->fakeJwks();
+
+        $result = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['aud' => 'https://other.example/oauth/token']),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($result['valid']);
+        $this->assertSame('claims_aud_mismatch', $result['error'] ?? null);
+    }
+
+    public function test_audience_array_containing_token_endpoint_is_accepted(): void
+    {
+        $this->fakeJwks();
+
+        $result = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['aud' => ['https://other.example', self::TOKEN_ENDPOINT]]),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertTrue($result['valid'], (string) ($result['error'] ?? ''));
+    }
+
+    public function test_wrong_issuer_and_subject_are_rejected(): void
+    {
+        $this->fakeJwks();
+
+        $iss = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['iss' => 'https://evil.example/client.json']),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($iss['valid']);
+        $this->assertSame('claims_iss_mismatch', $iss['error'] ?? null);
+
+        $sub = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['sub' => 'https://evil.example/client.json']),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($sub['valid']);
+        $this->assertSame('claims_sub_mismatch', $sub['error'] ?? null);
+    }
+
+    public function test_unsupported_algorithm_is_rejected(): void
+    {
+        $this->fakeJwks();
+
+        $result = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion(['alg' => 'HS256']),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($result['valid']);
+        $this->assertSame('unsupported_alg', $result['error'] ?? null);
+    }
+
+    public function test_missing_jti_and_future_iat_are_rejected(): void
+    {
+        $this->fakeJwks();
+
+        $noJti = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['jti' => null]),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($noJti['valid']);
+        $this->assertSame('claims_jti_missing', $noJti['error'] ?? null);
+
+        $future = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['iat' => time() + 600]),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($future['valid']);
+        $this->assertSame('claims_iat_future', $future['error'] ?? null);
+    }
+
+    public function test_replayed_jti_is_rejected(): void
+    {
+        $this->fakeJwks();
+        $assertion = $this->assertion();
+
+        $first = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $this->assertTrue($first['valid'], (string) ($first['error'] ?? ''));
+
+        $second = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $this->assertFalse($second['valid']);
+        $this->assertSame('replayed_jti', $second['error'] ?? null);
+    }
+
+    public function test_invalid_signature_does_not_consume_jti(): void
+    {
+        $this->fakeJwks();
+        $assertion = $this->assertion();
+        $parts = explode('.', $assertion);
+        $bad = $parts[0] . '.' . $parts[1] . '.' . self::base64urlEncode(str_repeat("\x01", 256));
+
+        $rejected = OAuthClientJwtAuthentication::verify($this->client(), $bad, self::TOKEN_ENDPOINT);
+        $this->assertFalse($rejected['valid']);
+
+        $valid = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $this->assertTrue($valid['valid'], (string) ($valid['error'] ?? ''));
+    }
+
+    public function test_unavailable_jwks_is_rejected(): void
+    {
+        Http::fake([self::JWKS_URI => Http::response('unavailable', 503)]);
+
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $this->assertion(), self::TOKEN_ENDPOINT);
+        $this->assertFalse($result['valid']);
+        $this->assertSame('jwks_unavailable', $result['error'] ?? null);
+    }
+
+    public function test_missing_jwks_uri_is_rejected(): void
+    {
+        $result = OAuthClientJwtAuthentication::verify(
+            $this->client(''),
+            $this->assertion(),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($result['valid']);
+        $this->assertSame('jwks_uri_missing', $result['error'] ?? null);
+    }
+
+    /**
+     * @param array<string, mixed> $jwkOverrides
+     */
+    private function fakeJwks(array $jwkOverrides = []): void
+    {
+        Http::fake([
+            self::JWKS_URI => Http::response([
+                'keys' => [[
+                    'kty' => 'RSA',
+                    'alg' => 'RS256',
+                    'use' => 'sig',
+                    'kid' => self::KID,
+                    'n'   => self::base64urlEncode($this->keys['n']),
+                    'e'   => self::base64urlEncode($this->keys['e']),
+                ] + $jwkOverrides],
+            ]),
+        ]);
+    }
+
+    private function client(string $jwksUri = self::JWKS_URI): OAuthClient
+    {
+        return new OAuthClient([
+            'type' => 'cimd',
+            'client_id' => self::CLIENT_ID,
+            'client_id_hash' => hash('sha256', self::CLIENT_ID),
+            'token_endpoint_auth_method' => OAuthClientJwtAuthentication::METHOD,
+            'jwks_uri' => $jwksUri,
+        ]);
+    }
+
+    /**
+     * @param array<string, mixed> $headerOverrides
+     * @param array<string, mixed> $payloadOverrides
+     */
+    private function assertion(array $headerOverrides = [], array $payloadOverrides = []): string
+    {
+        $now = time();
+        $header = [
+            'alg' => 'RS256',
+            'kid' => self::KID,
+            'typ' => 'JWT',
+        ];
+        $payload = [
+            'iss' => self::CLIENT_ID,
+            'sub' => self::CLIENT_ID,
+            'aud' => self::TOKEN_ENDPOINT,
+            'jti' => bin2hex(random_bytes(16)),
+            'iat' => $now,
+            'exp' => $now + 300,
+        ];
+
+        foreach ($headerOverrides as $key => $value) {
+            $header[$key] = $value;
+        }
+        foreach ($payloadOverrides as $key => $value) {
+            if ($value === null) {
+                unset($payload[$key]);
+                continue;
+            }
+            $payload[$key] = $value;
+        }
+
+        $signed = self::base64urlEncode((string) json_encode($header, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE))
+            . '.'
+            . self::base64urlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+        $signature = '';
+        $this->assertTrue(openssl_sign($signed, $signature, $this->keys['private'], OPENSSL_ALGO_SHA256));
+
+        return $signed . '.' . self::base64urlEncode($signature);
+    }
+
+    private function pemBody(string $pem): string
+    {
+        $body = preg_replace('/-----[^-]+-----|\s+/', '', $pem);
+        $decoded = base64_decode((string) $body, true);
+        $this->assertNotFalse($decoded);
+
+        return $decoded;
+    }
+
+    private static function base64urlEncode(string $data): string
+    {
+        return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+    }
+
+    private static function base64urlDecode(string $data): string
+    {
+        $base64 = strtr($data, '-_', '+/');
+        $base64 .= str_repeat('=', (4 - (strlen($base64) % 4)) % 4);
+
+        return (string) base64_decode($base64, true);
+    }
+}
