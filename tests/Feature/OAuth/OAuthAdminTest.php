@@ -192,6 +192,112 @@ final class OAuthAdminTest extends TestCase
         $this->travelBack();
     }
 
+    public function test_cimd_private_key_jwt_is_preferred_from_supported_methods_and_kept_on_refresh(): void
+    {
+        $url = 'https://chatgpt.com/oauth/client.json';
+        $jwks = 'https://chatgpt.com/oauth/jwks.json';
+        $document = [
+            'client_id' => $url,
+            'client_name' => 'ChatGPT Private Key JWT',
+            'redirect_uris' => ['https://chatgpt.com/connector_platform_oauth_redirect'],
+            'grant_types' => ['authorization_code', 'refresh_token'],
+            'response_types' => ['code'],
+            // Явный token_endpoint_auth_method не задан: выбор идёт по списку,
+            // и private_key_jwt приоритетнее none.
+            'token_endpoint_auth_methods_supported' => ['none', 'private_key_jwt'],
+            'jwks_uri' => $jwks,
+        ];
+        \Illuminate\Support\Facades\Http::fakeSequence()
+            ->push($document)
+            ->push($document);
+
+        $first = OAuthClientResolver::resolve($url);
+        $this->assertNotNull($first);
+        $this->assertSame('private_key_jwt', $first->token_endpoint_auth_method);
+        $this->assertSame($jwks, $first->jwks_uri);
+
+        // Повторное разрешение после истечения кеша не сбрасывает метод на none.
+        $this->travel(2)->hours();
+        $second = OAuthClientResolver::resolve($url);
+        $this->assertSame($first->id, $second?->id);
+        $this->assertSame('private_key_jwt', $second?->token_endpoint_auth_method);
+        \Illuminate\Support\Facades\Http::assertSentCount(2);
+        $this->travelBack();
+    }
+
+    public function test_cimd_rejects_unsafe_jwks_uri_and_incompatible_auth_method(): void
+    {
+        $unsafeUrl = 'https://chatgpt.com/oauth/unsafe.json';
+        $incompatibleUrl = 'https://chatgpt.com/oauth/incompatible.json';
+        \Illuminate\Support\Facades\Http::fake([
+            $unsafeUrl => \Illuminate\Support\Facades\Http::response([
+                'client_id' => $unsafeUrl,
+                'redirect_uris' => ['https://chatgpt.com/connector_platform_oauth_redirect'],
+                'token_endpoint_auth_method' => 'private_key_jwt',
+                'jwks_uri' => 'http://127.0.0.1/jwks.json',
+            ]),
+            $incompatibleUrl => \Illuminate\Support\Facades\Http::response([
+                'client_id' => $incompatibleUrl,
+                'redirect_uris' => ['https://chatgpt.com/connector_platform_oauth_redirect'],
+                'token_endpoint_auth_methods_supported' => ['client_secret_basic'],
+            ]),
+        ]);
+
+        $this->assertNull(OAuthClientResolver::resolve($unsafeUrl));
+        $unsafeAudit = DB::table('oauth_audit')
+            ->where('event', 'cimd.invalid_document')
+            ->where('client_id_hash', OAuthClientResolver::hash($unsafeUrl))
+            ->first();
+        $this->assertNotNull($unsafeAudit);
+        $unsafeDetails = json_decode((string) $unsafeAudit->details, true);
+        $this->assertSame('unsafe_jwks_uri', $unsafeDetails['error']);
+        $this->assertSame('cimd.invalid_document', $unsafeDetails['result']);
+        $this->assertStringNotContainsString('127.0.0.1', (string) $unsafeAudit->details);
+
+        $this->assertNull(OAuthClientResolver::resolve($incompatibleUrl));
+        $incompatibleAudit = DB::table('oauth_audit')
+            ->where('event', 'cimd.invalid_document')
+            ->where('client_id_hash', OAuthClientResolver::hash($incompatibleUrl))
+            ->first();
+        $this->assertNotNull($incompatibleAudit);
+        $incompatibleDetails = json_decode((string) $incompatibleAudit->details, true);
+        $this->assertSame('auth_method_incompatible', $incompatibleDetails['error']);
+        \Illuminate\Support\Facades\Http::assertSentCount(2);
+    }
+
+    public function test_cimd_probe_reports_safe_failure_stage_and_parsed_method(): void
+    {
+        $url = 'https://chatgpt.com/oauth/probe.json';
+        \Illuminate\Support\Facades\Http::fakeSequence()
+            ->push('', 503)
+            ->push([
+                'client_id' => $url,
+                'client_name' => 'Probed Client',
+                'redirect_uris' => ['https://chatgpt.com/connector_platform_oauth_redirect'],
+                'token_endpoint_auth_method' => 'private_key_jwt',
+                'token_endpoint_auth_methods_supported' => ['none', 'private_key_jwt'],
+                'jwks_uri' => 'https://chatgpt.com/oauth/jwks.json',
+            ]);
+
+        $failed = OAuthClientResolver::probe($url);
+        $this->assertFalse($failed['loaded']);
+        $this->assertSame('fetch_or_validation_failed', $failed['error']);
+        $this->assertSame('http_503', $failed['stage']);
+
+        $ok = OAuthClientResolver::probe($url);
+        $this->assertTrue($ok['loaded']);
+        $this->assertTrue($ok['document_valid']);
+        $this->assertSame('private_key_jwt', $ok['auth_method']);
+        $this->assertTrue($ok['jwks_uri_present']);
+        $this->assertSame(['https://chatgpt.com/connector_platform_oauth_redirect'], $ok['redirect_uris']);
+        $this->assertNull($ok['error']);
+        $this->assertNull($ok['stage']);
+
+        $invalid = OAuthClientResolver::probe('http://insecure.example/client.json');
+        $this->assertSame('invalid_cimd_url', $invalid['error']);
+        $this->assertSame('url_check', $invalid['stage']);
+    }
+
     private function user(string $email, bool $platform, array $admins): User
     {
         config(['nabilet.platform_admins' => $admins, 'nabilet.single_tenant_admin' => false]);

@@ -500,13 +500,23 @@ final class AgentDiagnostics
             }
         };
 
-        $auditErrors = null;
+        $auditEntries = null;
+        $failedEntries = null;
         try {
-            $auditErrors = DB::table('oauth_audits')
+            $auditEntries = (int) DB::table('oauth_audit')
                 ->where('created_at', '>=', now()->subDay())
                 ->count();
+            $failedEntries = (int) DB::table('oauth_audit')
+                ->where('created_at', '>=', now()->subDay())
+                ->where(function ($query): void {
+                    $query->where('event', 'like', '%.failed')
+                        ->orWhere('event', 'like', '%_failed')
+                        ->orWhere('details', 'like', '%"error"%');
+                })
+                ->count();
         } catch (\Throwable) {
-            $auditErrors = null;
+            $auditEntries = null;
+            $failedEntries = null;
         }
 
         return [
@@ -517,9 +527,116 @@ final class AgentDiagnostics
             'access_tokens' => $count('oauth_access_tokens'),
             'consents' => $count('oauth_consents'),
             'pending_authorization_codes' => $count('oauth_authorization_codes'),
-            'audit_entries_last_24h' => $auditErrors,
+            'audit_entries_last_24h' => $auditEntries,
+            'failed_entries_last_24h' => $failedEntries,
+            'last_authorization_attempt' => $this->lastAuthorizationAttempt(),
             'note' => 'Секреты, токены и коды авторизации не раскрываются.',
         ];
+    }
+
+    /**
+     * Последняя попытка OAuth-авторизации/обмена: только безопасные факты.
+     * В журнале нет токенов, кодов, state и секретов — только event и
+     * whitelisted-поля details.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function lastAuthorizationAttempt(): ?array
+    {
+        try {
+            $row = DB::table('oauth_audit')
+                ->where(function ($query): void {
+                    $query->where('event', 'like', 'authorize.%')
+                        ->orWhere('event', 'like', 'token.%')
+                        ->orWhere('event', 'like', 'cimd.%')
+                        ->orWhere('event', 'like', 'client.%');
+                })
+                ->orderByDesc('id')
+                ->first(['id', 'event', 'client_id_hash', 'details', 'created_at']);
+            if ($row === null) {
+                return null;
+            }
+
+            $details = is_string($row->details)
+                ? (json_decode($row->details, true) ?: [])
+                : (is_array($row->details) ? $row->details : []);
+            if (! is_array($details)) {
+                $details = [];
+            }
+            $clientName = null;
+            if (is_string($row->client_id_hash) && $row->client_id_hash !== '') {
+                try {
+                    $clientName = DB::table('oauth_clients')
+                        ->where('client_id_hash', $row->client_id_hash)
+                        ->value('name');
+                } catch (\Throwable) {
+                    $clientName = null;
+                }
+            }
+
+            $safeDetails = [];
+            foreach (['error', 'reason', 'result', 'grant_type', 'scopes', 'resource', 'transaction_id'] as $key) {
+                if (isset($details[$key]) && is_scalar($details[$key])) {
+                    $safeDetails[$key] = (string) $details[$key];
+                }
+            }
+
+            return [
+                'id' => (int) $row->id,
+                'event' => (string) $row->event,
+                'client_name' => is_string($clientName) && $clientName !== '' ? $clientName : null,
+                'client_id_hash' => is_string($row->client_id_hash) ? $row->client_id_hash : null,
+                'details' => $safeDetails,
+                'result' => $this->attemptResult((string) $row->event, $safeDetails),
+                'created_at' => (string) $row->created_at,
+            ];
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * Человекочитаемый итог попытки: ok / error / in_progress.
+     *
+     * @param array<string, string> $details
+     */
+    private function attemptResult(string $event, array $details): string
+    {
+        $error = $details['error'] ?? null;
+        $result = $details['result'] ?? null;
+        if (is_string($error) && $error !== '' && ! in_array($error, ['ok', 'success'], true)) {
+            return 'error';
+        }
+        if (is_string($result)
+            && (in_array($result, ['access_denied'], true)
+                || str_contains($result, 'fail')
+                || str_contains($result, 'error'))) {
+            return 'error';
+        }
+        if (in_array($event, [
+            'authorize.started',
+            'authorize.login',
+            'authorize.redirect_sent',
+            'token.request_received',
+        ], true)) {
+            return 'in_progress';
+        }
+        if (in_array($event, [
+            'authorize.approved',
+            'authorize.code_issued',
+            'authorize.repeated',
+            'token.issued',
+            'token.refreshed',
+            'cimd.loaded',
+        ], true)) {
+            return 'ok';
+        }
+        if (is_string($result)
+            && (in_array($result, ['ok', 'success'], true) || str_contains($result, 'approved'))) {
+            return 'ok';
+        }
+
+        return 'error';
     }
 
     /**

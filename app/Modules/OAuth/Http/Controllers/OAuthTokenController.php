@@ -17,7 +17,6 @@ use Nabilet\Modules\OAuth\Support\OAuthAuthorizationService;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
 use Nabilet\Modules\OAuth\Support\OAuthScopeService;
-use Illuminate\Support\Facades\Log;
 use Nabilet\Core\Support\Sha256Hex;
 use Nabilet\Modules\OAuth\Support\OAuthClientJwtAuthentication;
 use Nabilet\Modules\OAuth\Support\OAuthTokenService;
@@ -72,9 +71,14 @@ final class OAuthTokenController extends Controller
             return $this->error('invalid_client', 'Unknown client.', 401);
         }
 
-        if (! $this->verifyClientAuthentication($request, $client)) {
+        $auth = $this->verifyClientAuthentication($request, $client);
+        if (! $auth['valid']) {
+            // В журнал уходит только безопасный код этапа проверки клиента.
+            // Сам client_assertion, подпись, ключи и секреты не логируются.
             OAuthAuditService::record('token.exchange_failed', null, (string) $client->client_id_hash, [
-                'grant_type' => $grant, 'error' => 'invalid_client',
+                'grant_type' => $grant,
+                'error' => 'invalid_client',
+                'reason' => $auth['error'] ?? 'unknown',
             ], $request);
 
             return $this->error('invalid_client', 'Client authentication failed.', 401);
@@ -230,38 +234,31 @@ final class OAuthTokenController extends Controller
     }
 
     /**
-     * Проверка аутентификации клиента: none, client_secret_post/basic,
-     * client_assertion (private_key_jwt).
+     * Проверка аутентификации клиента: none, client_assertion
+     * (private_key_jwt), а также client_secret_post/basic для ранее
+     * зарегистрированных клиентов (новым DCR-клиентам секрет не выдаётся).
+     *
+     * @return array{valid: bool, error?: string}
      */
-    private function verifyClientAuthentication(Request $request, \Nabilet\Modules\OAuth\Models\OAuthClient $client): bool
+    private function verifyClientAuthentication(Request $request, \Nabilet\Modules\OAuth\Models\OAuthClient $client): array
     {
         $method = (string) $client->token_endpoint_auth_method;
 
         if ($method === 'none') {
-            return true;
+            return ['valid' => true];
         }
 
         if ($method === self::METHOD_PRIVATE_KEY_JWT) {
             $assertion = trim((string) $request->input('client_assertion', ''));
             if ($assertion === '') {
-                return false;
+                return ['valid' => false, 'error' => 'client_assertion_missing'];
             }
 
-            $result = OAuthClientJwtAuthentication::verify(
+            return OAuthClientJwtAuthentication::verify(
                 $client,
                 $assertion,
                 rtrim((string) config('app.url', ''), '/') . '/oauth/token',
             );
-
-            if (! $result['valid']) {
-                Log::debug('OAuth client_assertion rejected', [
-                    'client_id_hash' => $client->client_id_hash,
-                    'error'          => $result['error'] ?? 'unknown',
-                ]);
-                return false;
-            }
-
-            return true;
         }
 
         $secret = '';
@@ -280,14 +277,16 @@ final class OAuthTokenController extends Controller
             }
         } else {
             // Неподдерживаемый метод аутентификации — отклоняем.
-            return false;
+            return ['valid' => false, 'error' => 'unsupported_auth_method'];
         }
 
         if ($secret === '' || $client->client_secret_hash === null) {
-            return false;
+            return ['valid' => false, 'error' => 'invalid_client_secret'];
         }
 
-        return hash_equals((string) $client->client_secret_hash, Sha256Hex::of($secret));
+        return hash_equals((string) $client->client_secret_hash, Sha256Hex::of($secret))
+            ? ['valid' => true]
+            : ['valid' => false, 'error' => 'invalid_client_secret'];
     }
 
     private function error(string $error, string $description, int $status = 400): JsonResponse

@@ -1,17 +1,21 @@
 <script setup lang="ts">
 /**
- * Раздел «ИИ-агент»: выпуск токенов без терминала + одобрение действий.
+ * Раздел «ИИ-агент»: подключение MCP, статус, токены и одобрение действий.
  *
- * На шаред-хостинге нет SSH, поэтому `php artisan nabilet:agent-token`
- * недоступен — токены выпускаются здесь. Plaintext показывается один раз,
- * как у токенов киоска: в списке живут только имя, способности и даты.
+ * Главная задача страницы — понятный путь подключения ChatGPT через OAuth 2.1
+ * без терминала и без персонального Bearer-токена:
+ *   статус → шкала этапов → MCP URL с копированием → краткая инструкция →
+ *   проверка готовности MCP → подключённые приложения → последняя попытка.
+ *
+ * Расширенные настройки OAuth (клиенты, согласия, журнал, диагностика) скрыты
+ * и открываются по кнопке. Персональные токены остаются для Bearer-клиентов.
  *
  * Write-инструменты агента не меняют данные сразу: они сохраняют снимок в
  * agent_actions. Человек видит резюме здесь и одобряет; возврат требует
  * дополнительной фразы REFUND. Никаких «агент сам решил» — только явное
  * подтверждение ответственного сотрудника.
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import NButton from '@/components/ui/NButton.vue'
 import NInput from '@/components/ui/NInput.vue'
 import NModal from '@/components/ui/NModal.vue'
@@ -45,6 +49,95 @@ interface AgentAction {
   error: string | null
 }
 
+interface ConnectionStep {
+  key: string
+  label: string
+  description: string
+  done: boolean
+}
+
+interface ReadinessCheck {
+  key: string
+  label: string
+  ok: boolean
+  detail: string
+}
+
+interface Attempt {
+  id: number
+  event: string
+  client_name: string | null
+  details: Record<string, string>
+  result?: string
+  created_at: string
+}
+
+interface ConnectedApp {
+  id: number
+  client_name: string
+  client_type: string | null
+  user_email: string | null
+  scopes: string[]
+  audience: string
+  expires_at: string
+  last_used_at: string | null
+  created_at: string
+  status: string
+}
+
+interface AgentConnection {
+  endpoint: string
+  transport: string
+  auth_methods: string[]
+  auth_header: string
+  oauth?: {
+    available: boolean
+    issuer: string
+    resource: string
+    protected_resource_metadata: string
+    authorization_server_metadata: string
+    authorization_endpoint: string
+    token_endpoint: string
+    client_auth_methods: string[]
+    pkce: string
+  }
+  steps?: ConnectionStep[]
+  capabilities: Record<string, string>
+  groups: Record<string, Array<{ name: string; description: string; read_only: boolean }>>
+  client_config: Record<string, unknown>
+  rate_limit: string
+  checks: {
+    route_registered: boolean
+    active_tokens: number
+    oauth_available?: boolean
+    discovery_routes?: boolean
+    metadata_valid?: boolean
+    ok: boolean
+    message: string
+  }
+  docs: string
+}
+
+interface OAuthOverview {
+  connected_apps: ConnectedApp[]
+  connected_apps_count: number
+  last_authorization_attempt: Attempt | null
+  recent_attempts: Attempt[]
+  steps: ConnectionStep[]
+}
+
+interface Readiness {
+  ok: boolean
+  checked_at: string
+  checks: ReadinessCheck[]
+  steps: ConnectionStep[]
+  summary: {
+    connected_apps: number
+    last_authorization_attempt: Attempt | null
+  }
+  message: string
+}
+
 const CAPABILITIES = [
   { value: 'agent:read', label: 'Чтение бизнес-данных своей организации', hint: 'Заказы, события, продажи; только организации владельца токена.' },
   { value: 'agent:system:read', label: 'Системная диагностика (только системный администратор)', hint: 'Журналы, очередь, бэкапы, путь сервера, глобальные настройки.' },
@@ -56,39 +149,134 @@ const CAPABILITIES = [
   { value: 'agent:content:write', label: 'Подготавливать изменения контента и витрины', hint: 'Черновики страниц/событий, тема и SEO. Применение после одобрения человеком.' },
 ]
 
-interface AgentConnection {
-  endpoint: string
-  transport: string
-  auth_header: string
-  capabilities: Record<string, string>
-  groups: Record<string, Array<{ name: string; description: string; read_only: boolean }>>
-  client_config: Record<string, unknown>
-  rate_limit: string
-  checks: { route_registered: boolean; active_tokens: number; ok: boolean; message: string }
-  docs: string
-}
-
 const tab = ref<string>('connection')
 const tabs = [
   { value: 'connection', label: 'Подключение' },
-  { value: 'grants', label: 'Подключённые клиенты' },
-  { value: 'tokens', label: 'Права доступа' },
+  { value: 'tokens', label: 'Токены (Bearer)' },
   { value: 'actions', label: 'Ожидают подтверждения' },
-  { value: 'audit', label: 'Журнал' },
-  { value: 'oauth', label: 'Расширенные настройки' },
 ]
 
 const connection = ref<AgentConnection | null>(null)
+const overview = ref<OAuthOverview | null>(null)
+const readiness = ref<Readiness | null>(null)
 const tokens = ref<AgentToken[]>([])
 const actions = ref<AgentAction[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
+const checkingReadiness = ref(false)
+const readinessError = ref<string | null>(null)
+const exporting = ref(false)
+const advancedOpen = ref(false)
 
 const issueOpen = ref(false)
 const issueName = ref('Дежурный агент')
 const issueEmail = ref('')
 const selectedCapabilities = ref<string[]>(['agent:read'])
 const oneTimeToken = ref<string | null>(null)
+
+const steps = computed<ConnectionStep[]>(() => {
+  const list = overview.value?.steps ?? connection.value?.steps ?? []
+  if (list.length > 0) return list
+  return [
+    {
+      key: 'endpoint',
+      label: 'MCP-сервер доступен',
+      description: connection.value?.checks.route_registered ? 'Маршрут /mcp зарегистрирован.' : 'Маршрут /mcp не зарегистрирован.',
+      done: Boolean(connection.value?.checks.route_registered),
+    },
+    {
+      key: 'oauth',
+      label: 'OAuth 2.1 опубликован',
+      description: connection.value?.checks.oauth_available ? 'Discovery и PKCE S256 доступны.' : 'Проверьте discovery-маршруты и метаданные OAuth.',
+      done: Boolean(connection.value?.checks.oauth_available),
+    },
+  ]
+})
+
+const connectedApps = computed<ConnectedApp[]>(() => overview.value?.connected_apps ?? [])
+const lastAttempt = computed<Attempt | null>(() => overview.value?.last_authorization_attempt ?? null)
+const recentAttempts = computed<Attempt[]>(() => overview.value?.recent_attempts ?? [])
+const toolCount = computed(() =>
+  Object.values(connection.value?.groups ?? {}).reduce((sum, list) => sum + list.length, 0))
+
+const EVENT_LABELS: Record<string, string> = {
+  'authorize.started': 'Начата авторизация',
+  'authorize.login': 'Вход в Nabilet выполнен',
+  'authorize.approved': 'Доступ подтверждён',
+  'authorize.code_issued': 'Выдан код авторизации',
+  'authorize.redirect_sent': 'Клиент перенаправлен',
+  'authorize.denied': 'Доступ отклонён пользователем',
+  'authorize.repeated': 'Повторная отправка формы',
+  'authorize.session_lost': 'Сессия авторизации потеряна или истекла',
+  'authorize.client_failed': 'Клиент не распознан',
+  'authorize.invalid_redirect': 'Недопустимый redirect_uri',
+  'authorize.invalid_request': 'Некорректный запрос авторизации',
+  'authorize.login_failed': 'Неудачный вход в Nabilet',
+  'token.request_received': 'Получен запрос на токен',
+  'token.issued': 'Токен выдан',
+  'token.refreshed': 'Токен обновлён',
+  'token.exchange_failed': 'Ошибка обмена кода на токен',
+  'cimd.loaded': 'Документ клиента CIMD загружен',
+  'cimd.fetch_failed': 'Не удалось загрузить документ клиента CIMD',
+  'cimd.unsafe_host': 'CIMD-документ отклонён: небезопасный хост',
+  'cimd.invalid_document': 'CIMD-документ не прошёл проверку',
+  'cimd.disabled': 'CIMD отключён в настройках',
+  'client.unknown': 'Неизвестный клиент',
+}
+
+const ERROR_LABELS: Record<string, string> = {
+  invalid_client: 'Приложение не прошло проверку подлинности. Проверьте redirect_uri, ключи JWKS или client_id.',
+  unknown_client: 'Сервер не знает этот client_id: документ CIMD недоступен или клиент не зарегистрирован.',
+  invalid_redirect_uri: 'redirect_uri не входит в список, заявленный приложением.',
+  unsupported_response_type: 'Приложение запросило неподдерживаемый response_type — нужен code.',
+  pkce_s256_required: 'Приложение не передало PKCE S256 — подключение по OAuth 2.1 запрещено.',
+  invalid_resource: 'Приложение указало resource, не совпадающий с URL этого MCP-сервера.',
+  invalid_scope: 'Запрошены только неизвестные или недоступные права.',
+  invalid_grant: 'Код авторизации или refresh-токен недействителен, истёк или уже использован.',
+  invalid_request: 'Запрос составлен не по спецификации OAuth: не хватает обязательного параметра.',
+  request_expired: 'Время ожидания подтверждения в браузере истекло. Начните подключение заново из ChatGPT.',
+  pending_request_missing: 'Транзакция авторизации не найдена: возможно, истёк срок или ссылка открыта в другом браузере.',
+  client_assertion_missing: 'Клиент объявил private_key_jwt, но не передал client_assertion.',
+  unsupported_auth_method: 'Клиент использует метод аутентификации, не поддерживаемый сервером.',
+  invalid_client_secret: 'Неверный client_secret.',
+  claims_expired: 'client_assertion просрочен.',
+  claims_aud_mismatch: 'aud в client_assertion не совпадает с адресом token endpoint.',
+  claims_iss_mismatch: 'iss в client_assertion не совпадает с client_id.',
+  claims_sub_mismatch: 'sub в client_assertion не совпадает с client_id.',
+  invalid_signature: 'Подпись client_assertion не совпала с ключом из JWKS.',
+  key_not_found: 'В JWKS нет ключа с указанным kid.',
+  replayed_jti: 'client_assertion уже использован (повтор jti).',
+  jwks_unavailable: 'Не удалось получить JWKS клиента.',
+  jwks_uri_missing: 'Клиент не указал jwks_uri для private_key_jwt.',
+  auth_method_incompatible: 'Документ клиента заявляет метод аутентификации, не поддерживаемый сервером.',
+  network_error: 'Сервер не смог связаться с документом клиента или JWKS.',
+  unsafe_host: 'Адрес документа клиента не прошёл проверку безопасности.',
+  schema_mismatch: 'Документ клиента не соответствует CIMD-схеме.',
+  unsafe_redirect_uri: 'Документ клиента содержит недопустимый redirect_uri.',
+  too_many_redirects: 'Слишком много редиректов при загрузке документа клиента.',
+  too_large: 'Документ клиента превышает допустимый размер.',
+}
+
+function eventLabel(event: string): string {
+  return EVENT_LABELS[event] ?? event
+}
+
+function attemptError(attempt: Attempt): string | null {
+  const details = attempt.details ?? {}
+  const code = details.error || details.reason || ''
+  if (!code) return null
+  const human = ERROR_LABELS[code]
+  return human ? `${human} (код: ${code})` : `Код ошибки: ${code}`
+}
+
+function attemptTone(attempt: Attempt | null): 'mint' | 'rose' | 'sun' | 'neutral' {
+  if (!attempt) return 'neutral'
+  if (attempt.result === 'ok') return 'mint'
+  if (attempt.result === 'in_progress') return 'sun'
+  if (attempt.result === 'error') return 'rose'
+  if (attempt.details?.error) return 'rose'
+  return 'mint'
+}
 
 async function copyEndpoint(): Promise<void> {
   if (!connection.value) return
@@ -107,18 +295,55 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const [c, t, a] = await Promise.all([
+    const [c, o, t, a] = await Promise.all([
       get<AgentConnection>('/admin/agent/connection'),
+      get<OAuthOverview>('/admin/agent/oauth-overview'),
       get<AgentToken[]>('/admin/agent/tokens'),
       get<AgentAction[]>('/admin/agent/actions?per_page=50'),
     ])
     connection.value = c.data
+    overview.value = o.data
     tokens.value = t.data
     actions.value = a.data
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Не удалось загрузить данные агента'
   } finally {
     loading.value = false
+  }
+}
+
+async function checkReadiness(): Promise<void> {
+  checkingReadiness.value = true
+  readinessError.value = null
+  try {
+    const res = await get<Readiness>('/admin/agent/readiness')
+    readiness.value = res.data
+  } catch (e) {
+    readiness.value = null
+    readinessError.value = e instanceof Error ? e.message : 'Не удалось проверить готовность MCP'
+  } finally {
+    checkingReadiness.value = false
+  }
+}
+
+async function exportReport(): Promise<void> {
+  exporting.value = true
+  try {
+    const res = await get<Record<string, unknown>>('/admin/agent/diagnostic-report')
+    const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `nabilet-agent-report-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    ui.notify('mint', 'Отчёт скачан', 'Файл обезличен: без токенов, кодов и секретов.')
+  } catch (e) {
+    ui.notify('rose', 'Ошибка', e instanceof Error ? e.message : 'Не удалось сформировать отчёт')
+  } finally {
+    exporting.value = false
   }
 }
 
@@ -226,75 +451,213 @@ onMounted(load)
       <div>
         <h1 class="text-xl font-semibold text-content">ИИ-агент</h1>
         <p class="mt-1 max-w-3xl text-sm text-subtle">
-          Токены выпускаются здесь — терминал на хостинге не нужен. Изменения агент
-          только подготавливает: вы видите резюме и одобряете его вручную. Возврат
-          дополнительно требует фразы <code class="rounded bg-surface-2 px-1">REFUND</code>.
+          Подключение ChatGPT и других MCP-клиентов по OAuth 2.1 — персональный Bearer-токен
+          для этого не нужен. Токены ниже нужны только клиентам с поддержкой Bearer.
+          Изменения агент только подготавливает: вы видите резюме и одобряете его вручную.
         </p>
       </div>
-      <div class="flex gap-2">
-        <NButton variant="ghost" size="sm" @click="load">Обновить</NButton>
+      <div class="flex flex-wrap gap-2">
+        <NButton variant="ghost" size="sm" :disabled="loading" @click="load">Обновить</NButton>
+        <NButton variant="ghost" size="sm" :disabled="exporting" @click="exportReport">
+          {{ exporting ? 'Сборка отчёта…' : 'Экспорт обезличенного отчёта' }}
+        </NButton>
         <NButton variant="primary" size="sm" @click="openIssue">Выпустить токен</NButton>
       </div>
     </header>
 
-    <p v-if="error" role="alert" class="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">{{ error }}</p>
+    <p v-if="error" role="alert" class="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">
+      {{ error }}
+    </p>
 
     <NSegmented v-model="tab" :segments="tabs" class="mb-5" />
 
     <template v-if="['connection', 'tokens', 'actions'].includes(tab)">
-    <section v-if="connection && tab === 'connection'" class="rounded-xl border border-line bg-surface p-4">
-      <div class="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 class="text-base font-semibold text-content">Подключение MCP</h2>
-          <p class="mt-1 text-sm text-subtle">{{ connection.transport }} · {{ connection.rate_limit }}</p>
+    <section v-if="connection && tab === 'connection'" class="space-y-4">
+      <div class="rounded-xl border border-line bg-surface p-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="text-base font-semibold text-content">Подключение MCP</h2>
+            <p class="mt-1 text-sm text-subtle">{{ connection.transport }} · {{ connection.rate_limit }}</p>
+          </div>
+          <NBadge :tone="connection.checks.ok ? 'mint' : 'sun'">
+            {{ connection.checks.ok ? 'Готово к подключению' : 'Требуется настройка' }}
+          </NBadge>
         </div>
-        <NBadge :tone="connection.checks.ok ? 'mint' : 'sun'">
-          {{ connection.checks.ok ? 'Готово к подключению' : 'Требуется настройка' }}
-        </NBadge>
+        <p class="mt-3 text-sm" :class="connection.checks.ok ? 'text-mint-300' : 'text-sun-300'">
+          {{ connection.checks.message }}
+        </p>
+        <p class="mt-1 text-xs text-subtle">
+          OAuth 2.1: {{ connection.oauth?.available ? 'включён' : 'недоступен' }} ·
+          PKCE {{ connection.oauth?.pkce ?? 'S256' }} ·
+          аутентификация клиента: {{ (connection.oauth?.client_auth_methods ?? ['none']).join(', ') }}
+        </p>
+        <p v-if="!connection.checks.ok" class="mt-2 text-xs text-sun-300">
+          Администратору: проверьте, что миграции OAuth применены, а discovery-маршруты и
+          <code class="rounded bg-surface-2 px-1">config/oauth.php</code> не отключены.
+        </p>
+
+        <div class="mt-4 rounded-xl border border-line p-4">
+          <h3 class="text-sm font-semibold text-content">Шкала подключения</h3>
+          <ol class="mt-3 space-y-2">
+            <li v-for="(step, index) in steps" :key="step.key" class="flex items-start gap-3">
+              <span
+                class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+                :class="step.done ? 'bg-mint-500/20 text-mint-300' : 'bg-surface-2 text-subtle'"
+              >{{ step.done ? '✓' : index + 1 }}</span>
+              <span>
+                <span class="block text-sm" :class="step.done ? 'text-content' : 'text-subtle'">{{ step.label }}</span>
+                <span class="block text-xs text-subtle">{{ step.description }}</span>
+              </span>
+            </li>
+          </ol>
+        </div>
       </div>
-      <div class="mt-4 rounded-xl border border-line p-4 text-sm text-content">
-        <h3 class="font-semibold">ChatGPT: подключение через OAuth</h3>
-        <ol class="mt-2 list-inside list-decimal space-y-2">
-          <li>Скопируйте адрес MCP-сервера.</li>
-          <li>Добавьте MCP-приложение в ChatGPT и укажите этот адрес.</li>
-          <li>Войдите в Nabilet, подтвердите права и вернитесь в ChatGPT.</li>
-          <li>Попросите выполнить доступный инструмент только для чтения.</li>
+
+      <div class="rounded-xl border border-line bg-surface p-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="text-base font-semibold text-content">Адрес MCP-сервера</h2>
+            <p class="mt-1 break-all font-mono text-sm text-content">{{ connection.endpoint }}</p>
+          </div>
+          <NButton variant="primary" size="sm" @click="copyEndpoint">Скопировать адрес MCP</NButton>
+        </div>
+        <h3 class="mt-4 text-sm font-semibold text-content">Как подключить ChatGPT</h3>
+        <ol class="mt-2 list-inside list-decimal space-y-1 text-sm text-content">
+          <li>Скопируйте адрес MCP-сервера кнопкой выше.</li>
+          <li>В ChatGPT откройте настройки коннекторов (разработчик) и добавьте новый MCP-сервер с этим URL.</li>
+          <li>ChatGPT сам пройдёт discovery OAuth, откроет страницу Nabilet — войдите и подтвердите доступ.</li>
+          <li>Вернитесь в ChatGPT и попросите выполнить инструмент только для чтения, например «получить версию приложения».</li>
         </ol>
-        <NButton class="mt-3" variant="primary" size="sm" @click="copyEndpoint">Скопировать адрес MCP</NButton>
-        <p class="mt-3 text-xs text-subtle">Персональные токены предназначены для клиентов с поддержкой Bearer. Проверка маршрутов ниже не подтверждает подключение внешнего клиента.</p>
-      </div>
-      <p class="mt-3 text-sm" :class="connection.checks.ok ? 'text-mint-300' : 'text-sun-300'">
-        {{ connection.checks.message }}
-      </p>
-      <dl class="mt-4 grid gap-3 text-sm sm:grid-cols-2">
-        <div>
-          <dt class="text-xs uppercase tracking-wide text-subtle">Адрес сервера</dt>
-          <dd class="mt-1 break-all font-mono text-content">{{ connection.endpoint }}</dd>
+        <p class="mt-3 text-xs text-subtle">
+          Redirect URI приложения: <code class="rounded bg-surface-2 px-1">https://chatgpt.com/connector_platform_oauth_redirect</code>.
+          Персональный Bearer-токен для OAuth-подключения не требуется.
+        </p>
+        <div class="mt-4 flex flex-wrap items-center gap-2">
+          <NButton variant="ghost" size="sm" :disabled="checkingReadiness" @click="checkReadiness">
+            {{ checkingReadiness ? 'Проверка…' : 'Проверить готовность MCP' }}
+          </NButton>
+          <span class="text-xs text-subtle">Проверка выполняется на сервере и не обращается к внешним сервисам.</span>
         </div>
-        <div>
-          <dt class="text-xs uppercase tracking-wide text-subtle">Заголовок авторизации</dt>
-          <dd class="mt-1 break-all font-mono text-content">{{ connection.auth_header }}</dd>
-        </div>
-      </dl>
-      <details class="mt-4 text-sm">
-        <summary class="cursor-pointer text-subtle">Конфигурация клиента (OpenCode / Codex)</summary>
-        <pre class="mt-2 overflow-x-auto rounded-lg bg-surface-2 p-3 text-xs text-content">{{ JSON.stringify(connection.client_config, null, 2) }}</pre>
-      </details>
-      <div class="mt-4 grid gap-4 text-sm md:grid-cols-2">
-        <div v-for="(tools, group) in connection.groups" :key="group">
-          <h3 class="text-xs uppercase tracking-wide text-subtle">
-            {{ group === 'diagnostics' ? 'Диагностика (read-only)' : (group === 'content' ? 'Контент и проверки (read-only)' : 'Данные и подготовка действий') }}
-          </h3>
+        <p v-if="readinessError" role="alert" class="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">
+          {{ readinessError }}
+        </p>
+        <div v-if="readiness" class="mt-3 rounded-lg border p-3 text-sm"
+             :class="readiness.ok ? 'border-mint-500/30 bg-mint-500/10' : 'border-sun-500/30 bg-sun-500/10'">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-medium" :class="readiness.ok ? 'text-mint-300' : 'text-sun-300'">{{ readiness.message }}</span>
+            <NBadge :tone="readiness.ok ? 'mint' : 'sun'">{{ readiness.ok ? 'Готово' : 'Есть замечания' }}</NBadge>
+          </div>
           <ul class="mt-2 space-y-1">
-            <li v-for="tool in tools" :key="tool.name" class="text-content">
-              <code class="text-xs">{{ tool.name }}</code>
-              <span v-if="tool.read_only" class="ml-1 text-xs text-subtle">· только чтение</span>
+            <li v-for="check in readiness.checks" :key="check.key" class="flex items-start gap-2">
+              <span :class="check.ok ? 'text-mint-300' : 'text-rose-300'">{{ check.ok ? '✓' : '✕' }}</span>
+              <span>
+                <span class="block text-content">{{ check.label }}</span>
+                <span class="block text-xs text-subtle">{{ check.detail }}</span>
+              </span>
+            </li>
+          </ul>
+          <p class="mt-2 text-xs text-subtle">Проверено: {{ readiness.checked_at }}</p>
+        </div>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <div class="rounded-xl border border-line bg-surface p-4">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-base font-semibold text-content">Последняя попытка авторизации</h2>
+            <NBadge v-if="lastAttempt" :tone="attemptTone(lastAttempt)">
+              {{ attemptTone(lastAttempt) === 'rose' ? 'Ошибка' : (attemptTone(lastAttempt) === 'sun' ? 'В процессе' : 'Успешно') }}
+            </NBadge>
+          </div>
+          <div v-if="!lastAttempt" class="mt-2 text-sm text-subtle">
+            Попыток авторизации ещё не было. Она появится здесь после первого подключения из ChatGPT.
+          </div>
+          <div v-else class="mt-2 space-y-1 text-sm">
+            <p class="text-content">
+              <span class="font-medium">{{ eventLabel(lastAttempt.event) }}</span>
+              <code class="ml-2 text-xs text-subtle">{{ lastAttempt.event }}</code>
+            </p>
+            <p class="text-xs text-subtle">
+              {{ lastAttempt.created_at }}
+              <template v-if="lastAttempt.client_name"> · {{ lastAttempt.client_name }}</template>
+            </p>
+            <p v-if="attemptError(lastAttempt)" role="alert" class="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-300">
+              {{ attemptError(lastAttempt) }}
+            </p>
+            <p v-if="recentAttempts.length > 1" class="pt-1 text-xs text-subtle">
+              Последние события: <span v-for="(item, idx) in recentAttempts.slice(0, 4)" :key="item.id">
+                <span v-if="idx > 0"> · </span>{{ eventLabel(item.event) }}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-line bg-surface p-4">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-base font-semibold text-content">Подключённые приложения</h2>
+            <NBadge :tone="connectedApps.length > 0 ? 'mint' : 'neutral'">{{ connectedApps.length }}</NBadge>
+          </div>
+          <div v-if="connectedApps.length === 0" class="mt-2 text-sm text-subtle">
+            Пока ни одно OAuth-приложение не подключено. После подтверждения доступа в браузере
+            приложение появится здесь автоматически.
+          </div>
+          <ul v-else class="mt-2 space-y-2">
+            <li v-for="app in connectedApps" :key="app.id" class="rounded-lg border border-line p-3 text-sm">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-medium text-content">{{ app.client_name }}</span>
+                <NBadge tone="mint">активно</NBadge>
+              </div>
+              <p class="mt-1 text-xs text-subtle">
+                <template v-if="app.user_email">{{ app.user_email }} · </template>
+                <template v-if="app.last_used_at">использовано {{ app.last_used_at }} · </template>
+                действует до {{ app.expires_at }}
+              </p>
+              <p class="mt-1 text-xs text-subtle">Права: {{ app.scopes.join(', ') || '—' }}</p>
             </li>
           </ul>
         </div>
       </div>
-      <p class="mt-4 text-xs text-subtle">
-        Инструкция: <code>{{ connection.docs }}</code>. Назначение полномочий — выше в списке токенов.
+
+      <details class="rounded-xl border border-line bg-surface p-4 text-sm">
+        <summary class="cursor-pointer text-subtle">Конфигурация клиента (OpenCode / Codex)</summary>
+        <pre class="mt-2 overflow-x-auto rounded-lg bg-surface-2 p-3 text-xs text-content">{{ JSON.stringify(connection.client_config, null, 2) }}</pre>
+      </details>
+
+      <details class="rounded-xl border border-line bg-surface p-4 text-sm">
+        <summary class="cursor-pointer text-subtle">Инструменты MCP ({{ toolCount }})</summary>
+        <div class="mt-4 grid gap-4 text-sm md:grid-cols-2">
+          <div v-for="(tools, group) in connection.groups" :key="group">
+            <h3 class="text-xs uppercase tracking-wide text-subtle">
+              {{ group === 'diagnostics' ? 'Диагностика (read-only)' : (group === 'content' ? 'Контент и проверки (read-only)' : 'Данные и подготовка действий') }}
+            </h3>
+            <ul class="mt-2 space-y-1">
+              <li v-for="tool in tools" :key="tool.name" class="text-content">
+                <code class="text-xs">{{ tool.name }}</code>
+                <span v-if="tool.read_only" class="ml-1 text-xs text-subtle">· только чтение</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </details>
+
+      <div class="rounded-xl border border-line bg-surface p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-semibold text-content">Расширенные настройки OAuth</h2>
+            <p class="mt-1 text-xs text-subtle">
+              Клиенты, согласия, журнал аудита и диагностика — для администраторов и разбора инцидентов.
+            </p>
+          </div>
+          <NButton variant="ghost" size="sm" @click="advancedOpen = !advancedOpen">
+            {{ advancedOpen ? 'Скрыть' : 'Показать расширенные настройки' }}
+          </NButton>
+        </div>
+        <div v-if="advancedOpen" class="mt-4">
+          <AdminOAuthPanel initial-tab="overview" />
+        </div>
+      </div>
+
+      <p class="text-xs text-subtle">
+        Инструкция: <code>{{ connection.docs }}</code>. Назначение полномочий — во вкладке «Токены (Bearer)».
       </p>
     </section>
 
@@ -329,9 +692,13 @@ onMounted(load)
     </section>
 
     <section v-if="tab === 'tokens'">
-      <h2 class="mb-3 text-base font-semibold text-content">Токены</h2>
+      <h2 class="mb-1 text-base font-semibold text-content">Персональные токены (Bearer)</h2>
+      <p class="mb-3 text-xs text-subtle">
+        Нужны только клиентам, которые умеют подключаться по статическому
+        <code class="rounded bg-surface-2 px-1">Authorization: Bearer</code>. Для ChatGPT используйте OAuth 2.1 во вкладке «Подключение».
+      </p>
       <div v-if="tokens.length === 0" class="rounded-xl border border-line p-6 text-center text-sm text-subtle">
-        Токенов пока нет. Выпустите первый, чтобы подключить агент к <code>/mcp</code>.
+        Токенов пока нет. Для OAuth-подключения они не требуются.
       </div>
       <div v-else class="overflow-x-auto rounded-xl border border-line">
         <table class="w-full text-sm">
@@ -380,7 +747,7 @@ onMounted(load)
               <span class="block text-xs text-subtle">{{ cap.hint }}</span>
             </span>
           </label>
-          <p class="text-xs text-subtle">Чтение данных (<code>agent:read</code>) добавляется автоматически.</p>
+          <p class="text-xs text-subtle">Полномочия назначаются явно — выберите только необходимые.</p>
         </div>
         <div class="flex justify-end gap-2">
           <NButton variant="ghost" size="sm" type="button" @click="issueOpen = false">Отмена</NButton>
@@ -401,7 +768,5 @@ onMounted(load)
       </div>
     </NModal>
     </template>
-
-    <AdminOAuthPanel v-else :key="tab" :initial-tab="tab === 'oauth' ? 'overview' : tab" :compact="tab !== 'oauth'" />
   </div>
 </template>

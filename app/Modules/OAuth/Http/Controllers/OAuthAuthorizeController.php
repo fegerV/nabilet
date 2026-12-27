@@ -8,6 +8,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Contracts\View\View;
 use Illuminate\Routing\Controller;
+use Nabilet\Core\Support\Sha256Hex;
 use Nabilet\Modules\Core\Users\Models\User;
 use Nabilet\Modules\Core\Users\Services\UserService;
 use Nabilet\Modules\Core\Users\Support\StaffRole;
@@ -48,34 +49,15 @@ final class OAuthAuthorizeController extends Controller
         $nonce = trim((string) $request->query('nonce', ''));
         if ($nonce !== '') {
             $tx = OAuthAuthorizationService::findRequest($nonce);
-            if ($tx === null) {
-                OAuthAuditService::record('authorize.session_lost', null, null, [
-                    'error' => 'pending_request_missing',
-                    'transaction_id' => self::transactionId($nonce),
-                ], $request);
-
-                return $this->errorPage(
-                    'Сессия авторизации истекла или потеряна. Начните подключение заново из ChatGPT.',
-                );
-            }
-            if ($tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
-                OAuthAuditService::record('authorize.session_lost', $tx->user_id, $tx->client_id_hash, [
-                    'error' => 'request_expired',
-                    'transaction_id' => self::transactionId($nonce),
-                ], $request);
-
-                return $this->errorPage('Время ожидания подтверждения истекло. Начните подключение заново.');
+            if ($tx === null || $tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
+                return $this->lostRequest($request, $nonce, $tx);
             }
             if (in_array($tx->status, [
                 OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
                 OAuthAuthorizationRequest::STATUS_EXCHANGED,
                 OAuthAuthorizationRequest::STATUS_DENIED,
             ], true)) {
-                return $this->errorPage(
-                    $tx->status === OAuthAuthorizationRequest::STATUS_DENIED
-                        ? 'Доступ отклонён. Вернитесь в ChatGPT и повторите подключение.'
-                        : 'Запрос авторизации уже обработан. Вернитесь в ChatGPT и продолжите подключение.',
-                );
+                return $this->completedPage($tx);
             }
             $params = self::paramsFromRequest($tx);
         } else {
@@ -126,7 +108,14 @@ final class OAuthAuthorizeController extends Controller
         $nonce = (string) $request->input('nonce', '');
         $tx = OAuthAuthorizationService::findRequest($nonce);
         if ($tx === null || $tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
-            return $this->expiredRequest($request, $nonce);
+            return $this->lostRequest($request, $nonce, $tx);
+        }
+        if (in_array($tx->status, [
+            OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
+            OAuthAuthorizationRequest::STATUS_EXCHANGED,
+            OAuthAuthorizationRequest::STATUS_DENIED,
+        ], true)) {
+            return $this->completedPage($tx);
         }
 
         $credentials = $request->validate([
@@ -161,7 +150,7 @@ final class OAuthAuthorizeController extends Controller
         $nonce = (string) $request->input('nonce', '');
         $tx = OAuthAuthorizationService::findRequest($nonce);
         if ($tx === null || $tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
-            return $this->expiredRequest($request, $nonce);
+            return $this->lostRequest($request, $nonce, $tx);
         }
 
         $subject = $this->subject($request, $nonce);
@@ -170,6 +159,25 @@ final class OAuthAuthorizeController extends Controller
         }
 
         $client = OAuthClient::query()->where('client_id_hash', $tx->client_id_hash)->firstOrFail();
+
+        // Завершённую авторизацию повторный POST не разрушает и не меняет:
+        // код не выдаётся второй раз, deny не перезаписывает решение.
+        if (in_array($tx->status, [
+            OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
+            OAuthAuthorizationRequest::STATUS_EXCHANGED,
+        ], true)) {
+            if ($request->input('decision') === 'approve') {
+                OAuthAuditService::record('authorize.repeated', (int) $subject->id, (string) $client->client_id_hash, [
+                    'result' => 'already_issued',
+                    'transaction_id' => self::transactionId($nonce),
+                ], $request);
+            }
+
+            return $this->completedPage($tx);
+        }
+        if ($tx->status === OAuthAuthorizationRequest::STATUS_DENIED) {
+            return $this->completedPage($tx);
+        }
 
         if ($request->input('decision') !== 'approve') {
             OAuthAuthorizationService::denyRequest($tx);
@@ -298,12 +306,17 @@ final class OAuthAuthorizeController extends Controller
             return $this->errorPage('Состояние запроса авторизации изменилось. Начните подключение заново.');
         }
         if (isset($issued['already'])) {
-            // Уже был выпущен код (например, повторный GET с nonce после
-            // одобрения с согласием) — повторный выпуск запрещён.
-            return $this->redirectDone($tx);
+            // Уже был выпущен код (гонка двух GET с nonce после одобрения) —
+            // повторный выпуск запрещён, завершённую авторизацию не ломаем.
+            return $this->completedPage($tx);
         }
+        $nonce = self::currentNonce($request);
+        OAuthAuditService::record('authorize.approved', (int) $subject->id, (string) $client->client_id_hash, [
+            'scopes' => implode(' ', $scopes), 'resource' => $tx->resource, 'result' => 'ok',
+            'transaction_id' => self::transactionId($nonce),
+        ], $request);
         OAuthAuditService::record('authorize.code_issued', (int) $subject->id, (string) $client->client_id_hash, [
-            'transaction_id' => self::transactionId(self::currentNonce($request)),
+            'transaction_id' => self::transactionId($nonce),
         ], $request);
 
         return $this->redirectWithCode($request, $client, $subject, $tx, (string) $issued['code']);
@@ -326,16 +339,6 @@ final class OAuthAuthorizeController extends Controller
     private static function currentNonce(Request $request): string
     {
         return (string) ($request->input('nonce') ?: $request->query('nonce', ''));
-    }
-
-    private function redirectDone(OAuthAuthorizationRequest $tx): RedirectResponse
-    {
-        return redirect($this->withQuery((string) $tx->redirect_uri, [
-            'error' => 'access_denied',
-            'error_description' => 'The authorization request was already processed; start a new connection.',
-            'state' => $tx->state,
-            'iss' => OAuthIssuer::issuer(),
-        ]));
     }
 
     /** @param array<string, mixed> $params */
@@ -403,14 +406,41 @@ final class OAuthAuthorizeController extends Controller
         return $user !== null && StaffRole::isStaff($user) ? $user : null;
     }
 
-    private function expiredRequest(Request $request, string $nonce): \Illuminate\Http\Response
+    /**
+     * Потерянная/истёкшая транзакция: различаем отсутствие pending-запроса
+     * (pending_request_missing) и истёкший TTL (request_expired), сохраняя
+     * контекст клиента/пользователя для аудита.
+     */
+    private function lostRequest(Request $request, string $nonce, ?OAuthAuthorizationRequest $tx): \Illuminate\Http\Response
     {
+        if ($tx !== null && $tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
+            OAuthAuditService::record('authorize.session_lost', $tx->user_id !== null ? (int) $tx->user_id : null, $tx->client_id_hash, [
+                'error' => 'request_expired',
+                'transaction_id' => self::transactionId($nonce),
+            ], $request);
+
+            return $this->errorPage('Время ожидания подтверждения истекло. Начните подключение заново из вашего MCP-клиента.');
+        }
+
         OAuthAuditService::record('authorize.session_lost', null, null, [
             'error' => 'pending_request_missing',
             'transaction_id' => self::transactionId($nonce),
         ], $request);
 
         return $this->errorPage('Сессия авторизации истекла или потеряна. Начните подключение заново из вашего MCP-клиента.');
+    }
+
+    /**
+     * Страница для уже завершённой транзакции: без редиректа с ложной
+     * OAuth-ошибкой и без повторной выдачи кода.
+     */
+    private function completedPage(OAuthAuthorizationRequest $tx): \Illuminate\Http\Response
+    {
+        return $this->errorPage(
+            $tx->status === OAuthAuthorizationRequest::STATUS_DENIED
+                ? 'Доступ отклонён. Вернитесь в ChatGPT и повторите подключение.'
+                : 'Запрос авторизации уже обработан. Вернитесь в ChatGPT и продолжите подключение.',
+        );
     }
 
     private function errorPage(string $message): \Illuminate\Http\Response
@@ -430,9 +460,14 @@ final class OAuthAuthorizeController extends Controller
         ]);
     }
 
+    /**
+     * Единый безопасный идентификатор транзакции для журнала: не префикс
+     * сырого nonce, а короткий хэш. По нему нельзя восстановить nonce, но
+     * можно связать события одной попытки.
+     */
     private static function transactionId(string $nonce): string
     {
-        return mb_substr($nonce, 0, 12);
+        return $nonce === '' ? '' : substr(Sha256Hex::of($nonce), 0, 16);
     }
 }
 

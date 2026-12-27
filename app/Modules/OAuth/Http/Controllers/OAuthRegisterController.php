@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Nabilet\Modules\OAuth\Http\Controllers;
 
-use Nabilet\Core\Support\Sha256Hex;
-
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
@@ -44,9 +42,13 @@ final class OAuthRegisterController extends Controller
             }
         }
 
+        // Новым клиентам выдаём только то, что реально объявлено в
+        // token_endpoint_auth_methods_supported: none (PKCE) или private_key_jwt.
+        // DCR не умеет регистрировать JWKS, поэтому для DCR доступен только
+        // public-клиент none — client_secret_* не рекламируются и не выдаются.
         $authMethod = (string) $request->input('token_endpoint_auth_method', 'none');
-        if (! in_array($authMethod, ['none', 'client_secret_post', 'client_secret_basic'], true)) {
-            return $this->error('invalid_client_metadata', 'Unsupported token_endpoint_auth_method.');
+        if ($authMethod !== 'none') {
+            return $this->error('invalid_client_metadata', 'Supported token_endpoint_auth_method for dynamic registration: none.');
         }
 
         $grantTypes = $request->input('grant_types', ['authorization_code', 'refresh_token']);
@@ -55,13 +57,12 @@ final class OAuthRegisterController extends Controller
         }
 
         $clientId = 'nbc_' . bin2hex(random_bytes(24));
-        $secret = $authMethod === 'none' ? null : 'nbs_' . bin2hex(random_bytes(32));
 
         $client = OAuthClient::query()->create([
             'public_id' => PublicId::generate(),
             'client_id' => $clientId,
             'client_id_hash' => OAuthClientResolver::hash($clientId),
-            'client_secret_hash' => $secret === null ? null : Sha256Hex::of($secret),
+            'client_secret_hash' => null,
             'name' => mb_substr((string) ($request->input('client_name') ?: 'MCP client'), 0, 255),
             'type' => 'dynamic',
             'redirect_uris' => array_values(array_map('strval', $redirectUris)),
@@ -88,11 +89,6 @@ final class OAuthRegisterController extends Controller
             'token_endpoint_auth_method' => $authMethod,
             'application_type' => (string) $request->input('application_type', 'web'),
         ];
-        if ($secret !== null) {
-            // Открытый секрет показывается ОДИН раз, в БД только хэш.
-            $payload['client_secret'] = $secret;
-        }
-
         return response()->json($payload, 201)->withHeaders(['Cache-Control' => 'no-store']);
     }
 

@@ -253,6 +253,164 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
         $this->assertSame('jwks_uri_missing', $result['error'] ?? null);
     }
 
+    public function test_non_https_jwks_uri_is_rejected_without_network_call(): void
+    {
+        Http::fake();
+
+        $result = OAuthClientJwtAuthentication::verify(
+            $this->client('http://chatgpt.test/oauth/jwks.json'),
+            $this->assertion(),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($result['valid']);
+        $this->assertSame('jwks_uri_unsafe', $result['error'] ?? null);
+        Http::assertNothingSent();
+    }
+
+    public function test_signing_input_uses_exact_base64url_segments_with_nonstandard_json(): void
+    {
+        $this->fakeJwks();
+        $now = time();
+
+        // JOSE-библиотеки сериализуют JSON по-своему: другой порядок ключей,
+        // пробелы, переводы строк и экранированные слэши. Пересборка
+        // header/payload через json_encode давала другой signing input и
+        // ложный invalid_signature — проверяем ровно исходные сегменты.
+        $headerJson = "{\n  \"typ\": \"JWT\", \"alg\": \"RS256\", \"kid\": \"test-kid\"\n}";
+        $payloadJson = '{"iss":' . json_encode(self::CLIENT_ID, JSON_UNESCAPED_SLASHES) . ','
+            . '"aud":' . json_encode(self::TOKEN_ENDPOINT) . ','
+            . '"exp":' . ($now + 300) . ','
+            . '"sub":' . json_encode(self::CLIENT_ID, JSON_UNESCAPED_SLASHES) . ','
+            . '"jti":"nonstandard-json-jti",'
+            . '"iat":' . $now . '}';
+        $signed = self::base64urlEncode($headerJson) . '.' . self::base64urlEncode($payloadJson);
+        $signature = '';
+        $this->assertTrue(openssl_sign($signed, $signature, $this->keys['private'], OPENSSL_ALGO_SHA256));
+        $assertion = $signed . '.' . self::base64urlEncode($signature);
+
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $assertion, self::TOKEN_ENDPOINT);
+        $this->assertTrue($result['valid'], (string) ($result['error'] ?? ''));
+    }
+
+    public function test_signature_from_another_rsa_key_is_rejected(): void
+    {
+        $other = openssl_pkey_new([
+            'private_key_bits' => 2048,
+            'private_key_type' => OPENSSL_KEYTYPE_RSA,
+        ]);
+        $this->assertNotFalse($other);
+        $otherDetails = openssl_pkey_get_details($other);
+        $this->assertIsArray($otherDetails);
+        $this->assertArrayHasKey('rsa', $otherDetails);
+
+        // JWKS содержит чужой ключ с тем же kid: подпись не сойдётся.
+        $this->fakeJwks([
+            'n' => self::base64urlEncode($otherDetails['rsa']['n']),
+            'e' => self::base64urlEncode($otherDetails['rsa']['e']),
+        ]);
+
+        $result = OAuthClientJwtAuthentication::verify($this->client(), $this->assertion(), self::TOKEN_ENDPOINT);
+        $this->assertFalse($result['valid']);
+        $this->assertSame('invalid_signature', $result['error'] ?? null);
+    }
+
+    public function test_padded_or_non_base64url_segments_are_rejected(): void
+    {
+        $this->fakeJwks();
+        $assertion = $this->assertion();
+        [$header, $payload, $signature] = explode('.', $assertion);
+
+        foreach ([
+            $header . '=.' . $payload . '.' . $signature,
+            $header . '.' . $payload . '=.' . $signature,
+            $header . '.' . $payload . '.' . $signature . '=',
+            $header . '.' . $payload . '.' . str_replace('-', '+', $signature),
+            ' ' . $header . '.' . $payload . '.' . $signature,
+        ] as $malformed) {
+            $result = OAuthClientJwtAuthentication::verify($this->client(), $malformed, self::TOKEN_ENDPOINT);
+            $this->assertFalse($result['valid'], 'Должен быть отклонён: ' . substr($malformed, 0, 24));
+            $this->assertSame('invalid_token', $result['error'] ?? null);
+        }
+    }
+
+    public function test_future_nbf_and_iat_as_numeric_strings_are_rejected(): void
+    {
+        $this->fakeJwks();
+        $future = (string) (time() + 600);
+
+        $nbf = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['nbf' => $future]),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($nbf['valid']);
+        $this->assertSame('claims_nbf_future', $nbf['error'] ?? null);
+
+        $iat = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['iat' => $future]),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($iat['valid']);
+        $this->assertSame('claims_iat_future', $iat['error'] ?? null);
+    }
+
+    public function test_exp_too_far_in_future_and_missing_exp_are_rejected(): void
+    {
+        $this->fakeJwks();
+
+        $tooLong = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['exp' => time() + 7200]),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($tooLong['valid']);
+        $this->assertSame('claims_exp_too_long', $tooLong['error'] ?? null);
+
+        $missing = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion([], ['exp' => null]),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($missing['valid']);
+        $this->assertSame('claims_exp_missing', $missing['error'] ?? null);
+    }
+
+    public function test_unsupported_critical_header_extension_is_rejected(): void
+    {
+        $this->fakeJwks();
+
+        $result = OAuthClientJwtAuthentication::verify(
+            $this->client(),
+            $this->assertion(['crit' => ['b64'], 'b64' => false]),
+            self::TOKEN_ENDPOINT,
+        );
+        $this->assertFalse($result['valid']);
+        $this->assertSame('unsupported_crit', $result['error'] ?? null);
+    }
+
+    public function test_der_length_and_asn1_integer_boundaries(): void
+    {
+        $length = new \ReflectionMethod(OAuthClientJwtAuthentication::class, 'derLength');
+        $length->setAccessible(true);
+        $this->assertSame("\x7f", $length->invoke(null, 127));
+        $this->assertSame("\x81\x80", $length->invoke(null, 128));
+        $this->assertSame("\x81\xff", $length->invoke(null, 255));
+        $this->assertSame("\x82\x01\x00", $length->invoke(null, 256));
+        $this->assertSame("\x82\x01\x01", $length->invoke(null, 257));
+
+        $integer = new \ReflectionMethod(OAuthClientJwtAuthentication::class, 'asn1Integer');
+        $integer->setAccessible(true);
+        // Положительное число без старшего бита — без лишнего нуля.
+        $this->assertSame("\x02\x02\x01\x00", $integer->invoke(null, "\x01\x00"));
+        // Старший бит установлен (как у 2048-битного RSA modulus) — DER
+        // требует ведущий 0x00, иначе INTEGER трактуется как отрицательный.
+        $this->assertSame("\x02\x03\x00\x80\x01", $integer->invoke(null, "\x80\x01"));
+        // Длина содержимого 128+ байт кодируется длинной формой.
+        $long = $integer->invoke(null, str_repeat("\x7f", 200));
+        $this->assertSame("\x02\x81\xc8", substr((string) $long, 0, 3));
+    }
+
     /**
      * @param array<string, mixed> $jwkOverrides
      */
@@ -260,14 +418,14 @@ final class OAuthClientJwtAuthenticationTest extends TestCase
     {
         Http::fake([
             self::JWKS_URI => Http::response([
-                'keys' => [[
+                'keys' => [array_merge([
                     'kty' => 'RSA',
                     'alg' => 'RS256',
                     'use' => 'sig',
                     'kid' => self::KID,
                     'n'   => self::base64urlEncode($this->keys['n']),
                     'e'   => self::base64urlEncode($this->keys['e']),
-                ] + $jwkOverrides],
+                ], $jwkOverrides)],
             ]),
         ]);
     }

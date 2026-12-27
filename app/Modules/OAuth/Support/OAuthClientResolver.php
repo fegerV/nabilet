@@ -92,23 +92,29 @@ final class OAuthClientResolver
             'document_valid' => false,
             'redirect_uris' => [],
             'client_name' => null,
+            'auth_method' => null,
+            'jwks_uri_present' => false,
             'error' => null,
+            'stage' => null,
         ];
         if (! self::isCimdUrl($clientId)) {
             $result['error'] = 'invalid_cimd_url';
+            $result['stage'] = 'url_check';
 
             return $result;
         }
         $result['url_valid'] = true;
         if (! $result['enabled']) {
             $result['error'] = 'feature_disabled';
+            $result['stage'] = 'feature_check';
 
             return $result;
         }
 
-        $document = self::fetchCimd($clientId);
+        [$document, $stage] = self::fetchCimdWithStage($clientId);
         if ($document === null) {
             $result['error'] = 'fetch_or_validation_failed';
+            $result['stage'] = $stage ?? 'document_validation';
 
             return $result;
         }
@@ -117,6 +123,8 @@ final class OAuthClientResolver
         $result['document_valid'] = true;
         $result['redirect_uris'] = array_values(array_map('strval', (array) $document['redirect_uris']));
         $result['client_name'] = (string) ($document['client_name'] ?? '');
+        $result['auth_method'] = self::resolveAuthMethod($document);
+        $result['jwks_uri_present'] = trim((string) ($document['jwks_uri'] ?? '')) !== '';
 
         return $result;
     }
@@ -149,6 +157,16 @@ final class OAuthClientResolver
     /** @return array<string, mixed>|null */
     private static function fetchCimd(string $clientId): ?array
     {
+        return self::fetchCimdWithStage($clientId)[0];
+    }
+
+    /**
+     * Загрузка CIMD-документа с безопасным кодом этапа для диагностики.
+     *
+     * @return array{0: array<string, mixed>|null, 1: string|null}
+     */
+    private static function fetchCimdWithStage(string $clientId): array
+    {
         // Ручное следование редиректам: каждый адрес проверяется ДО запроса.
         // Авто-redirect Guzzle пропустил бы приватный промежуточный хост.
         $url = $clientId;
@@ -156,7 +174,7 @@ final class OAuthClientResolver
             if (! self::urlIsSafe($url)) {
                 self::audit($clientId, 'cimd.unsafe_host', 'hop_' . $hop);
 
-                return null;
+                return [null, 'unsafe_host'];
             }
             try {
                 $host = trim((string) parse_url($url, PHP_URL_HOST), '[]');
@@ -164,7 +182,7 @@ final class OAuthClientResolver
                 if ($addresses === [] || ! extension_loaded('curl')) {
                     self::audit($clientId, 'cimd.unsafe_host', 'dns_or_pinned_transport_unavailable');
 
-                    return null;
+                    return [null, 'dns_or_transport_unavailable'];
                 }
                 $address = $addresses[0];
                 $pinned = str_contains($address, ':') ? '[' . $address . ']' : $address;
@@ -198,7 +216,7 @@ final class OAuthClientResolver
                     'host' => (string) (parse_url($url, PHP_URL_HOST) ?? ''),
                 ]);
 
-                return null;
+                return [null, 'network_error'];
             }
 
             $status = $response->status();
@@ -207,7 +225,12 @@ final class OAuthClientResolver
                 if ($next === '') {
                     self::audit($clientId, 'cimd.unsafe_host', 'empty_redirect');
 
-                    return null;
+                    return [null, 'unsafe_redirect'];
+                }
+                if ($hop >= 3) {
+                    self::audit($clientId, 'cimd.fetch_failed', 'too_many_redirects');
+
+                    return [null, 'too_many_redirects'];
                 }
                 $resolved = \GuzzleHttp\Psr7\UriResolver::resolve(
                     new \GuzzleHttp\Psr7\Uri($url),
@@ -220,16 +243,17 @@ final class OAuthClientResolver
         }
 
         if (! $response->successful()) {
-            self::audit($clientId, 'cimd.fetch_failed', 'http_' . $response->status());
+            $status = $response->status();
+            self::audit($clientId, 'cimd.fetch_failed', 'http_' . $status);
 
-            return null;
+            return [null, 'http_' . $status];
         }
 
         $body = $response->body();
         if (strlen($body) > (int) config('oauth.cimd_max_bytes', 16384)) {
             self::audit($clientId, 'cimd.invalid_document', 'too_large');
 
-            return null;
+            return [null, 'too_large'];
         }
 
         $document = json_decode($body, true);
@@ -239,27 +263,39 @@ final class OAuthClientResolver
             || $document['redirect_uris'] === []) {
             self::audit($clientId, 'cimd.invalid_document', 'schema_mismatch');
 
-            return null;
+            return [null, 'schema_mismatch'];
         }
 
         foreach ((array) $document['redirect_uris'] as $uri) {
             if (! RedirectUri::wellFormed((string) $uri)) {
                 self::audit($clientId, 'cimd.invalid_document', 'unsafe_redirect_uri');
 
-                return null;
+                return [null, 'unsafe_redirect_uri'];
+            }
+        }
+
+        // jwks_uri тоже сетевой адрес, который сервер будет запрашивать при
+        // private_key_jwt: HTTPS и публичный хост проверяются до сохранения
+        // клиента, чтобы CIMD-документ не стал SSRF-прокси.
+        $jwksUri = $document['jwks_uri'] ?? null;
+        if ($jwksUri !== null && $jwksUri !== '') {
+            if (! is_string($jwksUri) || ! self::urlIsSafe($jwksUri)) {
+                self::audit($clientId, 'cimd.invalid_document', 'unsafe_jwks_uri');
+
+                return [null, 'unsafe_jwks_uri'];
             }
         }
 
         // Совместимость заявленных методов аутентификации клиента с теми,
-        // что поддерживает сервер. Сервер поддерживает none и private_key_jwt.
-        // Документ обязан объявлять хотя бы один поддерживаемый метод — либо
-        // в списке token_endpoint_auth_methods_supported, либо явно в
+        // что реально рекламирует сервер: none и private_key_jwt. Документ
+        // обязан объявлять хотя бы один поддерживаемый метод — либо в списке
+        // token_endpoint_auth_methods_supported, либо явно в
         // token_endpoint_auth_method.
         $methodsSupported = $document['token_endpoint_auth_methods_supported'] ?? null;
         $hasCompatible = false;
         if (is_array($methodsSupported)) {
             foreach ($methodsSupported as $m) {
-                if (self::serverSupports((string) $m)) {
+                if (is_string($m) && self::serverSupports($m)) {
                     $hasCompatible = true;
                     break;
                 }
@@ -274,19 +310,19 @@ final class OAuthClientResolver
         if (! $hasCompatible) {
             self::audit($clientId, 'cimd.invalid_document', 'auth_method_incompatible');
 
-            return null;
+            return [null, 'auth_method_incompatible'];
         }
         if (isset($document['token_endpoint_auth_method'])
             && is_string($document['token_endpoint_auth_method'])
             && ! self::serverSupports($document['token_endpoint_auth_method'])) {
             self::audit($clientId, 'cimd.invalid_document', 'auth_method_incompatible');
 
-            return null;
+            return [null, 'auth_method_incompatible'];
         }
 
         self::audit($clientId, 'cimd.loaded', 'ok');
 
-        return $document;
+        return [$document, null];
     }
 
     /**
@@ -320,23 +356,41 @@ final class OAuthClientResolver
             return $claimed;
         }
 
+        // Если явный метод не задан, берём поддерживаемый из списка документа.
+        // private_key_jwt приоритетнее none: клиент, объявивший его в списке,
+        // не должен молча деградировать до публичного клиента.
+        $supported = $document['token_endpoint_auth_methods_supported'] ?? null;
+        if (is_array($supported)) {
+            if (in_array(OAuthClientJwtAuthentication::METHOD, $supported, true)) {
+                return OAuthClientJwtAuthentication::METHOD;
+            }
+            if (in_array('none', $supported, true)) {
+                return 'none';
+            }
+        }
+
         return 'none';
     }
 
     /**
-     * Сервер поддерживает ли метод аутентификации.
+     * Сервер поддерживает ли метод аутентификации. Список совпадает с
+     * token_endpoint_auth_methods_supported в метаданных сервера авторизации:
+     * рекламировать и принимать client_secret_* в CIMD нельзя.
      */
     private static function serverSupports(string $method): bool
     {
-        return in_array($method, [OAuthClientJwtAuthentication::METHOD, 'none', 'client_secret_post', 'client_secret_basic'], true);
+        return in_array($method, ['none', OAuthClientJwtAuthentication::METHOD], true);
     }
 
     /** В журнал уходит только хэш client_id и код ошибки — без URL и секретов. */
     private static function audit(string $clientId, string $event, string $error): void
     {
-        OAuthAuditService::record($event, null, self::hash($clientId), [
-            'error' => $error,
-            'result' => $event,
-        ], request());
+        $details = ['result' => $event];
+        // Успешная загрузка не пишет error="ok": иначе диагностика считала бы
+        // её ошибкой (поиск по наличию поля error в журнале).
+        if ($error !== '' && $error !== 'ok') {
+            $details['error'] = $error;
+        }
+        OAuthAuditService::record($event, null, self::hash($clientId), $details, request());
     }
 }

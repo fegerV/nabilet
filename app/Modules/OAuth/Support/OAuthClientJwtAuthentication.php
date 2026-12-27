@@ -44,6 +44,9 @@ final class OAuthClientJwtAuthentication
         if ($jwksUri === '') {
             return self::reject('jwks_uri_missing');
         }
+        if (! self::isHttpsUrl($jwksUri)) {
+            return self::reject('jwks_uri_unsafe');
+        }
 
         $jwt = self::parse($assertion);
         if ($jwt === null) {
@@ -53,10 +56,16 @@ final class OAuthClientJwtAuthentication
         $header = $jwt['header'];
         $payload = $jwt['payload'];
         $signature = $jwt['signature'];
+        $signingInput = $jwt['header_b64'] . '.' . $jwt['payload_b64'];
 
         $alg = is_string($header['alg'] ?? null) ? $header['alg'] : '';
         if (! hash_equals(self::ALLOWED_ALG, $alg)) {
             return self::reject('unsupported_alg');
+        }
+        // RFC 7515 §4.1.11: непонятные критические расширения заголовка
+        // (например b64=false) должны приводить к отказу, а не игнорироваться.
+        if (array_key_exists('crit', $header)) {
+            return self::reject('unsupported_crit');
         }
 
         $now = time();
@@ -85,7 +94,11 @@ final class OAuthClientJwtAuthentication
             return self::reject('key_import_failed');
         }
 
-        $ok = openssl_verify(self::signedData($header, $payload), $signature, $key, OPENSSL_ALGO_SHA256);
+        // Проверяем ровно те байты, которые подписал клиент. Пересборка
+        // header/payload через json_encode ломала валидные assertion от
+        // JOSE-библиотек: другой порядок ключей, пробелы или экранирование
+        // слэшей дают иной signing input при той же подписи.
+        $ok = openssl_verify($signingInput, $signature, $key, OPENSSL_ALGO_SHA256);
         if ($ok === 0) {
             return self::reject('invalid_signature');
         }
@@ -131,7 +144,7 @@ final class OAuthClientJwtAuthentication
     /**
      * Парсинг JWT: header.payload.signature, base64url-декодирование.
      *
-     * @return array{header: array<string, mixed>, payload: array<string, mixed>, signature: string}|null
+     * @return array{header: array<string, mixed>, payload: array<string, mixed>, signature: string, header_b64: string, payload_b64: string}|null
      */
     private static function parse(string $jwt): ?array
     {
@@ -141,6 +154,9 @@ final class OAuthClientJwtAuthentication
         }
 
         [$headerB64, $payloadB64, $signatureB64] = $parts;
+        if ($headerB64 === '' || $payloadB64 === '' || $signatureB64 === '') {
+            return null;
+        }
 
         $headerJson = self::base64urlDecode($headerB64);
         $payloadJson = self::base64urlDecode($payloadB64);
@@ -158,14 +174,37 @@ final class OAuthClientJwtAuthentication
         /** @var array<string, mixed> $header */
         /** @var array<string, mixed> $payload */
         return [
-            'header'    => $header,
-            'payload'   => $payload,
-            'signature' => $signature,
+            'header'      => $header,
+            'payload'     => $payload,
+            'signature'   => $signature,
+            'header_b64'  => $headerB64,
+            'payload_b64' => $payloadB64,
         ];
+    }
+
+    private static function isHttpsUrl(string $url): bool
+    {
+        $parts = parse_url($url);
+        if (! is_array($parts)
+            || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
+            || empty($parts['host'])
+            || isset($parts['fragment'])
+            || isset($parts['user'])
+            || isset($parts['pass'])) {
+            return false;
+        }
+
+        return true;
     }
 
     private static function base64urlDecode(string $data): string
     {
+        // RFC 7515: base64url без padding и посторонних символов. Строгая
+        // проверка не даёт принять «почти валидный» сегмент с '=', '+' или
+        // пробелами, который стандартный base64_decode молча проигнорирует.
+        if ($data === '' || preg_match('/^[A-Za-z0-9_-]+$/', $data) !== 1) {
+            return '';
+        }
         $base64 = strtr($data, '-_', '+/');
         $pad = (4 - (strlen($base64) % 4)) % 4;
         $base64 .= str_repeat('=', $pad);
@@ -200,11 +239,10 @@ final class OAuthClientJwtAuthentication
             return 'claims_aud_mismatch';
         }
 
-        $exp = $payload['exp'] ?? null;
-        if (! is_int($exp) && ! (is_string($exp) && ctype_digit($exp))) {
+        $expAt = self::numericClaim($payload['exp'] ?? null);
+        if ($expAt === null) {
             return 'claims_exp_missing';
         }
-        $expAt = (int) $exp;
         if ($expAt <= $now - self::CLOCK_SKEW) {
             return 'claims_expired';
         }
@@ -212,13 +250,13 @@ final class OAuthClientJwtAuthentication
             return 'claims_exp_too_long';
         }
 
-        $nbf = $payload['nbf'] ?? null;
-        if (is_int($nbf) && $nbf > $now + self::CLOCK_SKEW) {
+        $nbf = self::numericClaim($payload['nbf'] ?? null);
+        if ($nbf !== null && $nbf > $now + self::CLOCK_SKEW) {
             return 'claims_nbf_future';
         }
 
-        $iat = $payload['iat'] ?? null;
-        if (is_int($iat) && $iat > $now + self::CLOCK_SKEW) {
+        $iat = self::numericClaim($payload['iat'] ?? null);
+        if ($iat !== null && $iat > $now + self::CLOCK_SKEW) {
             return 'claims_iat_future';
         }
 
@@ -231,21 +269,19 @@ final class OAuthClientJwtAuthentication
     }
 
     /**
-     * Данные, которые подписаны в JWT (header.payload).
-     *
-     * @param array<string, mixed> $header
-     * @param array<string, mixed> $payload
+     * NumericDate claim: int или строка из цифр. Иные типы не принимаются
+     * (иначе nbf/iat строкой «9999999999» молча игнорировались бы).
      */
-    private static function signedData(array $header, array $payload): string
+    private static function numericClaim(mixed $value): ?int
     {
-        return self::base64urlEncode((string) json_encode($header, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE))
-            . '.'
-            . self::base64urlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
-    }
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && ctype_digit($value)) {
+            return (int) $value;
+        }
 
-    private static function base64urlEncode(string $data): string
-    {
-        return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+        return null;
     }
 
     /**
@@ -369,8 +405,7 @@ final class OAuthClientJwtAuthentication
             $response = Http::timeout(5)->get($jwksUri);
             if (! $response->successful()) {
                 Log::warning('OAuth JWKS fetch failed', [
-                    'jwks_uri' => $jwksUri,
-                    'status'   => $response->status(),
+                    'status' => $response->status(),
                 ]);
                 return [];
             }
@@ -378,7 +413,7 @@ final class OAuthClientJwtAuthentication
             $jwks = $response->json();
             if (! is_array($jwks) || empty($jwks['keys'] ?? null)) {
                 Log::warning('OAuth invalid JWKS document', [
-                    'jwks_uri' => $jwksUri,
+                    'status' => $response->status(),
                 ]);
                 return [];
             }
@@ -389,8 +424,7 @@ final class OAuthClientJwtAuthentication
             return $jwks;
         } catch (\Throwable $e) {
             Log::warning('OAuth JWKS network error', [
-                'jwks_uri' => $jwksUri,
-                'error'    => $e->getMessage(),
+                'error' => get_class($e),
             ]);
             return [];
         }

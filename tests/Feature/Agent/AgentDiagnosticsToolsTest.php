@@ -273,6 +273,239 @@ class AgentDiagnosticsToolsTest extends TestCase
         }
     }
 
+    public function test_readiness_reports_local_checks_without_http_or_secrets(): void
+    {
+        $user = $this->seedStaff();
+        \Illuminate\Support\Facades\Http::fake();
+
+        $response = $this->actingAs($user, 'api')
+            ->getJson('/api/v1/admin/agent/readiness')
+            ->assertOk()
+            ->assertJsonPath('data.ok', true)
+            ->assertJsonStructure([
+                'data' => [
+                    'ok', 'checked_at', 'message',
+                    'checks' => [['key', 'label', 'ok', 'detail']],
+                    'steps' => [['key', 'label', 'description', 'done']],
+                    'summary' => ['connected_apps', 'last_authorization_attempt'],
+                ],
+            ]);
+
+        $checks = collect($response->json('data.checks'))->keyBy('key');
+        // Ни один обязательный пункт не должен падать на тестовой конфигурации:
+        // APP_URL https, миграции применены, discovery и метаданные на месте.
+        $this->assertTrue((bool) $checks['mcp_route']['ok']);
+        $this->assertTrue((bool) $checks['mcp_oauth_guard']['ok']);
+        $this->assertTrue((bool) $checks['discovery_routes']['ok']);
+        $this->assertTrue((bool) $checks['protected_resource_metadata']['ok']);
+        $this->assertTrue((bool) $checks['authorization_server_metadata']['ok']);
+        $this->assertTrue((bool) $checks['https']['ok']);
+        $this->assertTrue((bool) $checks['oauth_tables']['ok']);
+        $this->assertTrue((bool) $checks['client_registration']['ok']);
+
+        $steps = collect($response->json('data.steps'))->keyBy('key');
+        $this->assertSame(['endpoint', 'oauth', 'client', 'verified'], array_keys($steps->all()));
+        $this->assertTrue((bool) $steps['endpoint']['done']);
+        $this->assertTrue((bool) $steps['oauth']['done']);
+        $this->assertFalse((bool) $steps['client']['done']);
+        $this->assertFalse((bool) $steps['verified']['done']);
+
+        $body = (string) $response->getContent();
+        $this->assertStringNotContainsString((string) config('app.key'), $body);
+        $this->assertStringNotContainsString((string) config('database.connections.mysql.password'), $body);
+        $this->assertStringNotContainsString('APP_KEY', $body);
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+    }
+
+    public function test_oauth_overview_lists_only_active_deduplicated_apps_and_safe_attempts(): void
+    {
+        $user = $this->seedStaff();
+        $now = now();
+        $clientOne = str_repeat('a', 64);
+        $clientTwo = str_repeat('b', 64);
+
+        DB::table('oauth_clients')->insert([
+            [
+                'public_id' => (string) Str::ulid()->toBase32(),
+                'client_id' => 'https://chatgpt.test/oauth/client.json',
+                'client_id_hash' => $clientOne,
+                'name' => 'ChatGPT',
+                'type' => 'cimd',
+                'redirect_uris' => json_encode(['https://chatgpt.com/connector_platform_oauth_redirect']),
+                'token_endpoint_auth_method' => 'private_key_jwt',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+            [
+                'public_id' => (string) Str::ulid()->toBase32(),
+                'client_id' => 'https://other.test/oauth/client.json',
+                'client_id_hash' => $clientTwo,
+                'name' => 'Other App',
+                'type' => 'cimd',
+                'redirect_uris' => json_encode(['https://other.test/callback']),
+                'token_endpoint_auth_method' => 'none',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+        ]);
+
+        $tokenRow = static function (string $hash, string $client, ?string $revoked, string $expires) use ($user, $now): array {
+            return [
+                'token_hash' => hash('sha256', $hash),
+                'client_id_hash' => $client,
+                'user_id' => (int) $user->id,
+                'scopes' => json_encode(['mcp:read']),
+                'audience' => url('/mcp'),
+                'expires_at' => $expires,
+                'revoked_at' => $revoked,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+        };
+        DB::table('oauth_access_tokens')->insert([
+            // Две активные записи одного приложения и пользователя (ротация
+            // refresh-токена) сворачиваются в одну строку.
+            $tokenRow('t1', $clientOne, null, $now->copy()->addHour()->toDateTimeString()),
+            $tokenRow('t2', $clientOne, null, $now->copy()->addHours(2)->toDateTimeString()),
+            // Второе приложение — отдельная строка.
+            $tokenRow('t3', $clientTwo, null, $now->copy()->addHour()->toDateTimeString()),
+            // Отозванный и просроченный токены не считаются подключениями.
+            $tokenRow('t4', $clientTwo, $now->toDateTimeString(), $now->copy()->addHour()->toDateTimeString()),
+            $tokenRow('t5', $clientTwo, null, $now->copy()->subMinute()->toDateTimeString()),
+        ]);
+
+        $auditRow = static function (string $event, array $details, ?string $clientHash = null) use ($now): void {
+            DB::table('oauth_audit')->insert([
+                'user_id' => null,
+                'client_id_hash' => $clientHash,
+                'event' => $event,
+                'details' => json_encode($details),
+                'created_at' => $now,
+            ]);
+        };
+        $auditRow('authorize.started', ['scopes' => 'mcp:read'], $clientOne);
+        $auditRow('token.exchange_failed', [
+            'error' => 'invalid_client',
+            'reason' => 'client_assertion_missing',
+            // Запрещённые поля: даже если запись попала в журнал в обход
+            // whitelist, API не должен их отдавать.
+            'access_token' => 'secret-access-token-value',
+            'refresh_token' => 'secret-refresh-token-value',
+            'code' => 'mcp_code_secret_value',
+            'client_secret' => 'secret-client-secret-value',
+        ], $clientOne);
+
+        $response = $this->actingAs($user, 'api')
+            ->getJson('/api/v1/admin/agent/oauth-overview')
+            ->assertOk()
+            ->assertJsonPath('data.connected_apps_count', 2)
+            ->assertJsonCount(2, 'data.connected_apps')
+            ->assertJsonPath('data.last_authorization_attempt.event', 'token.exchange_failed')
+            ->assertJsonPath('data.last_authorization_attempt.result', 'error')
+            ->assertJsonPath('data.last_authorization_attempt.details.reason', 'client_assertion_missing')
+            ->assertJsonPath('data.last_authorization_attempt.client_name', 'ChatGPT');
+
+        $apps = collect($response->json('data.connected_apps'))->keyBy('client_name');
+        $this->assertSame(['mcp:read'], $apps['ChatGPT']['scopes']);
+        $this->assertSame('active', $apps['ChatGPT']['status']);
+        $this->assertNotNull($apps['Other App'] ?? null);
+
+        // Ни токенов, ни кодов, ни секретов — ни в одном из полей ответа.
+        $body = (string) $response->getContent();
+        foreach ([
+            'secret-access-token-value',
+            'secret-refresh-token-value',
+            'mcp_code_secret_value',
+            'secret-client-secret-value',
+        ] as $secret) {
+            $this->assertStringNotContainsString($secret, $body);
+        }
+        $details = $response->json('data.last_authorization_attempt.details');
+        $this->assertArrayNotHasKey('access_token', $details);
+        $this->assertArrayNotHasKey('code', $details);
+        $this->assertArrayNotHasKey('client_secret', $details);
+        $recent = $response->json('data.recent_attempts');
+        $this->assertIsArray($recent);
+        $this->assertArrayNotHasKey('access_token', $recent[0]['details']);
+
+        $steps = collect($response->json('data.steps'))->keyBy('key');
+        $this->assertTrue((bool) $steps['client']['done']);
+        $this->assertFalse((bool) $steps['verified']['done']);
+    }
+
+    public function test_last_authorization_attempt_classifies_stages_safely(): void
+    {
+        $user = $this->seedStaff();
+        $now = now();
+        $insert = static function (string $event, array $details) use ($now): void {
+            DB::table('oauth_audit')->insert([
+                'user_id' => null,
+                'client_id_hash' => null,
+                'event' => $event,
+                'details' => json_encode($details),
+                'created_at' => $now,
+            ]);
+        };
+        $result = fn (): ?string => $this->actingAs($user, 'api')
+            ->getJson('/api/v1/admin/agent/oauth-overview')
+            ->assertOk()
+            ->json('data.last_authorization_attempt.result');
+
+        $insert('authorize.started', ['scopes' => 'mcp:read']);
+        $this->assertSame('in_progress', $result());
+
+        $insert('authorize.approved', ['result' => 'approved']);
+        $this->assertSame('ok', $result());
+
+        $insert('authorize.code_issued', ['transaction_id' => str_repeat('a', 16)]);
+        $this->assertSame('ok', $result());
+
+        $insert('authorize.repeated', ['result' => 'already_issued']);
+        $this->assertSame('ok', $result());
+
+        $insert('authorize.session_lost', ['error' => 'request_expired']);
+        $this->assertSame('error', $result());
+
+        $insert('cimd.loaded', ['result' => 'cimd.loaded']);
+        $this->assertSame('ok', $result());
+
+        $insert('cimd.invalid_document', ['error' => 'unsafe_jwks_uri']);
+        $this->assertSame('error', $result());
+
+        // Обычные MCP-события не считаются попыткой авторизации: последняя
+        // попытка остаётся за cimd.invalid_document.
+        $insert('mcp.tools_call', ['result' => 'ok']);
+        $this->actingAs($user, 'api')
+            ->getJson('/api/v1/admin/agent/oauth-overview')
+            ->assertOk()
+            ->assertJsonPath('data.last_authorization_attempt.event', 'cimd.invalid_document');
+    }
+
+    public function test_diagnostic_report_wraps_payload_and_embeds_connection_readiness(): void
+    {
+        $user = $this->seedStaff();
+
+        $response = $this->actingAs($user, 'api')
+            ->getJson('/api/v1/admin/agent/diagnostic-report')
+            ->assertOk()
+            ->assertJsonPath('data.agent_connection.endpoint', url('/mcp'))
+            ->assertJsonPath('data.agent_connection.readiness.ok', true)
+            ->assertJsonStructure([
+                'data' => [
+                    'agent_connection' => [
+                        'endpoint',
+                        'readiness' => ['ok', 'checks', 'steps', 'summary'],
+                        'oauth_overview' => ['last_authorization_attempt'],
+                    ],
+                ],
+            ]);
+
+        // Отчёт обезличен: нет ключей приложения и паролей БД.
+        $body = (string) $response->getContent();
+        $this->assertStringNotContainsString((string) config('app.key'), $body);
+        $this->assertStringNotContainsString((string) config('database.connections.mysql.password'), $body);
+    }
+
     private function seedStaff(): User
     {
         $now = now()->toDateTimeString();

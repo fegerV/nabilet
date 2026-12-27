@@ -23,7 +23,7 @@ https://<домен>/mcp
 
 | Способ | Для кого | Как настроить |
 |---|---|---|
-| OAuth 2.1 (CIMD) | ChatGPT и клиенты, поддерживающие OAuth | вкладка «OAuth» → включить CIMD/DCR; зарегистрировать клиента; получить client_id/client_secret |
+| OAuth 2.1 (CIMD) | ChatGPT и клиенты, поддерживающие OAuth | вкладка «Подключение» → скопировать `https://<домен>/mcp` в ChatGPT; OAuth 2.1 с CIMD (`none` или `private_key_jwt`) работает без персонального Bearer-токена |
 | Bearer PAT | клиенты с произвольными заголовками | вкладка «Права доступа» → «Выпустить токен» → выбрать abilities |
 | REST API (GPT Actions) | существующие интеграции | `/api/v1/agent/openapi.json` + PAT |
 

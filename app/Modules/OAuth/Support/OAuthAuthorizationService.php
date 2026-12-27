@@ -140,10 +140,20 @@ final class OAuthAuthorizationService
         if ($request === null) {
             return null;
         }
-        if ($request->expires_at->lt(now())) {
+        // Терминальные статусы (код выпущен/обменян/отклонён) не переводим
+        // в expired: истёкший TTL ожидания не отменяет уже завершённую
+        // авторизацию. Иначе повторный GET/POST после TTL писал бы ложный
+        // authorize.session_lost / request_expired.
+        $terminal = [
+            OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
+            OAuthAuthorizationRequest::STATUS_EXCHANGED,
+            OAuthAuthorizationRequest::STATUS_DENIED,
+            OAuthAuthorizationRequest::STATUS_EXPIRED,
+        ];
+        if ($request->expires_at !== null
+            && $request->expires_at->lte(now())
+            && ! in_array($request->status, $terminal, true)) {
             $request->forceFill(['status' => OAuthAuthorizationRequest::STATUS_EXPIRED, 'updated_at' => now()])->save();
-
-            return $request;
         }
 
         return $request;
@@ -237,17 +247,9 @@ final class OAuthAuthorizationService
             if ($locked === null) {
                 return null;
             }
-            // TTL проверяется внутри блокировки.
-            if ($locked->expires_at !== null && $locked->expires_at->lte(now())) {
-                if ($locked->status !== OAuthAuthorizationRequest::STATUS_EXPIRED) {
-                    $locked->forceFill([
-                        'status' => OAuthAuthorizationRequest::STATUS_EXPIRED,
-                        'updated_at' => now(),
-                    ])->save();
-                }
-
-                return null;
-            }
+            // Терминальные статусы проверяются ДО TTL: повторный POST после
+            // истечения TTL всё равно отвечает «код уже выпущен», а не
+            // «сессия потеряна»; второй код не создаётся.
             if ($locked->status === OAuthAuthorizationRequest::STATUS_CODE_ISSUED
                 || $locked->status === OAuthAuthorizationRequest::STATUS_EXCHANGED) {
                 return ['already' => $locked];
@@ -256,6 +258,15 @@ final class OAuthAuthorizationService
                 OAuthAuthorizationRequest::STATUS_DENIED,
                 OAuthAuthorizationRequest::STATUS_EXPIRED,
             ], true)) {
+                return null;
+            }
+            // TTL проверяется внутри блокировки.
+            if ($locked->expires_at !== null && $locked->expires_at->lte(now())) {
+                $locked->forceFill([
+                    'status' => OAuthAuthorizationRequest::STATUS_EXPIRED,
+                    'updated_at' => now(),
+                ])->save();
+
                 return null;
             }
             // Допустимые исходные статусы: authenticated (после логина) и pending

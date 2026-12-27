@@ -19,6 +19,7 @@ use Nabilet\Modules\OAuth\Models\OAuthClient;
 use Nabilet\Modules\OAuth\Models\OAuthConsent;
 use Nabilet\Modules\OAuth\Support\OAuthAuditService;
 use Nabilet\Modules\OAuth\Support\OAuthAuthorizationService;
+use Nabilet\Modules\OAuth\Support\OAuthClientJwtAuthentication;
 use Nabilet\Modules\OAuth\Support\OAuthClientResolver;
 use Nabilet\Modules\OAuth\Support\OAuthIssuer;
 use Nabilet\Modules\OAuth\Support\OAuthScopeService;
@@ -361,7 +362,8 @@ final class OAuthAdminController extends Controller
                     'registration_endpoint' => $endpoints['registration_endpoint'],
                     'scopes' => OAuthScope::all(),
                     'pkce' => 'S256',
-                    'client_auth' => 'none',
+                    'client_auth' => ['none', OAuthClientJwtAuthentication::METHOD],
+                    'token_endpoint_auth_methods_supported' => ['none', OAuthClientJwtAuthentication::METHOD],
                     'instructions' => 'Add a connector with URL ' . $endpoints['resource']
                         . '. OAuth discovery, PKCE S256, resource and iss are published automatically.',
                 ],

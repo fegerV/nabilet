@@ -15,17 +15,20 @@ use Nabilet\Core\Errors\NotFoundError;
 use Nabilet\Core\Errors\ValidationError;
 use Nabilet\Core\Support\Paging;
 use Nabilet\Modules\Agent\Mcp\NabiletAgentServer;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\Http;
 use Nabilet\Modules\Agent\Mcp\Tools\ContentTool;
 use Nabilet\Modules\Agent\Mcp\Tools\DiagnosticsTool;
 use Nabilet\Modules\Agent\Models\AgentAction;
 use Nabilet\Modules\Agent\Services\AgentActionService;
+use Nabilet\Modules\Agent\Services\AgentDiagnostics;
 use Nabilet\Modules\Agent\Support\AgentCapabilities;
 use Nabilet\Modules\Agent\Support\AgentScope;
 use Nabilet\Modules\Agent\Support\AgentSettings;
 use Nabilet\Modules\Core\Users\Support\StaffRole;
 use Nabilet\Modules\Core\Users\Models\User;
+use Nabilet\Modules\OAuth\Http\Controllers\OAuthMetadataController;
+use Nabilet\Modules\OAuth\Support\OAuthClientJwtAuthentication;
+use Nabilet\Modules\OAuth\Support\OAuthIssuer;
+use Nabilet\Modules\OAuth\Support\OAuthSettings;
 
 /**
  * Управление ИИ-агентом из админки — без SSH и artisan на шаред-хостинге.
@@ -39,6 +42,7 @@ final class AgentAdminController extends Controller
 {
     public function __construct(
         private readonly AgentActionService $actions,
+        private readonly AgentDiagnostics $diagnostics,
     ) {}
 
     public function tokens(Request $request): JsonResponse
@@ -123,16 +127,34 @@ final class AgentAdminController extends Controller
                 ->count();
         }
 
-        $mcpAuthMethods = $this->mcpAuthMethods();
-        $hasOAuth = in_array('oauth2', $mcpAuthMethods, true);
+        $hasOAuth = $this->oauthAvailable();
+        $mcpAuthMethods = $this->mcpAuthMethods($hasOAuth, $activeTokens);
         $hasPat = $activeTokens > 0;
 
+        // OAuth 2.1 не требует персонального Bearer-токена: подключение
+        // считается возможным, как только зарегистрирован /mcp и доступен
+        // OAuth (или выпущен PAT для клиентов, которые умеют только Bearer).
         $ok = $routeRegistered && ($hasOAuth || $hasPat);
 
         return response()->json(['data' => [
             'endpoint' => url('/mcp'),
             'transport' => 'Streamable HTTP',
             'auth_methods' => $mcpAuthMethods,
+            'auth_header' => $hasOAuth
+                ? 'Authorization: Bearer <OAuth 2.1 access token или персональный токен>'
+                : 'Authorization: Bearer <персональный токен>',
+            'oauth' => [
+                'available' => $hasOAuth,
+                'issuer' => OAuthIssuer::issuer(),
+                'resource' => OAuthIssuer::resource(),
+                'protected_resource_metadata' => OAuthIssuer::protectedResourceMetadata(),
+                'authorization_server_metadata' => OAuthIssuer::authorizationServerMetadata(),
+                'authorization_endpoint' => OAuthIssuer::authorizationEndpoint(),
+                'token_endpoint' => OAuthIssuer::tokenEndpoint(),
+                'client_auth_methods' => ['none', OAuthClientJwtAuthentication::METHOD],
+                'pkce' => 'S256',
+            ],
+            'steps' => $this->connectionSteps($routeRegistered, $hasOAuth, $activeTokens),
             'capabilities' => AgentCapabilities::labels(),
             'groups' => $groups,
             'client_config' => [
@@ -140,7 +162,7 @@ final class AgentAdminController extends Controller
                     'nabilet' => [
                         'type' => 'remote',
                         'url' => url('/mcp'),
-                        'headers' => ['Authorization' => 'Bearer <токен или OAuth>'],
+                        'headers' => ['Authorization' => 'Bearer <OAuth 2.1 access token или персональный токен>'],
                         'enabled' => true,
                     ],
                 ],
@@ -150,11 +172,461 @@ final class AgentAdminController extends Controller
                 'route_registered' => $routeRegistered,
                 'active_tokens' => $activeTokens,
                 'oauth_available' => $hasOAuth,
+                'discovery_routes' => $this->discoveryRoutesPresent(),
+                'metadata_valid' => $hasOAuth && $this->oauthMetadataLooksValid(),
                 'ok' => $ok,
                 'message' => $this->connectionMessage($ok, $routeRegistered, $hasOAuth, $hasPat),
             ],
             'docs' => 'docs/MCP-INTEGRATION.md',
         ]]);
+    }
+
+    /**
+     * Кнопка «Проверить готовность MCP»: локальная проверка маршрутов,
+     * метаданных, схемы БД и состояния подключённых приложений. Никаких
+     * внешних HTTP-запросов и секретов — результат детерминирован и безопасен.
+     */
+    public function readiness(): JsonResponse
+    {
+        $data = $this->readinessData();
+
+        return response()->json(['data' => $data]);
+    }
+
+    /**
+     * Компактный обзор для главной страницы: подключённые приложения
+     * (активные OAuth-токены организаций пользователя) и последняя попытка
+     * авторизации. Без токенов, кодов, state и секретов.
+     */
+    public function oauthOverview(Request $request): JsonResponse
+    {
+        $scope = AgentScope::resolve($request->user());
+        $userIds = [];
+        if ($scope !== null) {
+            $userIds = DB::table('user_organization')
+                ->whereIn('organization_id', $scope->organizationIds)
+                ->pluck('user_id')
+                ->all();
+        }
+
+        $apps = [];
+        try {
+            if ($userIds !== []) {
+                $rows = DB::table('oauth_access_tokens')
+                    ->leftJoin('users', 'users.id', '=', 'oauth_access_tokens.user_id')
+                    ->leftJoin('oauth_clients', 'oauth_clients.client_id_hash', '=', 'oauth_access_tokens.client_id_hash')
+                    ->whereIn('oauth_access_tokens.user_id', $userIds)
+                    ->whereNull('oauth_access_tokens.revoked_at')
+                    ->where('oauth_access_tokens.expires_at', '>', now())
+                    ->orderByDesc('oauth_access_tokens.id')
+                    ->limit(100)
+                    ->get([
+                        'oauth_access_tokens.id',
+                        'oauth_access_tokens.client_id_hash',
+                        'oauth_access_tokens.user_id',
+                        'oauth_access_tokens.scopes',
+                        'oauth_access_tokens.audience',
+                        'oauth_access_tokens.expires_at',
+                        'oauth_access_tokens.last_used_at',
+                        'oauth_access_tokens.created_at',
+                        'users.email as user_email',
+                        'oauth_clients.name as client_name',
+                        'oauth_clients.type as client_type',
+                    ]);
+                // Одно приложение + один пользователь = одна строка: повторные
+                // подключения и ротации refresh-токена не плодят дубли.
+                $seen = [];
+                foreach ($rows as $r) {
+                    $key = (string) $r->client_id_hash . '|' . (int) $r->user_id;
+                    if (isset($seen[$key])) {
+                        continue;
+                    }
+                    $seen[$key] = true;
+                    $apps[] = [
+                        'id' => (int) $r->id,
+                        'client_name' => $r->client_name ?: 'OAuth-приложение',
+                        'client_type' => $r->client_type ?: null,
+                        'user_email' => $r->user_email,
+                        'scopes' => json_decode((string) $r->scopes, true) ?: [],
+                        'audience' => (string) $r->audience,
+                        'expires_at' => (string) $r->expires_at,
+                        'last_used_at' => $r->last_used_at,
+                        'created_at' => (string) $r->created_at,
+                        'status' => 'active',
+                    ];
+                }
+            }
+        } catch (\Throwable) {
+            $apps = [];
+        }
+
+        $attempts = [];
+        try {
+            $rows = DB::table('oauth_audit')
+                ->where(function ($query): void {
+                    $query->where('event', 'like', 'authorize.%')
+                        ->orWhere('event', 'like', 'token.%')
+                        ->orWhere('event', 'like', 'cimd.%')
+                        ->orWhere('event', 'like', 'client.%');
+                })
+                ->orderByDesc('id')
+                ->limit(10)
+                ->get(['id', 'event', 'client_id_hash', 'details', 'created_at']);
+            foreach ($rows as $row) {
+                $details = is_string($row->details) ? (json_decode($row->details, true) ?: []) : (is_array($row->details) ? $row->details : []);
+                $safe = [];
+                foreach (['error', 'reason', 'result', 'grant_type', 'scopes', 'resource', 'transaction_id'] as $key) {
+                    if (isset($details[$key]) && is_scalar($details[$key])) {
+                        $safe[$key] = (string) $details[$key];
+                    }
+                }
+                $clientName = null;
+                if (is_string($row->client_id_hash) && $row->client_id_hash !== '') {
+                    try {
+                        $clientName = DB::table('oauth_clients')
+                            ->where('client_id_hash', $row->client_id_hash)
+                            ->value('name');
+                    } catch (\Throwable) {
+                        $clientName = null;
+                    }
+                }
+                $attempts[] = [
+                    'id' => (int) $row->id,
+                    'event' => (string) $row->event,
+                    'client_name' => is_string($clientName) && $clientName !== '' ? $clientName : null,
+                    'details' => $safe,
+                    'created_at' => (string) $row->created_at,
+                ];
+            }
+        } catch (\Throwable) {
+            $attempts = [];
+        }
+
+        $lastAttempt = $this->diagnostics->lastAuthorizationAttempt();
+        $routeRegistered = $this->mcpRouteRegistered();
+        $hasOAuth = $this->oauthAvailable();
+        $activeTokens = count($apps);
+
+        return response()->json(['data' => [
+            'connected_apps' => $apps,
+            'connected_apps_count' => $activeTokens,
+            'last_authorization_attempt' => $lastAttempt,
+            'recent_attempts' => $attempts,
+            'steps' => $this->connectionSteps($routeRegistered, $hasOAuth, $activeTokens),
+        ]]);
+    }
+
+    /**
+     * Экспорт обезличенного диагностического отчёта (JSON).
+     */
+    public function diagnosticReport(): JsonResponse
+    {
+        $report = $this->diagnostics->systemDiagnosticReport();
+        $report['agent_connection'] = [
+            'endpoint' => url('/mcp'),
+            'readiness' => $this->readinessData(),
+            'oauth_overview' => [
+                'last_authorization_attempt' => $this->diagnostics->lastAuthorizationAttempt(),
+            ],
+        ];
+
+        return response()->json(['data' => $report]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function readinessData(): array
+    {
+        $routeRegistered = $this->mcpRouteRegistered();
+        $oauthRoute = $this->mcpRouteUsesOAuth();
+        $discoveryRoutes = $this->discoveryRoutesPresent();
+        $metadata = $this->oauthMetadataSafe();
+        $as = $metadata['authorization_server'];
+        $pr = $metadata['protected_resource'];
+        $appUrl = rtrim((string) config('app.url', ''), '/');
+        $https = str_starts_with($appUrl, 'https://');
+
+        $prValid = ($pr['resource'] ?? null) === OAuthIssuer::resource()
+            && in_array(OAuthIssuer::issuer(), (array) ($pr['authorization_servers'] ?? []), true);
+        $methods = (array) ($as['token_endpoint_auth_methods_supported'] ?? []);
+        $asValid = ($as['issuer'] ?? null) === OAuthIssuer::issuer()
+            && ($as['authorization_endpoint'] ?? null) === OAuthIssuer::authorizationEndpoint()
+            && ($as['token_endpoint'] ?? null) === OAuthIssuer::tokenEndpoint()
+            && ($as['code_challenge_methods_supported'] ?? null) === ['S256']
+            && in_array('none', $methods, true)
+            && in_array(OAuthClientJwtAuthentication::METHOD, $methods, true)
+            && ($as['authorization_response_iss_parameter_supported'] ?? false) === true;
+
+        $tables = $this->oauthTablesPresent();
+        $features = ['cimd_enabled' => false, 'dcr_enabled' => false];
+        try {
+            $features = OAuthSettings::all();
+        } catch (\Throwable) {
+            // Таблица настроек недоступна — фича не подтверждена.
+        }
+        $registration = (bool) ($features['cimd_enabled'] ?? false) || (bool) ($features['dcr_enabled'] ?? false);
+
+        $activeTokens = $this->activeOAuthTokenCount();
+        $routeOk = $routeRegistered;
+        $oauthEnabled = (bool) config('oauth.enabled', true);
+
+        $checks = [
+            [
+                'key' => 'mcp_route',
+                'label' => 'Маршрут /mcp зарегистрирован',
+                'ok' => $routeOk,
+                'detail' => $routeRegistered ? 'POST /mcp принимает Streamable HTTP.' : 'Маршрут /mcp не найден.',
+            ],
+            [
+                'key' => 'mcp_oauth_guard',
+                'label' => 'MCP защищён OAuth-проверкой токена',
+                'ok' => $oauthRoute,
+                'detail' => $oauthRoute
+                    ? 'На /mcp подключены ResolveOAuthAccessToken и auth:sanctum.'
+                    : 'На /mcp не найдена цепочка OAuth/Sanctum middleware.',
+            ],
+            [
+                'key' => 'oauth_enabled',
+                'label' => 'OAuth 2.1 включён',
+                'ok' => $oauthEnabled,
+                'detail' => $oauthEnabled ? 'config(oauth.enabled) = true.' : 'OAuth отключён в конфигурации.',
+            ],
+            [
+                'key' => 'discovery_routes',
+                'label' => 'Discovery-маршруты опубликованы',
+                'ok' => $discoveryRoutes,
+                'detail' => $discoveryRoutes
+                    ? 'Protected Resource Metadata и Authorization Server Metadata доступны.'
+                    : 'Не хватает маршрутов .well-known/oauth-*.',
+            ],
+            [
+                'key' => 'protected_resource_metadata',
+                'label' => 'Protected Resource Metadata корректен',
+                'ok' => $prValid,
+                'detail' => $prValid
+                    ? 'resource = /mcp, authorization_servers = issuer.'
+                    : 'resource или authorization_servers не совпадают с APP_URL.',
+            ],
+            [
+                'key' => 'authorization_server_metadata',
+                'label' => 'Authorization Server Metadata корректен',
+                'ok' => $asValid,
+                'detail' => $asValid
+                    ? 'PKCE S256, none + private_key_jwt, iss в ответе.'
+                    : 'Метаданные не совпадают с ожидаемыми (issuer, PKCE, методы аутентификации).',
+            ],
+            [
+                'key' => 'https',
+                'label' => 'APP_URL использует HTTPS',
+                'ok' => $https,
+                'detail' => $https ? 'HTTPS включён.' : 'APP_URL должен начинаться с https://.',
+            ],
+            [
+                'key' => 'oauth_tables',
+                'label' => 'Таблицы OAuth применены',
+                'ok' => $tables,
+                'detail' => $tables ? 'Таблицы OAuth и журнал доступны.' : 'Не хватает таблиц OAuth — выполните миграции.',
+            ],
+            [
+                'key' => 'client_registration',
+                'label' => 'Регистрация клиентов доступна (CIMD или DCR)',
+                'ok' => $registration,
+                'detail' => $registration
+                    ? 'CIMD: ' . (! empty($features['cimd_enabled']) ? 'да' : 'нет') . ', DCR: ' . (! empty($features['dcr_enabled']) ? 'да' : 'нет') . '.'
+                    : 'Оба способа регистрации клиентов выключены.',
+            ],
+        ];
+
+        $requiredOk = true;
+        foreach ($checks as $check) {
+            if (! $check['ok']) {
+                $requiredOk = false;
+                break;
+            }
+        }
+
+        return [
+            'ok' => $requiredOk,
+            'checked_at' => now()->toIso8601String(),
+            'checks' => $checks,
+            'steps' => $this->connectionSteps($routeRegistered, $oauthEnabled && $discoveryRoutes, $activeTokens),
+            'summary' => [
+                'connected_apps' => $activeTokens,
+                'last_authorization_attempt' => $this->diagnostics->lastAuthorizationAttempt(),
+            ],
+            'message' => $requiredOk
+                ? 'MCP готов: метаданные опубликованы, OAuth 2.1 настроен. Можно добавлять URL ' . url('/mcp') . ' в ChatGPT.'
+                : 'MCP готов не полностью: исправьте пункты с ошибкой ниже.',
+        ];
+    }
+
+    /**
+     * Шкала этапов подключения для главной страницы.
+     *
+     * @return list<array{key: string, label: string, description: string, done: bool}>
+     */
+    private function connectionSteps(bool $routeRegistered, bool $hasOAuth, int $activeTokens): array
+    {
+        $oauthReady = $routeRegistered && $hasOAuth && $this->discoveryRoutesPresent() && $this->oauthMetadataLooksValid();
+        $verified = $this->hasVerifiedMcpAccess();
+
+        return [
+            [
+                'key' => 'endpoint',
+                'label' => 'MCP-сервер доступен',
+                'description' => $routeRegistered ? 'Маршрут /mcp зарегистрирован.' : 'Маршрут /mcp не зарегистрирован.',
+                'done' => $routeRegistered,
+            ],
+            [
+                'key' => 'oauth',
+                'label' => 'OAuth 2.1 опубликован',
+                'description' => $oauthReady
+                    ? 'Discovery, PKCE S256 и private_key_jwt доступны.'
+                    : 'Проверьте discovery-маршруты и метаданные OAuth.',
+                'done' => $oauthReady,
+            ],
+            [
+                'key' => 'client',
+                'label' => 'MCP-приложение авторизовано',
+                'description' => $activeTokens > 0
+                    ? 'Активных подключений: ' . $activeTokens . '.'
+                    : 'Добавьте MCP URL в ChatGPT и подтвердите доступ в браузере.',
+                'done' => $activeTokens > 0,
+            ],
+            [
+                'key' => 'verified',
+                'label' => 'Инструменты вызываются',
+                'description' => $verified
+                    ? 'Есть успешный MCP-вызов инструмента.'
+                    : 'После подключения попросите ChatGPT выполнить инструмент только для чтения.',
+                'done' => $verified,
+            ],
+        ];
+    }
+
+    private function activeOAuthTokenCount(): int
+    {
+        try {
+            return (int) DB::table('oauth_access_tokens')
+                ->whereNull('revoked_at')
+                ->where('expires_at', '>', now())
+                ->count();
+        } catch (\Throwable) {
+            return 0;
+        }
+    }
+
+    private function hasVerifiedMcpAccess(): bool
+    {
+        try {
+            return DB::table('oauth_audit')
+                ->whereIn('event', ['mcp.tools_list', 'mcp.tools_call', 'mcp.authenticated'])
+                ->exists();
+        } catch (\Throwable) {
+            try {
+                return DB::table('mcp_request_logs')
+                    ->where('result', 'ok')
+                    ->exists();
+            } catch (\Throwable) {
+                return false;
+            }
+        }
+    }
+
+    private function mcpRouteRegistered(): bool
+    {
+        try {
+            Route::getRoutes()->match(Request::create('/mcp', 'POST'));
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function mcpRouteUsesOAuth(): bool
+    {
+        try {
+            $route = Route::getRoutes()->match(Request::create('/mcp', 'POST'));
+            $middleware = implode(',', $route->gatherMiddleware());
+
+            return str_contains($middleware, 'ResolveOAuthAccessToken')
+                && (str_contains($middleware, 'auth:sanctum') || str_contains($middleware, 'EnsureAgentAbility'));
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function discoveryRoutesPresent(): bool
+    {
+        return Route::has('mcp.oauth.protected-resource')
+            && Route::has('mcp.oauth.protected-resource.nested')
+            && Route::has('mcp.oauth.authorization-server');
+    }
+
+    private function oauthAvailable(): bool
+    {
+        return (bool) config('oauth.enabled', true)
+            && $this->discoveryRoutesPresent()
+            && Route::has('oauth.authorize')
+            && Route::has('oauth.token');
+    }
+
+    /**
+     * @return array{authorization_server: array<string, mixed>, protected_resource: array<string, mixed>}
+     */
+    private function oauthMetadataSafe(): array
+    {
+        try {
+            $controller = new OAuthMetadataController();
+
+            return [
+                'authorization_server' => (array) $controller->authorizationServer()->getData(true),
+                'protected_resource' => (array) $controller->protectedResource()->getData(true),
+            ];
+        } catch (\Throwable) {
+            return ['authorization_server' => [], 'protected_resource' => []];
+        }
+    }
+
+    private function oauthMetadataLooksValid(): bool
+    {
+        $metadata = $this->oauthMetadataSafe();
+        $as = $metadata['authorization_server'];
+        $pr = $metadata['protected_resource'];
+        $methods = (array) ($as['token_endpoint_auth_methods_supported'] ?? []);
+
+        return ($pr['resource'] ?? null) === OAuthIssuer::resource()
+            && in_array(OAuthIssuer::issuer(), (array) ($pr['authorization_servers'] ?? []), true)
+            && ($as['issuer'] ?? null) === OAuthIssuer::issuer()
+            && ($as['authorization_endpoint'] ?? null) === OAuthIssuer::authorizationEndpoint()
+            && ($as['token_endpoint'] ?? null) === OAuthIssuer::tokenEndpoint()
+            && ($as['code_challenge_methods_supported'] ?? null) === ['S256']
+            && in_array('none', $methods, true)
+            && in_array(OAuthClientJwtAuthentication::METHOD, $methods, true);
+    }
+
+    private function oauthTablesPresent(): bool
+    {
+        try {
+            foreach ([
+                'oauth_clients',
+                'oauth_authorization_requests',
+                'oauth_authorization_codes',
+                'oauth_access_tokens',
+                'oauth_consents',
+                'oauth_audit',
+            ] as $table) {
+                if (! \Illuminate\Support\Facades\Schema::hasTable($table)) {
+                    return false;
+                }
+            }
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     /**
@@ -243,47 +715,36 @@ final class AgentAdminController extends Controller
     }
 
     /**
-     * Поддерживаемые способы аутентификации MCP.
+     * Способы аутентификации, реально поддерживаемые /mcp.
+     *
+     * Определяются по локальным маршрутам и конфигурации, без HTTP-запроса
+     * к самому себе: на шаред-хостинге обращение к собственному .well-known
+     * падало/резалось прокси, и раздел показывал только bearer_pat.
+     *
+     * @return list<string>
      */
-    private function mcpAuthMethods(): array
+    private function mcpAuthMethods(bool $hasOAuth, int $activeTokens): array
     {
-        $methods = ['bearer_pat'];
-
-        try {
-            $server = (array) Http::get('/.well-known/oauth-authorization-server')->json();
-            if (! empty($server['token_endpoint_auth_methods_supported'])) {
-                $methods[] = 'oauth2';
-            }
-        } catch (\Throwable) {
-            // Дискovery недоступен — oauth2 не гарантирован.
+        $methods = [];
+        if ($hasOAuth) {
+            $methods[] = 'oauth2';
+        }
+        $methods[] = 'bearer_pat';
+        if ($activeTokens > 0) {
+            $methods[] = 'pat_active';
         }
 
-        if (Auth::check()) {
-            try {
-                $activeTokens = (int) DB::table('personal_access_tokens')
-                    ->where('tokenable_id', (int) Auth::id())
-                    ->where('tokenable_type', User::class)
-                    ->where('last_used_at', '>', now()->subDay())
-                    ->count();
-                if ($activeTokens > 0) {
-                    $methods[] = 'pat_active';
-                }
-            } catch (\Throwable) {
-                // БД недоступна — токены не проверяются.
-            }
-        }
-
-        return array_values(array_unique($methods));
+        return $methods;
     }
 
     private function connectionMessage(bool $ok, bool $routeRegistered, bool $hasOAuth, bool $hasPat): string
     {
         if ($ok) {
-            $auth = $hasOAuth ? 'OAuth2' : '';
+            $auth = $hasOAuth ? 'OAuth 2.1 (ChatGPT подключается без персонального токена)' : '';
             if ($hasPat && $auth !== '') {
-                $auth .= ' или персональный токен';
+                $auth .= ' или персональный Bearer-токен';
             } elseif ($hasPat) {
-                $auth = 'персональный токен';
+                $auth = 'персональный Bearer-токен';
             }
 
             return 'Маршрут /mcp доступен' . ($auth !== '' ? ', подключение возможно через ' . $auth : '') . '.';
@@ -294,10 +755,10 @@ final class AgentAdminController extends Controller
         }
 
         if ($hasOAuth) {
-            return 'OAuth2 доступен, но маршрут /mcp недоступен. Проверьте сервис.';
+            return 'OAuth 2.1 доступен, но маршрут /mcp недоступен. Проверьте сервис.';
         }
 
-        return 'Нет активного способа аутентификации: настройте OAuth2 или выпустите персональный токен.';
+        return 'OAuth 2.1 недоступен: проверьте discovery-маршруты и config(oauth.enabled).';
     }
 
     /**

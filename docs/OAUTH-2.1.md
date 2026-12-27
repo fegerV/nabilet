@@ -49,7 +49,7 @@ Bearer-токена. Старый способ (`Authorization: Bearer <PAT>` с
   "authorization_response_iss_parameter_supported": true,
   "client_id_metadata_document_supported": true,
   "code_challenge_methods_supported": ["S256"],
-  "token_endpoint_auth_methods_supported": ["none"]
+  "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"]
 }
 ```
 
@@ -77,13 +77,53 @@ Bearer-токена. Старый способ (`Authorization: Bearer <PAT>` с
    `client_id`, `client_name`, `redirect_uris`. Сервер скачивает документ один
    раз, проверяет совпадение `client_id` и redirect URI, кеширует результат в
    `oauth_clients`. SSRF-защита: только публичные HTTPS-хосты, таймаут и лимит
-   размера.
+   размера. Для CIMD принимаются только `none` и `private_key_jwt`: если в
+   `token_endpoint_auth_methods_supported` есть `private_key_jwt`, он
+   приоритетнее `none`; `jwks_uri` обязан быть HTTPS-URL (иначе
+   `unsafe_jwks_uri`), и при повторной загрузке документа выбранный метод не
+   сбрасывается на `none`.
 2. **DCR.** `POST /oauth/register` с `redirect_uris`, `client_name`,
    `token_endpoint_auth_method=none`. Возвращает `client_id`, который работает
-   только с этим authorization server (этой установкой).
+   только с этим authorization server (этой установкой). DCR не выдаёт
+   `client_secret` и не принимает `client_secret_post/basic` — только
+   объявленный в метаданных `none`. Ранее зарегистрированные клиенты с
+   `client_secret_*` на `/oauth/token` по-прежнему проверяются по хэшу секрета.
 3. **Предрегистрация.** Клиент создаётся в админке «ИИ-агент → OAuth → Клиенты».
 
-Секреты не нужны: публичные клиенты используют PKCE S256.
+Публичные клиенты используют PKCE S256 без секрета. Конфиденциальные
+CIMD-клиенты (ChatGPT) аутентифицируются на `/oauth/token` через
+`private_key_jwt`: `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`
+и `client_assertion` — RS256 JWT, подписанный ключом из `jwks_uri` клиента
+(`iss`=`sub`=client_id, `aud`=токен-endpoint, `exp`/`iat`/`nbf`, `jti`).
+Проверяются `kid`, алгоритм (только RS256), исходные base64url-сегменты
+`header.payload`, запрет `crit`, одноразовость `jti` и JWK → PEM (DER/SPKI,
+ASN.1 INTEGER без потери ведущих нулей).
+
+### Почему без внешней JOSE/JWT-библиотеки
+
+Рассмотрены `firebase/php-jwt`, `lcobucci/jwt` и `web-token/jwt-framework`.
+Внешний JWT-декодер закрыл бы только разбор и проверку подписи, но не дал бы:
+SSRF-безопасную загрузку `jwks_uri`, точные коды этапов для диагностики и
+аудита (`unsupported_alg`, `kid_not_found`, `claims_iss_mismatch`,
+`assertion_expired` и т.д.), строгий отказ на `crit`, обязательный `kid`,
+проверку `n`/`e` и запрет не-RSA ключей. Библиотеки также добавляют зависимость
+в `composer.lock` и требуют обновления CI/безопасности цепочки поставок.
+Поэтому оставлена компактная собственная проверка (только `ext-openssl`,
+покрыта изолированными криптотестами `OAuthClientJwtAuthenticationTest`);
+если библиотека понадобится, `firebase/php-jwt` — наименее инвазивный
+кандидат, но её всё равно придётся обернуть своей загрузкой JWKS и проверкой
+`kid`/`alg`.
+
+### Транзакции авторизации
+
+Параметры authorize хранятся в серверной таблице `oauth_authorization_requests`
+(а не в PHP-сессии). Терминальные статусы (`code_issued`, `exchanged`, `denied`)
+не переводятся в `expired` по TTL: повторный GET/POST после истечения TTL
+отвечает страницей «уже обработан/отклонён», не выпускает второй код и не
+пишет ложное `authorize.session_lost`. Повторный `approve` по завершённой
+транзакции фиксируется как `authorize.repeated` (`result=already_issued`).
+В журнал и диагностику попадает только `transaction_id` — первые 16 hex-символов
+SHA-256 от nonce, никогда сам nonce.
 
 ## Scopes и привилегии
 
@@ -127,7 +167,8 @@ IP и User-Agent. Открытые токены, коды, `state` и `client_se
 - **Разрешения** — данные согласий, отзыв вместе со всеми токенами клиента;
 - **Журнал** — решения OAuth без секретов;
 - **Диагностика** — доступность discovery/authorize/token/register/revoke,
-  PKCE, `iss`, счётчики и неудачные авторизации за 24 часа;
+  PKCE, `iss`, счётчики и неудачные авторизации за 24 часа, последняя попытка
+  авторизации с безопасной причиной (`reason`) и этапом CIMD без секретов;
 - **Инструкции** — готовый конфиг MCP-клиента и шаги для ChatGPT/Codex.
 
 Настройки сервера, клиенты и диагностика доступны только системному
@@ -145,6 +186,22 @@ IP и User-Agent. Открытые токены, коды, `state` и `client_se
 
 На Timeweb не требуется никакой постоянно работающий сервис: все endpoint'ы —
 обычные HTTP-маршруты Laravel, работающие через PHP-FPM/CGI.
+
+## Админка: подключение и диагностика
+
+На главной вкладке «Подключение» раздела «ИИ-агент» показаны статус, MCP URL
+с копированием, краткая инструкция для ChatGPT и шкала этапов (сервер доступен
+→ OAuth опубликован → приложение авторизовано → инструменты вызываются).
+OAuth не требует персонального Bearer-токена. Доступны:
+
+- `GET /api/v1/admin/agent/readiness` — «Проверить готовность MCP»: локальные
+  проверки маршрута `/mcp`, OAuth/Sanctum middleware, discovery, метаданных,
+  HTTPS, таблиц OAuth и регистрации клиентов; без внешнего HTTP и секретов;
+- `GET /api/v1/admin/agent/oauth-overview` — подключённые приложения (только
+  активные токены, без дублей по клиенту/пользователю) и последние попытки
+  авторизации только с whitelisted-полями;
+- `GET /api/v1/admin/agent/diagnostic-report` — экспорт обезличенного
+  диагностического отчёта, включая `agent_connection.readiness`.
 
 ## Переменные окружения
 

@@ -21,6 +21,9 @@ use Nabilet\Modules\Agent\Http\Middleware\EnsureAgentAbility;
 Route::prefix('admin/agent')->middleware(['auth:api', 'admin'])->group(function (): void {
     Route::get('connection', [AgentAdminController::class, 'connection']);
     Route::get('connection-extras', [AgentAdminController::class, 'connectionExtras']);
+    Route::get('readiness', [AgentAdminController::class, 'readiness']);
+    Route::get('oauth-overview', [AgentAdminController::class, 'oauthOverview']);
+    Route::get('diagnostic-report', [AgentAdminController::class, 'diagnosticReport']);
     Route::post('diagnostic-toggle', [AgentAdminController::class, 'setDiagnostic']);
     Route::get('tokens', [AgentAdminController::class, 'tokens']);
     Route::post('tokens', [AgentAdminController::class, 'issueToken']);

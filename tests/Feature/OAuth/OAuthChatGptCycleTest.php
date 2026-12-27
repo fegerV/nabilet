@@ -208,6 +208,182 @@ final class OAuthChatGptCycleTest extends TestCase
         $this->assertSame('xyz', $tx->state);
     }
 
+    /**
+     * Регрессия authorize.approved → authorize.session_lost: истёкший TTL
+     * ожидания не отменяет уже выпущенный код. Повторные GET/POST после TTL
+     * отвечают «уже обработан», не выпускают второй код и не меняют решение.
+     */
+    public function test_completed_authorization_survives_ttl_and_repeat_submits_are_idempotent(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+
+        $location = $this->approve($nonce);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $this->assertNotEmpty($query['code'] ?? '');
+        $this->assertSame(1, (int) DB::table('oauth_authorization_codes')->count());
+
+        $nonceHash = \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::hash($nonce);
+        $expectedTx = substr($nonceHash, 0, 16);
+        $this->assertDatabaseHas('oauth_audit', [
+            'event' => 'authorize.approved',
+            'client_id_hash' => $client['client_id_hash'] ?? \Nabilet\Modules\OAuth\Support\OAuthClientResolver::hash((string) $client['client_id']),
+        ]);
+        $approved = DB::table('oauth_audit')->where('event', 'authorize.approved')->first();
+        $approvedDetails = json_decode((string) $approved->details, true);
+        $this->assertSame($expectedTx, $approvedDetails['transaction_id']);
+        $this->assertStringNotContainsString(substr($nonce, 0, 12), (string) $approved->details);
+
+        // TTL ожидания истёк уже после выпуска кода.
+        DB::table('oauth_authorization_requests')
+            ->where('nonce_hash', $nonceHash)
+            ->update(['expires_at' => now()->subMinute()]);
+
+        $get = $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
+        $this->assertStringContainsString('уже обработан', (string) $get->getContent());
+        $get->assertHeaderMissing('Location');
+        $this->assertSame('code_issued', DB::table('oauth_authorization_requests')->where('nonce_hash', $nonceHash)->value('status'));
+        $this->assertSame(1, DB::table('oauth_authorization_codes')->count());
+        $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.session_lost')->count());
+
+        $post = $this->post('/oauth/authorize', ['nonce' => $nonce, 'decision' => 'approve'])->assertOk();
+        $this->assertStringContainsString('уже обработан', (string) $post->getContent());
+        $this->assertSame(1, DB::table('oauth_authorization_codes')->count());
+        $this->assertSame(1, (int) DB::table('oauth_audit')->where('event', 'authorize.repeated')->count());
+
+        // Повторный deny не перезаписывает уже принятое решение.
+        $this->post('/oauth/authorize', ['nonce' => $nonce, 'decision' => 'deny'])->assertOk();
+        $this->assertSame('code_issued', DB::table('oauth_authorization_requests')->where('nonce_hash', $nonceHash)->value('status'));
+        $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.denied')->count());
+        $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.session_lost')->count());
+
+        // Код из первого редиректа всё ещё обменивается.
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $query['code'],
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+        ])->assertOk()->assertJsonStructure(['access_token', 'refresh_token']);
+    }
+
+    public function test_expired_pending_transaction_keeps_client_and_user_context_with_hashed_transaction_id(): void
+    {
+        [$client, , $challenge] = $this->newClient();
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $nonceHash = \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::hash($nonce);
+        DB::table('oauth_authorization_requests')
+            ->where('nonce_hash', $nonceHash)
+            ->update(['expires_at' => now()->subMinute()]);
+
+        $response = $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
+        $this->assertStringContainsString('истекло', (string) $response->getContent());
+
+        $row = DB::table('oauth_audit')->where('event', 'authorize.session_lost')->orderByDesc('id')->first();
+        $this->assertNotNull($row);
+        $this->assertNotNull($row->client_id_hash);
+        $this->assertNotNull($row->user_id);
+        $details = json_decode((string) $row->details, true);
+        $this->assertSame('request_expired', $details['error']);
+        $this->assertSame(substr($nonceHash, 0, 16), $details['transaction_id']);
+        $this->assertSame(16, strlen((string) $details['transaction_id']));
+        $this->assertStringNotContainsString(substr($nonce, 0, 12), (string) $row->details);
+        $this->assertSame('expired', DB::table('oauth_authorization_requests')->where('nonce_hash', $nonceHash)->value('status'));
+
+        // POST по истёкшей транзакции — та же понятная страница без редиректа.
+        $this->post('/oauth/authorize', ['nonce' => $nonce, 'decision' => 'approve'])
+            ->assertOk()
+            ->assertHeaderMissing('Location')
+            ->assertSee('истекло');
+        $this->assertSame(0, (int) DB::table('oauth_authorization_codes')->count());
+    }
+
+    public function test_missing_transaction_is_reported_as_pending_request_missing_without_client_context(): void
+    {
+        $nonce = str_repeat('c', 32);
+        $response = $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
+        $this->assertStringContainsString('Сессия авторизации истекла', (string) $response->getContent());
+        $this->assertStringNotContainsString('Неизвестный OAuth-клиент', (string) $response->getContent());
+
+        $row = DB::table('oauth_audit')->where('event', 'authorize.session_lost')->orderByDesc('id')->first();
+        $this->assertNotNull($row);
+        $this->assertNull($row->client_id_hash);
+        $this->assertNull($row->user_id);
+        $details = json_decode((string) $row->details, true);
+        $this->assertSame('pending_request_missing', $details['error']);
+        $this->assertSame(
+            substr(\Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::hash($nonce), 0, 16),
+            $details['transaction_id'],
+        );
+    }
+
+    public function test_denied_transaction_is_terminal_for_later_get_and_approve(): void
+    {
+        [$client, , $challenge] = $this->newClient();
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+
+        $deny = $this->post('/oauth/authorize', ['nonce' => $nonce, 'decision' => 'deny']);
+        $deny->assertRedirect();
+        $this->assertStringContainsString('access_denied', (string) $deny->headers->get('Location'));
+
+        $nonceHash = \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::hash($nonce);
+        $this->assertSame('denied', DB::table('oauth_authorization_requests')->where('nonce_hash', $nonceHash)->value('status'));
+
+        DB::table('oauth_authorization_requests')
+            ->where('nonce_hash', $nonceHash)
+            ->update(['expires_at' => now()->subMinute()]);
+
+        $get = $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
+        $this->assertStringContainsString('отклонён', (string) $get->getContent());
+        $get->assertHeaderMissing('Location');
+
+        $approveAgain = $this->post('/oauth/authorize', ['nonce' => $nonce, 'decision' => 'approve'])->assertOk();
+        $this->assertStringContainsString('отклонён', (string) $approveAgain->getContent());
+        $this->assertSame('denied', DB::table('oauth_authorization_requests')->where('nonce_hash', $nonceHash)->value('status'));
+        $this->assertSame(0, (int) DB::table('oauth_authorization_codes')->count());
+        $this->assertSame(1, (int) DB::table('oauth_audit')->where('event', 'authorize.denied')->count());
+        $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.session_lost')->count());
+    }
+
+    public function test_saved_consent_auto_issues_code_with_approved_audit(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $this->approve($nonce);
+        $this->assertSame(1, (int) DB::table('oauth_audit')->where('event', 'authorize.approved')->count());
+
+        // Второе подключение того же клиента с теми же правами: после входа
+        // согласие уже есть, код выпускается сразу (issueAndRedirect).
+        $secondNonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($secondNonce);
+        $response = $this->get('/oauth/authorize?nonce=' . $secondNonce);
+        $response->assertRedirect();
+        $location = (string) $response->headers->get('Location');
+        $this->assertStringStartsWith(self::REDIRECT, $location);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $this->assertNotEmpty($query['code'] ?? '');
+        $this->assertSame(2, (int) DB::table('oauth_audit')->where('event', 'authorize.approved')->count());
+        $this->assertSame(2, (int) DB::table('oauth_audit')->where('event', 'authorize.code_issued')->count());
+
+        // Повторный GET с nonce после авто-выпуска — «уже обработан», без второго кода.
+        $repeat = $this->get('/oauth/authorize?nonce=' . $secondNonce)->assertOk();
+        $this->assertStringContainsString('уже обработан', (string) $repeat->getContent());
+        $this->assertSame(2, (int) DB::table('oauth_authorization_codes')->count());
+        $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.session_lost')->count());
+
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $query['code'],
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+        ])->assertOk();
+    }
+
     /** @return array{0: array<string, mixed>, 1: string, 2: string} */
     private function newClient(): array
     {
