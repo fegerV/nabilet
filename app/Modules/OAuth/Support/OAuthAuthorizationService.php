@@ -62,32 +62,55 @@ final class OAuthAuthorizationService
         string $codeVerifier,
         string $resource,
     ): ?OAuthAuthorizationCode {
+        return self::consumeCodeDetailed($code, $client, $redirectUri, $codeVerifier, $resource)['row'];
+    }
+
+    /**
+     * То же погашение кода, но с безопасной причиной отказа для журнала:
+     * unknown_code | code_already_used | code_expired | redirect_uri_mismatch |
+     * resource_mismatch | pkce_failed. Сам код/verifier/redirect в причину не
+     * попадают.
+     *
+     * @return array{row: OAuthAuthorizationCode|null, reason: string}
+     */
+    public static function consumeCodeDetailed(
+        string $code,
+        OAuthClient $client,
+        string $redirectUri,
+        string $codeVerifier,
+        string $resource,
+    ): array {
         if (! str_starts_with($code, 'mcp_code_')) {
-            return null;
+            return ['row' => null, 'reason' => 'unknown_code'];
         }
 
-        return DB::transaction(function () use ($code, $client, $redirectUri, $codeVerifier, $resource): ?OAuthAuthorizationCode {
+        /** @var array{row: OAuthAuthorizationCode|null, reason: string} $result */
+        $result = DB::transaction(function () use ($code, $client, $redirectUri, $codeVerifier, $resource): array {
             /** @var OAuthAuthorizationCode|null $row */
             $row = OAuthAuthorizationCode::query()
                 ->where('code_hash', self::hash($code))
                 ->where('client_id_hash', (string) $client->client_id_hash)
-                ->whereNull('used_at')
-                ->where('expires_at', '>', now())
                 ->lockForUpdate()
                 ->first();
 
             if ($row === null) {
-                return null;
+                return ['row' => null, 'reason' => 'unknown_code'];
+            }
+            if ($row->used_at !== null) {
+                return ['row' => null, 'reason' => 'code_already_used'];
+            }
+            if ($row->expires_at === null || $row->expires_at->lte(now())) {
+                return ['row' => null, 'reason' => 'code_expired'];
             }
             if (! hash_equals((string) $row->redirect_uri, $redirectUri)) {
-                return null;
+                return ['row' => null, 'reason' => 'redirect_uri_mismatch'];
             }
             if (! ResourceIdentifier::matches((string) $row->resource, $resource)) {
-                return null;
+                return ['row' => null, 'reason' => 'resource_mismatch'];
             }
             if ((string) $row->code_challenge_method !== Pkce::METHOD
                 || ! Pkce::verify($codeVerifier, (string) $row->code_challenge)) {
-                return null;
+                return ['row' => null, 'reason' => 'pkce_failed'];
             }
 
             $claimed = OAuthAuthorizationCode::query()
@@ -95,11 +118,13 @@ final class OAuthAuthorizationService
                 ->whereNull('used_at')
                 ->update(['used_at' => now()]);
             if ($claimed !== 1) {
-                return null;
+                return ['row' => null, 'reason' => 'code_already_used'];
             }
 
-            return $row;
+            return ['row' => $row, 'reason' => 'ok'];
         });
+
+        return $result;
     }
 
     /**

@@ -575,7 +575,7 @@ final class AgentDiagnostics
             }
 
             $safeDetails = [];
-            foreach (['error', 'reason', 'result', 'grant_type', 'scopes', 'resource', 'transaction_id'] as $key) {
+            foreach (['error', 'reason', 'result', 'grant_type', 'scopes', 'resource', 'transaction_id', 'request_id', 'http_status'] as $key) {
                 if (isset($details[$key]) && is_scalar($details[$key])) {
                     $safeDetails[$key] = (string) $details[$key];
                 }
@@ -615,9 +615,12 @@ final class AgentDiagnostics
         }
         if (in_array($event, [
             'authorize.started',
+            'authorize.client_resolved',
             'authorize.login',
+            'authorize.consent_shown',
             'authorize.redirect_sent',
             'token.request_received',
+            'token.validation_passed',
         ], true)) {
             return 'in_progress';
         }

@@ -201,11 +201,16 @@ final class OAuthBrowserFlowTest extends TestCase
         $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
         $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.session_lost')->count());
 
-        // Повторная отправка approve без сессии: редирект login_required,
+        // Повторная отправка approve без сессии после выдачи кода: завершённая
+        // страница без ложного редиректа login_required на callback ChatGPT,
         // второй код не выпускается и session_lost не пишется.
-        $this->post('/oauth/authorize', ['nonce' => $nonce, 'decision' => 'approve'])->assertRedirect();
+        $repeat = $this->post('/oauth/authorize', ['nonce' => $nonce, 'decision' => 'approve'])
+            ->assertOk()
+            ->assertHeaderMissing('Location');
+        $this->assertStringContainsString('уже обработан', (string) $repeat->getContent());
         $this->assertSame(0, (int) DB::table('oauth_audit')->where('event', 'authorize.session_lost')->count());
         $this->assertSame(1, (int) DB::table('oauth_audit')->where('event', 'authorize.approved')->count());
+        $this->assertSame(1, (int) DB::table('oauth_authorization_codes')->count());
     }
 
     private function newClient(): array

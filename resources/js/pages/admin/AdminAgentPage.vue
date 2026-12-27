@@ -121,6 +121,11 @@ interface AgentConnection {
 interface OAuthOverview {
   connected_apps: ConnectedApp[]
   connected_apps_count: number
+  mcp_status?: {
+    connected: boolean
+    tools_verified: boolean
+    last_tool_call_at: string | null
+  }
   last_authorization_attempt: Attempt | null
   recent_attempts: Attempt[]
   steps: ConnectionStep[]
@@ -194,6 +199,7 @@ const steps = computed<ConnectionStep[]>(() => {
 })
 
 const connectedApps = computed<ConnectedApp[]>(() => overview.value?.connected_apps ?? [])
+const mcpStatus = computed(() => overview.value?.mcp_status ?? { connected: false, tools_verified: false, last_tool_call_at: null })
 const lastAttempt = computed<Attempt | null>(() => overview.value?.last_authorization_attempt ?? null)
 const recentAttempts = computed<Attempt[]>(() => overview.value?.recent_attempts ?? [])
 const toolCount = computed(() =>
@@ -201,7 +207,9 @@ const toolCount = computed(() =>
 
 const EVENT_LABELS: Record<string, string> = {
   'authorize.started': 'Начата авторизация',
+  'authorize.client_resolved': 'MCP-клиент распознан',
   'authorize.login': 'Вход в Nabilet выполнен',
+  'authorize.consent_shown': 'Показан экран подтверждения',
   'authorize.approved': 'Доступ подтверждён',
   'authorize.code_issued': 'Выдан код авторизации',
   'authorize.redirect_sent': 'Клиент перенаправлен',
@@ -213,9 +221,15 @@ const EVENT_LABELS: Record<string, string> = {
   'authorize.invalid_request': 'Некорректный запрос авторизации',
   'authorize.login_failed': 'Неудачный вход в Nabilet',
   'token.request_received': 'Получен запрос на токен',
-  'token.issued': 'Токен выдан',
+  'token.validation_passed': 'Проверка кода и PKCE пройдена',
+  'token.issued': 'Токен выдан — приложение подключено',
   'token.refreshed': 'Токен обновлён',
   'token.exchange_failed': 'Ошибка обмена кода на токен',
+  'mcp.authenticated': 'MCP-запрос с токеном принят',
+  'mcp.initialized': 'MCP-сессия инициализирована',
+  'mcp.tools_list': 'Получен список MCP-инструментов',
+  'mcp.tools_call': 'Вызван MCP-инструмент',
+  'mcp.request_rejected': 'MCP-запрос отклонён',
   'cimd.loaded': 'Документ клиента CIMD загружен',
   'cimd.fetch_failed': 'Не удалось загрузить документ клиента CIMD',
   'cimd.unsafe_host': 'CIMD-документ отклонён: небезопасный хост',
@@ -255,6 +269,18 @@ const ERROR_LABELS: Record<string, string> = {
   unsafe_redirect_uri: 'Документ клиента содержит недопустимый redirect_uri.',
   too_many_redirects: 'Слишком много редиректов при загрузке документа клиента.',
   too_large: 'Документ клиента превышает допустимый размер.',
+  code_already_used: 'Код авторизации уже использован — повторный обмен отклонён.',
+  code_expired: 'Код авторизации истёк (обычно это несколько минут) — начните подключение заново из ChatGPT.',
+  redirect_uri_mismatch: 'redirect_uri при обмене кода не совпал с тем, что был при авторизации.',
+  resource_mismatch: 'resource при обмене кода не совпал с адресом этого MCP-сервера.',
+  pkce_failed: 'Не пройдена проверка PKCE (code_verifier не подходит к code_challenge).',
+  unknown_code: 'Сервер не нашёл такой код авторизации — вероятно, подключение уже завершалось или код недействителен.',
+  refresh_invalid_or_expired: 'Refresh-токен недействителен, отозван или истёк.',
+  refresh_already_rotated: 'Refresh-токен уже был обновлён другим запросом.',
+  missing_params: 'В запросе на токен не хватает обязательного параметра.',
+  unsupported_grant_type: 'Запрошен неподдерживаемый тип выдачи токена.',
+  no_permitted_scopes: 'У пользователя больше нет прав на запрошенные разрешения.',
+  owner_not_staff: 'Пользователь, выдавший доступ, больше не является администратором.',
 }
 
 function eventLabel(event: string): string {
@@ -263,19 +289,32 @@ function eventLabel(event: string): string {
 
 function attemptError(attempt: Attempt): string | null {
   const details = attempt.details ?? {}
-  const code = details.error || details.reason || ''
+  // Конкретная причина (например, pkce_failed) понятнее общего invalid_grant.
+  const reason = details.reason || ''
+  const code = details.error || reason
   if (!code) return null
-  const human = ERROR_LABELS[code]
-  return human ? `${human} (код: ${code})` : `Код ошибки: ${code}`
+  const key = reason && ERROR_LABELS[reason] ? reason : code
+  const human = ERROR_LABELS[key]
+  return human ? `${human} (код: ${key})` : `Код ошибки: ${code}`
 }
 
 function attemptTone(attempt: Attempt | null): 'mint' | 'rose' | 'sun' | 'neutral' {
   if (!attempt) return 'neutral'
+  // Код ещё не обменян на токен: это не «успешное подключение», а
+  // промежуточный шаг — иначе админка показывала бы «Успешно» до token.issued.
+  if (attempt.result === 'ok' && attempt.event.startsWith('authorize.')) return 'sun'
   if (attempt.result === 'ok') return 'mint'
   if (attempt.result === 'in_progress') return 'sun'
   if (attempt.result === 'error') return 'rose'
   if (attempt.details?.error) return 'rose'
   return 'mint'
+}
+
+function attemptBadgeText(attempt: Attempt | null): string {
+  const tone = attemptTone(attempt)
+  if (tone === 'rose') return 'Ошибка'
+  if (tone === 'sun') return attempt?.event.startsWith('authorize.') && attempt?.result === 'ok' ? 'Ждём обмен кода' : 'В процессе'
+  return 'Успешно'
 }
 
 async function copyEndpoint(): Promise<void> {
@@ -565,7 +604,7 @@ onMounted(load)
           <div class="flex items-center justify-between gap-2">
             <h2 class="text-base font-semibold text-content">Последняя попытка авторизации</h2>
             <NBadge v-if="lastAttempt" :tone="attemptTone(lastAttempt)">
-              {{ attemptTone(lastAttempt) === 'rose' ? 'Ошибка' : (attemptTone(lastAttempt) === 'sun' ? 'В процессе' : 'Успешно') }}
+              {{ attemptBadgeText(lastAttempt) }}
             </NBadge>
           </div>
           <div v-if="!lastAttempt" class="mt-2 text-sm text-subtle">
@@ -597,14 +636,14 @@ onMounted(load)
             <NBadge :tone="connectedApps.length > 0 ? 'mint' : 'neutral'">{{ connectedApps.length }}</NBadge>
           </div>
           <div v-if="connectedApps.length === 0" class="mt-2 text-sm text-subtle">
-            Пока ни одно OAuth-приложение не подключено. После подтверждения доступа в браузере
-            приложение появится здесь автоматически.
+            Пока ни одно OAuth-приложение не подключено. Приложение появится здесь только после того,
+            как браузер вернётся в ChatGPT и тот обменяет код на токен.
           </div>
           <ul v-else class="mt-2 space-y-2">
             <li v-for="app in connectedApps" :key="app.id" class="rounded-lg border border-line p-3 text-sm">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="font-medium text-content">{{ app.client_name }}</span>
-                <NBadge tone="mint">активно</NBadge>
+                <NBadge tone="mint">подключено</NBadge>
               </div>
               <p class="mt-1 text-xs text-subtle">
                 <template v-if="app.user_email">{{ app.user_email }} · </template>
@@ -614,6 +653,25 @@ onMounted(load)
               <p class="mt-1 text-xs text-subtle">Права: {{ app.scopes.join(', ') || '—' }}</p>
             </li>
           </ul>
+          <div class="mt-3 rounded-lg border border-line p-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-medium text-content">Работоспособность MCP-инструментов</span>
+              <NBadge :tone="mcpStatus.tools_verified ? 'mint' : (mcpStatus.connected ? 'sun' : 'neutral')">
+                {{ mcpStatus.tools_verified ? 'Проверено' : (mcpStatus.connected ? 'Ожидает первого вызова' : 'Нет подключений') }}
+              </NBadge>
+            </div>
+            <p class="mt-1 text-subtle">
+              <template v-if="mcpStatus.tools_verified">
+                Есть успешный вызов инструмента<template v-if="mcpStatus.last_tool_call_at"> ({{ mcpStatus.last_tool_call_at }})</template>.
+              </template>
+              <template v-else-if="mcpStatus.connected">
+                Токен выдан, но вызова инструмента ещё не было. Попросите ChatGPT выполнить инструмент только для чтения.
+              </template>
+              <template v-else>
+                Статус появится после подключения приложения и первого вызова инструмента.
+              </template>
+            </p>
+          </div>
         </div>
       </div>
 

@@ -41,13 +41,13 @@
     <code>{{ $resource }}</code>
 
     <div class="row">
-        <form method="POST" action="/oauth/authorize">
+        <form method="POST" action="/oauth/authorize" class="oauth-consent" data-busy-label="Отправляем…">
             @csrf
             <input type="hidden" name="nonce" value="{{ e($nonce) }}">
             <input type="hidden" name="decision" value="approve">
             <button class="primary" type="submit">Разрешить</button>
         </form>
-        <form method="POST" action="/oauth/authorize">
+        <form method="POST" action="/oauth/authorize" class="oauth-consent" data-busy-label="Отправляем…">
             @csrf
             <input type="hidden" name="nonce" value="{{ e($nonce) }}">
             <input type="hidden" name="decision" value="deny">
@@ -57,5 +57,43 @@
 
     <p class="note">Можно отозвать доступ в любой момент в админке: «ИИ-агент» → OAuth.</p>
 </div>
+<script>
+(function () {
+    var forms = Array.prototype.slice.call(document.querySelectorAll('form.oauth-consent'));
+    function reset() {
+        forms.forEach(function (form) {
+            delete form.dataset.submitting;
+            var btn = form.querySelector('button[type="submit"]');
+            if (btn) { btn.disabled = false; btn.textContent = btn.dataset.label || btn.textContent; }
+        });
+    }
+    function lock(form) {
+        forms.forEach(function (other) {
+            other.dataset.submitting = '1';
+            var btn = other.querySelector('button[type="submit"]');
+            if (btn) {
+                btn.dataset.label = btn.textContent;
+                btn.disabled = true;
+                if (other === form) { btn.textContent = form.dataset.busyLabel || 'Отправляем…'; }
+            }
+        });
+    }
+    forms.forEach(function (form) {
+        form.addEventListener('submit', function (event) {
+            // Защита от двойного клика и повторной отправки: второй POST
+            // с тем же nonce не нужен, код всё равно выдаётся один раз.
+            if (forms.some(function (f) { return f.dataset.submitting === '1'; })) {
+                event.preventDefault();
+                return;
+            }
+            lock(form);
+            window.setTimeout(function () {
+                if (document.visibilityState === 'visible') { reset(); }
+            }, 15000);
+        });
+    });
+    window.addEventListener('pageshow', reset);
+})();
+</script>
 </body>
 </html>

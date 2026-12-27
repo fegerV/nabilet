@@ -105,6 +105,95 @@ final class OAuthChatGptCycleTest extends TestCase
             $result = $response->json('result') ?? [];
             $this->assertFalse((bool) ($result['isError'] ?? false), $tool . ' returned isError=true');
         }
+
+        // MCP-этапы попадают в журнал с request_id и хэшем клиента, но без
+        // access token и иных секретов.
+        foreach (['mcp.tools_list', 'mcp.tools_call'] as $expected) {
+            $row = DB::table('oauth_audit')->where('event', $expected)->orderByDesc('id')->first();
+            $this->assertNotNull($row, 'missing audit event ' . $expected);
+            $this->assertNotNull($row->client_id_hash);
+            $details = json_decode((string) $row->details, true);
+            $this->assertNotEmpty($details['request_id'] ?? null, $expected . ' has no request_id');
+        }
+        $mcpJournal = (string) DB::table('oauth_audit')->where('event', 'like', 'mcp.%')->pluck('details')->implode("\n");
+        $this->assertStringNotContainsString((string) $tokens['access_token'], $mcpJournal);
+        $this->assertStringNotContainsString((string) $tokens['refresh_token'], $mcpJournal);
+    }
+
+    public function test_expired_code_is_rejected_with_safe_reason(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $code = (string) $query['code'];
+
+        DB::table('oauth_authorization_codes')
+            ->where('code_hash', \Nabilet\Modules\OAuth\Support\OAuthAuthorizationService::hash($code))
+            ->update(['expires_at' => now()->subMinute()]);
+
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+        ])->assertStatus(400)->assertJsonPath('error', 'invalid_grant');
+
+        $row = DB::table('oauth_audit')->where('event', 'token.exchange_failed')->orderByDesc('id')->first();
+        $details = json_decode((string) $row->details, true);
+        $this->assertSame('code_expired', $details['reason'] ?? null);
+        $this->assertSame('400', $details['http_status'] ?? null);
+        $this->assertStringNotContainsString($code, (string) $row->details);
+    }
+
+    public function test_wrong_pkce_verifier_and_redirect_uri_are_rejected_without_burning_code(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $this->login($nonce);
+        $location = $this->approve($nonce);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $code = (string) $query['code'];
+
+        // Неверный code_verifier: отказ PKCE, код не погашен.
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $code,
+            'code_verifier' => 'wrong-verifier-value',
+            'redirect_uri' => self::REDIRECT,
+        ])->assertStatus(400)->assertJsonPath('error', 'invalid_grant');
+
+        $row = DB::table('oauth_audit')->where('event', 'token.exchange_failed')->orderByDesc('id')->first();
+        $details = json_decode((string) $row->details, true);
+        $this->assertSame('pkce_failed', $details['reason'] ?? null);
+        $this->assertStringNotContainsString('wrong-verifier-value', (string) $row->details);
+        $this->assertStringNotContainsString($verifier, (string) $row->details);
+
+        // Неверный redirect_uri: отказ, код всё ещё не погашен.
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'redirect_uri' => 'https://chatgpt.com/another-callback',
+        ])->assertStatus(400)->assertJsonPath('error', 'invalid_grant');
+
+        $row = DB::table('oauth_audit')->where('event', 'token.exchange_failed')->orderByDesc('id')->first();
+        $details = json_decode((string) $row->details, true);
+        $this->assertSame('redirect_uri_mismatch', $details['reason'] ?? null);
+        $this->assertStringNotContainsString('another-callback', (string) $row->details);
+
+        // Корректный обмен после отклонённых попыток проходит.
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+        ])->assertOk()->assertJsonStructure(['access_token', 'refresh_token']);
     }
 
     public function test_double_approve_submit_issues_single_code_and_does_not_lose_context(): void
@@ -382,6 +471,171 @@ final class OAuthChatGptCycleTest extends TestCase
             'code_verifier' => $verifier,
             'redirect_uri' => self::REDIRECT,
         ])->assertOk();
+    }
+
+    /**
+     * Регрессия первопричины: Chrome блокирует redirect после form POST,
+     * если CSP страницы согласия не разрешает origin callback в form-action.
+     * Проверяем, что:
+     *  - на экране согласия ровно проверенный origin redirect_uri;
+     *  - остальные страницы сохраняют строгий form-action 'self';
+     *  - подменённый redirect_uri не попадает в CSP;
+     *  - OAuth-страницы не рвут window.opener (COOP unsafe-none).
+     */
+    public function test_consent_csp_allows_only_verified_redirect_origin_and_preserves_opener(): void
+    {
+        [$client, , $challenge] = $this->newClient();
+
+        // Обычная страница вне OAuth — прежняя политика.
+        $home = $this->get('/up')->assertOk();
+        $homeCsp = (string) $home->headers->get('Content-Security-Policy');
+        $this->assertStringContainsString("form-action 'self';", $homeCsp);
+        $this->assertStringNotContainsString('chatgpt.com', $homeCsp);
+        $this->assertSame('same-origin', $home->headers->get('Cross-Origin-Opener-Policy'));
+
+        $params = [
+            'client_id' => (string) $client['client_id'],
+            'redirect_uri' => self::REDIRECT,
+            'response_type' => 'code',
+            'code_challenge' => $challenge,
+            'code_challenge_method' => 'S256',
+            'resource' => \Nabilet\Modules\OAuth\Support\OAuthIssuer::resource(),
+            'scope' => 'mcp:read',
+            'state' => 'csp-state',
+        ];
+        $loginPage = $this->get('/oauth/authorize?' . http_build_query($params))->assertOk();
+        $this->assertSame('unsafe-none', $loginPage->headers->get('Cross-Origin-Opener-Policy'));
+        preg_match('/name="nonce" value="([a-f0-9]{32})"/', (string) $loginPage->getContent(), $match);
+        $nonce = $match[1];
+
+        $this->login($nonce);
+
+        $consent = $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
+        $csp = (string) $consent->headers->get('Content-Security-Policy');
+        $this->assertStringContainsString("form-action 'self' https://chatgpt.com;", $csp);
+        $this->assertStringNotContainsString('form-action *', $csp);
+        $this->assertSame('unsafe-none', $consent->headers->get('Cross-Origin-Opener-Policy'));
+        $this->assertStringContainsString('no-store', (string) $consent->headers->get('Cache-Control'));
+        $this->assertStringContainsString('no-cache', (string) $consent->headers->get('Pragma'));
+
+        // Подменённый redirect_uri отклоняется до создания транзакции и не
+        // попадает в CSP.
+        $bad = $params;
+        $bad['redirect_uri'] = 'https://evil.example/steal';
+        $badPage = $this->get('/oauth/authorize?' . http_build_query($bad))->assertOk();
+        $badCsp = (string) $badPage->headers->get('Content-Security-Policy');
+        $this->assertStringNotContainsString('evil.example', $badCsp);
+        $this->assertStringContainsString("form-action 'self';", $badCsp);
+        $this->assertStringContainsString('Недопустимый redirect_uri', (string) $badPage->getContent());
+    }
+
+    public function test_approve_returns_303_no_store_and_writes_correlated_safe_stages(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        $requestId = 'req-oauth-cycle-001';
+
+        $params = [
+            'client_id' => (string) $client['client_id'],
+            'redirect_uri' => self::REDIRECT,
+            'response_type' => 'code',
+            'code_challenge' => $challenge,
+            'code_challenge_method' => 'S256',
+            'resource' => \Nabilet\Modules\OAuth\Support\OAuthIssuer::resource(),
+            'scope' => 'mcp:read',
+            'state' => 'corr-state',
+        ];
+        $start = $this->get('/oauth/authorize?' . http_build_query($params), ['X-Request-Id' => $requestId])->assertOk();
+        $this->assertSame($requestId, $start->headers->get('X-Request-Id'));
+        preg_match('/name="nonce" value="([a-f0-9]{32})"/', (string) $start->getContent(), $match);
+        $nonce = $match[1];
+
+        $login = $this->post('/oauth/authorize/login', [
+            'nonce' => $nonce,
+            'email' => self::EMAIL,
+            'password' => self::PASSWORD,
+        ], ['X-Request-Id' => $requestId])->assertStatus(303);
+        $this->assertSame(
+            rtrim((string) config('app.url'), '/') . '/oauth/authorize?nonce=' . $nonce,
+            $login->headers->get('Location'),
+        );
+
+        // Браузер после 303 открывает экран согласия (это фиксируется в журнале
+        // как authorize.consent_shown и несёт CSP с origin callback).
+        $consent = $this->get('/oauth/authorize?nonce=' . $nonce, ['X-Request-Id' => $requestId])->assertOk();
+        $this->assertStringContainsString('Разрешить', (string) $consent->getContent());
+
+        $approve = $this->post('/oauth/authorize', [
+            'nonce' => $nonce,
+            'decision' => 'approve',
+        ], ['X-Request-Id' => $requestId]);
+        $approve->assertStatus(303);
+        $location = (string) $approve->headers->get('Location');
+        $this->assertStringContainsString('no-store', (string) $approve->headers->get('Cache-Control'));
+        $this->assertStringContainsString('no-cache', (string) $approve->headers->get('Pragma'));
+        $this->assertSame('unsafe-none', $approve->headers->get('Cross-Origin-Opener-Policy'));
+
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $code = (string) ($query['code'] ?? '');
+        $this->assertNotSame('', $code);
+
+        // Повторная отправка формы после выдачи кода — та же completed-страница,
+        // без второго кода и без редиректа с ошибкой.
+        $repeat = $this->post('/oauth/authorize', [
+            'nonce' => $nonce,
+            'decision' => 'approve',
+        ], ['X-Request-Id' => $requestId])->assertOk()->assertHeaderMissing('Location');
+        $this->assertStringContainsString('уже обработан', (string) $repeat->getContent());
+        $this->assertSame(1, (int) DB::table('oauth_authorization_codes')->count());
+
+        $tokens = $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $code,
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+        ], ['X-Request-Id' => $requestId])->assertOk()->json();
+        $this->assertNotEmpty($tokens['access_token'] ?? null);
+
+        // Сквозные этапы с одним request_id и transaction_id.
+        $events = DB::table('oauth_audit')->orderBy('id')->pluck('event')->all();
+        foreach ([
+            'authorize.started',
+            'authorize.client_resolved',
+            'authorize.login',
+            'authorize.consent_shown',
+            'authorize.approved',
+            'authorize.code_issued',
+            'authorize.redirect_sent',
+            'authorize.repeated',
+            'token.request_received',
+            'token.validation_passed',
+            'token.issued',
+        ] as $expected) {
+            $this->assertContains($expected, $events, 'missing audit event ' . $expected);
+        }
+
+        $approved = DB::table('oauth_audit')->where('event', 'authorize.approved')->first();
+        $approvedDetails = json_decode((string) $approved->details, true);
+        $this->assertSame($requestId, $approvedDetails['request_id'] ?? null);
+        $this->assertNotEmpty($approvedDetails['transaction_id'] ?? null);
+        $tokenReceived = DB::table('oauth_audit')->where('event', 'token.request_received')->first();
+        $tokenDetails = json_decode((string) $tokenReceived->details, true);
+        $this->assertSame($requestId, $tokenDetails['request_id'] ?? null);
+
+        // Секреты и код не должны попасть в журнал ни в одном событии.
+        $allDetails = (string) DB::table('oauth_audit')->pluck('details')->implode("\n");
+        foreach ([
+            $code,
+            $verifier,
+            (string) $tokens['access_token'],
+            (string) ($tokens['refresh_token'] ?? ''),
+            $nonce,
+        ] as $secret) {
+            if ($secret === '') {
+                continue;
+            }
+            $this->assertStringNotContainsString($secret, $allDetails);
+        }
     }
 
     /** @return array{0: array<string, mixed>, 1: string, 2: string} */

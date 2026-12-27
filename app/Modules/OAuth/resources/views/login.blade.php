@@ -32,7 +32,7 @@
         <div class="err">{{ session('oauth_error') }}</div>
     @endif
 
-    <form method="POST" action="/oauth/authorize/login">
+    <form method="POST" action="/oauth/authorize/login" class="oauth-login" data-busy-label="Входим…">
         @csrf
         <input type="hidden" name="nonce" value="{{ e($nonce) }}">
         <label for="email">E-mail</label>
@@ -44,5 +44,28 @@
 
     <p class="hint">Страница выпускает только одноразовый код доступа — она не открывает админку и не сохраняет ваш пароль.</p>
 </div>
+<script>
+(function () {
+    var form = document.querySelector('form.oauth-login');
+    if (!form) { return; }
+    var btn = form.querySelector('button[type="submit"]');
+    form.addEventListener('submit', function (event) {
+        if (form.dataset.submitting === '1') { event.preventDefault(); return; }
+        form.dataset.submitting = '1';
+        if (btn) {
+            btn.dataset.label = btn.dataset.label || btn.textContent;
+            btn.disabled = true;
+            btn.textContent = form.dataset.busyLabel || 'Отправляем…';
+        }
+    });
+    window.addEventListener('pageshow', function () {
+        delete form.dataset.submitting;
+        if (btn) {
+            btn.disabled = false;
+            if (btn.dataset.label) { btn.textContent = btn.dataset.label; }
+        }
+    });
+})();
+</script>
 </body>
 </html>

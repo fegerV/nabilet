@@ -8,6 +8,7 @@ use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Nabilet\Core\Support\Sha256Hex;
+use Nabilet\Modules\OAuth\Support\OAuthAuditService;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -50,10 +51,24 @@ final class LogMcpRequest
             // Журнал не должен ронять сам MCP-запрос при недоступности БД.
         }
 
-        // Этапы MCP в OAuth-журнале: authenticated (статус < 400), initialize,
-        // tools/list, tools/call.
+        // Этапы MCP в OAuth-журнале: authenticated, initialize, tools/list,
+        // tools/call и отказ (без токена/прав). request_id и хэш клиента
+        // связывают MCP-вызов с OAuth-выдачей токена без раскрытия секретов.
+        // Только боевой /mcp: диагностический /mcp-test не работает с OAuth
+        // и не должен создавать ложный статус «инструменты проверены».
+        if ($route !== 'mcp') {
+            return $response;
+        }
+
+        $method = $this->rpcMethod($request);
+        $userId = $request->user()?->getAuthIdentifier();
+        $clientHash = $this->oauthClientHash($request);
+
         if ($status < 400) {
-            $method = $this->rpcMethod($request);
+            $safe = ['http_status' => $status, 'result' => 'ok'];
+            if ($method !== null) {
+                $safe['method'] = $method;
+            }
             $event = match ($method) {
                 'initialize' => 'mcp.initialized',
                 'tools/list' => 'mcp.tools_list',
@@ -61,9 +76,15 @@ final class LogMcpRequest
                 default => null,
             };
             if ($event !== null) {
-                $this->recordOAuthAudit($event, $method, $request);
+                OAuthAuditService::record($event, $userId !== null ? (int) $userId : null, $clientHash, $safe, $request);
             }
-            $this->recordOAuthAudit('mcp.authenticated', $method, $request);
+            OAuthAuditService::record('mcp.authenticated', $userId !== null ? (int) $userId : null, $clientHash, $safe, $request);
+        } else {
+            $safe = ['http_status' => $status, 'error' => $this->rejectionReason($status)];
+            if ($method !== null) {
+                $safe['method'] = $method;
+            }
+            OAuthAuditService::record('mcp.request_rejected', $userId !== null ? (int) $userId : null, $clientHash, $safe, $request);
         }
 
         return $response;
@@ -81,21 +102,27 @@ final class LogMcpRequest
         return null;
     }
 
-    private function recordOAuthAudit(string $event, ?string $method, Request $request): void
+    private function oauthClientHash(Request $request): ?string
     {
-        try {
-            DB::table('oauth_audit')->insert([
-                'user_id' => $request->user()?->getAuthIdentifier(),
-                'client_id_hash' => null,
-                'event' => mb_substr($event, 0, 48),
-                'details' => json_encode(['method' => $method]),
-                'ip' => mb_substr((string) $request->ip(), 0, 64),
-                'user_agent' => mb_substr((string) $request->userAgent(), 0, 512),
-                'created_at' => now(),
-            ]);
-        } catch (\Throwable) {
-            // Лог не должен ронять запрос.
+        $row = $request->attributes->get('oauth_access_token');
+        if (is_object($row) && isset($row->client_id_hash) && is_string($row->client_id_hash) && $row->client_id_hash !== '') {
+            return $row->client_id_hash;
         }
+
+        return null;
+    }
+
+    private function rejectionReason(int $status): string
+    {
+        return match ($status) {
+            401 => 'unauthenticated',
+            403 => 'forbidden',
+            404 => 'not_found',
+            405 => 'method_not_allowed',
+            419 => 'csrf_expired',
+            429 => 'rate_limited',
+            default => $status >= 500 ? 'server_error' : 'rejected',
+        };
     }
 
     private function hash(string $value): string

@@ -36,10 +36,15 @@ use Nabilet\Modules\OAuth\Support\OAuthScopeService;
  */
 final class OAuthAuthorizeController extends Controller
 {
+    private const ATTR_COOP = 'security.cross_origin_opener_policy';
+    private const ATTR_FORM_ACTION = 'security.form_action_origins';
+
     public function __construct(private readonly UserService $users) {}
 
     public function show(Request $request): \Illuminate\Http\Response|RedirectResponse
     {
+        $this->prepareBrowserFlow($request);
+
         if (! (bool) config('oauth.enabled', true)) {
             return $this->errorPage('OAuth отключён на этой установке.');
         }
@@ -95,6 +100,18 @@ final class OAuthAuthorizeController extends Controller
             return $this->issueAndRedirect($request, $client, $subject, $tx);
         }
 
+        // Chrome проверяет `form-action` исходной страницы и на redirect
+        // после отправки формы. Разрешаем ровно проверенный origin callback
+        // этого клиента (redirect_uri уже сверен выше), не ослабляя остальные
+        // страницы и не трогая глобальный CSP.
+        $origin = self::originOf((string) $tx->redirect_uri);
+        if ($origin !== null) {
+            $request->attributes->set(self::ATTR_FORM_ACTION, [$origin]);
+        }
+        OAuthAuditService::record('authorize.consent_shown', (int) $subject->id, (string) $client->client_id_hash, [
+            'transaction_id' => self::transactionId($nonce),
+        ], $request);
+
         return $this->page(view('oauth::authorize', [
             'nonce' => $nonce,
             'client' => $client,
@@ -105,6 +122,8 @@ final class OAuthAuthorizeController extends Controller
 
     public function login(Request $request): \Illuminate\Http\Response|RedirectResponse
     {
+        $this->prepareBrowserFlow($request);
+
         $nonce = (string) $request->input('nonce', '');
         $tx = OAuthAuthorizationService::findRequest($nonce);
         if ($tx === null || $tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
@@ -130,7 +149,10 @@ final class OAuthAuthorizeController extends Controller
                 'transaction_id' => self::transactionId($nonce),
             ], $request);
 
-            return back()->with('oauth_error', 'Неверные данные или у пользователя нет прав администратора.');
+            return back()->setStatusCode(303)->withHeaders([
+                'Cache-Control' => 'no-store',
+                'Pragma' => 'no-cache',
+            ])->with('oauth_error', 'Неверные данные или у пользователя нет прав администратора.');
         }
 
         $request->session()->regenerate();
@@ -142,32 +164,32 @@ final class OAuthAuthorizeController extends Controller
             'transaction_id' => self::transactionId($nonce),
         ], $request);
 
-        return redirect(rtrim((string) config('app.url', ''), '/') . '/oauth/authorize?nonce=' . urlencode($nonce));
+        return $this->redirectNoStore(rtrim((string) config('app.url', ''), '/') . '/oauth/authorize?nonce=' . urlencode($nonce));
     }
 
     public function decide(Request $request): \Illuminate\Http\Response|RedirectResponse
     {
+        $this->prepareBrowserFlow($request);
+
         $nonce = (string) $request->input('nonce', '');
         $tx = OAuthAuthorizationService::findRequest($nonce);
         if ($tx === null || $tx->status === OAuthAuthorizationRequest::STATUS_EXPIRED) {
             return $this->lostRequest($request, $nonce, $tx);
         }
 
-        $subject = $this->subject($request, $nonce);
-        if ($subject === null) {
-            return $this->redirectError(self::paramsFromRequest($tx), 'login_required', 'Authentication required.');
-        }
-
         $client = OAuthClient::query()->where('client_id_hash', $tx->client_id_hash)->firstOrFail();
 
         // Завершённую авторизацию повторный POST не разрушает и не меняет:
         // код не выдаётся второй раз, deny не перезаписывает решение.
+        // Проверка ДО сессии: повторная отправка формы (двойной клик, кнопка
+        // «Назад», ретрай) не должна уводить на callback с ложной ошибкой
+        // login_required, даже если PHP-сессия уже потеряна.
         if (in_array($tx->status, [
             OAuthAuthorizationRequest::STATUS_CODE_ISSUED,
             OAuthAuthorizationRequest::STATUS_EXCHANGED,
         ], true)) {
             if ($request->input('decision') === 'approve') {
-                OAuthAuditService::record('authorize.repeated', (int) $subject->id, (string) $client->client_id_hash, [
+                OAuthAuditService::record('authorize.repeated', $tx->user_id !== null ? (int) $tx->user_id : null, (string) $client->client_id_hash, [
                     'result' => 'already_issued',
                     'transaction_id' => self::transactionId($nonce),
                 ], $request);
@@ -177,6 +199,11 @@ final class OAuthAuthorizeController extends Controller
         }
         if ($tx->status === OAuthAuthorizationRequest::STATUS_DENIED) {
             return $this->completedPage($tx);
+        }
+
+        $subject = $this->subject($request, $nonce);
+        if ($subject === null) {
+            return $this->redirectError(self::paramsFromRequest($tx), 'login_required', 'Authentication required.');
         }
 
         if ($request->input('decision') !== 'approve') {
@@ -207,7 +234,7 @@ final class OAuthAuthorizeController extends Controller
                 'transaction_id' => self::transactionId($nonce),
             ], $request);
 
-            return $this->errorPage('Запрос авторизации уже обработан. Вернитесь в ChatGPT.');
+            return $this->completedPage($issued['already']);
         }
 
         OAuthAuthorizationService::saveConsent((int) $subject->id, $client, $scopes, (string) $tx->resource);
@@ -241,6 +268,9 @@ final class OAuthAuthorizeController extends Controller
 
             return $this->errorPage('Неизвестный OAuth-клиент.');
         }
+        OAuthAuditService::record('authorize.client_resolved', null, (string) $client->client_id_hash, [
+            'result' => 'ok',
+        ], $request);
 
         $redirectUri = trim((string) $request->query('redirect_uri', ''));
         if (! RedirectUri::wellFormed($redirectUri)
@@ -308,7 +338,7 @@ final class OAuthAuthorizeController extends Controller
         if (isset($issued['already'])) {
             // Уже был выпущен код (гонка двух GET с nonce после одобрения) —
             // повторный выпуск запрещён, завершённую авторизацию не ломаем.
-            return $this->completedPage($tx);
+            return $this->completedPage($issued['already']);
         }
         $nonce = self::currentNonce($request);
         OAuthAuditService::record('authorize.approved', (int) $subject->id, (string) $client->client_id_hash, [
@@ -324,7 +354,7 @@ final class OAuthAuthorizeController extends Controller
 
     private function redirectWithCode(Request $request, OAuthClient $client, User $subject, OAuthAuthorizationRequest $tx, string $code): RedirectResponse
     {
-        $redirect = redirect($this->withQuery((string) $tx->redirect_uri, [
+        $redirect = $this->redirectNoStore($this->withQuery((string) $tx->redirect_uri, [
             'code' => $code,
             'state' => $tx->state,
             'iss' => OAuthIssuer::issuer(),
@@ -344,12 +374,50 @@ final class OAuthAuthorizeController extends Controller
     /** @param array<string, mixed> $params */
     private function redirectError(array $params, string $error, string $description): RedirectResponse
     {
-        return redirect($this->withQuery((string) $params['redirect_uri'], [
+        return $this->redirectNoStore($this->withQuery((string) $params['redirect_uri'], [
             'error' => $error,
             'error_description' => $description,
             'state' => $params['state'],
             'iss' => OAuthIssuer::issuer(),
         ]));
+    }
+
+    /**
+     * POST-ответы OAuth уводят браузер на callback методом 303 See Other
+     * (RFC 9700): следующий запрос всегда GET, тело формы не переигрывается,
+     * ответ не кешируется промежуточными прокси.
+     */
+    private function redirectNoStore(string $url): RedirectResponse
+    {
+        return redirect()->away($url, 303)->withHeaders([
+            'Cache-Control' => 'no-store',
+            'Pragma' => 'no-cache',
+        ]);
+    }
+
+    /**
+     * OAuth-страницы открываются из окна MCP-клиента: не разрываем opener
+     * (иначе popup-поток ChatGPT теряет связь с родительским окном).
+     */
+    private function prepareBrowserFlow(Request $request): void
+    {
+        $request->attributes->set(self::ATTR_COOP, 'unsafe-none');
+    }
+
+    /** Origin из уже проверенного redirect_uri: scheme://host[:port]. */
+    private static function originOf(string $uri): ?string
+    {
+        $parts = parse_url($uri);
+        if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            return null;
+        }
+        $scheme = strtolower((string) $parts['scheme']);
+        $host = strtolower((string) $parts['host']);
+        if (str_contains($host, ':') && ! str_starts_with($host, '[')) {
+            $host = '[' . $host . ']';
+        }
+
+        return $scheme . '://' . $host . (isset($parts['port']) ? ':' . (int) $parts['port'] : '');
     }
 
     /**
@@ -436,17 +504,23 @@ final class OAuthAuthorizeController extends Controller
      */
     private function completedPage(OAuthAuthorizationRequest $tx): \Illuminate\Http\Response
     {
+        $denied = $tx->status === OAuthAuthorizationRequest::STATUS_DENIED;
+
         return $this->errorPage(
-            $tx->status === OAuthAuthorizationRequest::STATUS_DENIED
+            $denied
                 ? 'Доступ отклонён. Вернитесь в ChatGPT и повторите подключение.'
                 : 'Запрос авторизации уже обработан. Вернитесь в ChatGPT и продолжите подключение.',
+            $denied ? 'Доступ отклонён' : 'Подключение уже завершено',
+            'Если ChatGPT не завершил подключение, запустите его заново из ChatGPT — это создаст новую авторизацию.',
         );
     }
 
-    private function errorPage(string $message): \Illuminate\Http\Response
+    private function errorPage(string $message, ?string $title = null, ?string $hint = null): \Illuminate\Http\Response
     {
         return $this->page(view('oauth::error', [
             'message' => $message,
+            'title' => $title ?? 'Авторизация невозможна',
+            'hint' => $hint,
             'iss' => OAuthIssuer::issuer(),
         ]));
     }

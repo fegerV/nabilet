@@ -11,12 +11,6 @@ function pkce(): { verifier: string; challenge: string } {
   return { verifier, challenge }
 }
 
-function extract(html: string, name: string): string {
-  const m = html.match(new RegExp(`name="${name}" value="([^"]+)"`))
-  if (!m) throw new Error(`missing ${name} in HTML`)
-  return m[1]
-}
-
 test.describe('oauth connection', () => {
   test.skip(!process.env.E2E_BASE_URL, 'Стенд не выбран (E2E_BASE_URL пуст)')
 
@@ -46,14 +40,15 @@ test.describe('oauth connection', () => {
     expect(pr.scopes_supported).toEqual(expect.arrayContaining(['mcp:read', 'offline_access']))
   })
 
-  test('ChatGPT OAuth flow uses cookies, CSRF and redirects @oauth', async ({ page }) => {
-    const baseUrl = process.env.E2E_BASE_URL!
+  test('ChatGPT OAuth flow in real browser: form consent redirects to callback and MCP read tool works @oauth', async ({ page }) => {
+    const baseUrl = process.env.E2E_BASE_URL!.replace(/\/+$/, '')
     const email = process.env.E2E_ADMIN_EMAIL ?? 'admin@smoke.local'
     const password = process.env.E2E_ADMIN_PASSWORD ?? 'adminpass123'
     const redirectUri = 'https://chatgpt.com/connector_platform_oauth_redirect'
     const mcpAccept = 'application/json, text/event-stream'
+    const nonceState = `pw-${randomBytes(6).toString('hex')}`
 
-    // Register client via browser request context.
+    // Client registration happens server-to-server, as ChatGPT does via DCR.
     const reg = await page.request.post(`${baseUrl}/oauth/register`, {
       data: {
         client_name: 'Playwright MCP client',
@@ -69,46 +64,71 @@ test.describe('oauth connection', () => {
     const clientId = regJson.client_id as string
 
     const { verifier, challenge } = pkce()
-    const authorizeUrl = `${baseUrl}/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}&scope=mcp:read+offline_access&state=pw-state`
+    const authorizeUrl = `${baseUrl}/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}&scope=mcp:read+offline_access&state=${encodeURIComponent(nonceState)}`
 
-    // Load login page in browser; this stores the session cookie.
-    await page.goto(authorizeUrl)
-    const loginHtml = await page.content()
-    const loginCsrf = extract(loginHtml, '_token')
-    const loginNonce = extract(loginHtml, 'nonce')
-
-    const loginRes = await page.request.post(`${baseUrl}/oauth/authorize/login`, {
-      form: { _token: loginCsrf, nonce: loginNonce, email, password },
+    // The callback goes to ChatGPT, which is outside the test stand. Intercept
+    // the navigation but only AFTER the browser really follows the redirect
+    // from the consent form (Chrome enforces CSP form-action on that redirect).
+    let callbackUrl = ''
+    await page.route('https://chatgpt.com/connector_platform_oauth_redirect**', async (route) => {
+      callbackUrl = route.request().url()
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><html><body>ChatGPT OAuth callback</body></html>',
+      })
     })
-    if (!loginRes.ok()) {
-      throw new Error(`login failed: ${loginRes.status()} ${await loginRes.text()}`)
-    }
-    const consentHtml = await loginRes.text()
-    expect(consentHtml).toContain('Разрешить')
-    const consentCsrf = extract(consentHtml, '_token')
-    const consentNonce = extract(consentHtml, 'nonce')
-
-    const approveRes = await page.request.post(`${baseUrl}/oauth/authorize`, {
-      form: { _token: consentCsrf, nonce: consentNonce, decision: 'approve' },
-      maxRedirects: 0,
+    const cspErrors: string[] = []
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && /Content Security Policy|form-action/i.test(msg.text())) {
+        cspErrors.push(msg.text())
+      }
     })
-    if (!approveRes.ok() && approveRes.status() !== 302) {
-      throw new Error(`approve failed: ${approveRes.status()} ${await approveRes.text()}`)
-    }
-    const location = approveRes.headers()['location']
-    expect(location).toContain(redirectUri)
-    const redirectUrl = new URL(location, baseUrl)
-    expect(redirectUrl.searchParams.get('code')).toBeTruthy()
-    const code = redirectUrl.searchParams.get('code')!
 
+    // 1. Login page.
+    const loginResponse = await page.goto(authorizeUrl)
+    expect(loginResponse?.status()).toBe(200)
+    expect(loginResponse?.headers()['cross-origin-opener-policy']).toBe('unsafe-none')
+    await page.locator('#email').fill(email)
+    await page.locator('#password').fill(password)
+    const [consentResponse] = await Promise.all([
+      page.waitForResponse((r) => /\/oauth\/authorize\?nonce=[a-f0-9]{32}$/.test(r.url()) && r.request().method() === 'GET'),
+      page.getByRole('button', { name: 'Войти и продолжить' }).click(),
+    ])
+    await page.waitForURL(/\/oauth\/authorize\?nonce=[a-f0-9]{32}$/)
+    expect(consentResponse.status()).toBe(200)
+
+    // 2. Consent screen: CSP must allow exactly the verified callback origin,
+    // and COOP must not sever window.opener for the MCP popup flow.
+    const consentCsp = consentResponse.headers()['content-security-policy'] ?? ''
+    expect(consentCsp).toContain(`form-action 'self' https://chatgpt.com;`)
+    expect(consentCsp).not.toContain('form-action *')
+    expect(consentResponse.headers()['cross-origin-opener-policy']).toBe('unsafe-none')
+    expect(consentResponse.headers()['cache-control']).toContain('no-store')
+
+    // 3. Real click in Chrome on the HTML consent form. The browser must
+    // follow the 303 redirect to the ChatGPT callback (this is the regression
+    // that used to fail silently under CSP `form-action 'self'`).
+    await page.getByRole('button', { name: 'Разрешить' }).click()
+    await expect.poll(() => callbackUrl, { timeout: 15_000 }).not.toBe('')
+    expect(cspErrors).toEqual([])
+
+    const redirectUrl = new URL(callbackUrl)
+    expect(redirectUrl.origin + redirectUrl.pathname).toBe(redirectUri)
+    expect(redirectUrl.searchParams.get('state')).toBe(nonceState)
+    expect(redirectUrl.searchParams.get('iss')).toBe(baseUrl)
+    const code = redirectUrl.searchParams.get('code')
+    expect(code).toBeTruthy()
+
+    // 4. Code exchange. ChatGPT omits `resource` on exchange; audience comes
+    // from the authorization code.
     const tokenRes = await page.request.post(`${baseUrl}/oauth/token`, {
       form: {
         grant_type: 'authorization_code',
-        code,
+        code: code!,
         redirect_uri: redirectUri,
         client_id: clientId,
         code_verifier: verifier,
-        resource: `${baseUrl}/mcp`,
       },
     })
     if (!tokenRes.ok()) {
@@ -117,31 +137,52 @@ test.describe('oauth connection', () => {
     const tokenJson = await tokenRes.json()
     expect(tokenJson.access_token).toBeTruthy()
     expect(tokenJson.refresh_token).toBeTruthy()
+    expect(tokenJson.token_type).toBe('Bearer')
     const accessToken = tokenJson.access_token as string
 
-    // MCP handshake over Streamable HTTP.
+    // 5. Replayed code must be rejected.
+    const replay = await page.request.post(`${baseUrl}/oauth/token`, {
+      form: {
+        grant_type: 'authorization_code',
+        code: code!,
+        redirect_uri: redirectUri,
+        client_id: clientId,
+        code_verifier: verifier,
+      },
+    })
+    expect(replay.status()).toBe(400)
+
+    const headers = { Authorization: `Bearer ${accessToken}`, Accept: mcpAccept, 'Content-Type': 'application/json' }
+
+    // 6. MCP initialize.
     const initRes = await page.request.post(`${baseUrl}/mcp`, {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: mcpAccept, 'Content-Type': 'application/json' },
+      headers,
       data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'playwright', version: '1' } } },
     })
     expect(initRes.ok()).toBeTruthy()
     const initJson = await initRes.json()
     expect(initJson.result.serverInfo.name).toBeTruthy()
 
+    // 7. tools/list.
     const listRes = await page.request.post(`${baseUrl}/mcp`, {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: mcpAccept, 'Content-Type': 'application/json' },
+      headers,
       data: { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
     })
     expect(listRes.ok()).toBeTruthy()
     const listJson = await listRes.json()
     expect(Array.isArray(listJson.result.tools)).toBeTruthy()
     expect(listJson.result.tools.length).toBeGreaterThan(0)
+    const toolNames = (listJson.result.tools as Array<{ name: string }>).map((t) => t.name)
+    expect(toolNames).toContain('get_application_version')
 
-    const toolName = listJson.result.tools[0].name as string
+    // 8. Safe read-only tool call.
     const callRes = await page.request.post(`${baseUrl}/mcp`, {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: mcpAccept, 'Content-Type': 'application/json' },
-      data: { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: toolName, arguments: {} } },
+      headers,
+      data: { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_application_version', arguments: {} } },
     })
     expect(callRes.ok()).toBeTruthy()
+    const callJson = await callRes.json()
+    expect(callJson.error).toBeUndefined()
+    expect(Boolean(callJson.result?.isError)).toBeFalsy()
   })
 })

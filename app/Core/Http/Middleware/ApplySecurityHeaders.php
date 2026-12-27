@@ -33,12 +33,25 @@ final class ApplySecurityHeaders
         $isEmbed = $request->is('embed/*')
             || $request->query('embed_token') !== null;
 
+        // OAuth-страницы согласия открываются из окна/попапа MCP-клиента
+        // (ChatGPT) и после POST формы уводят браузер обратно на его callback.
+        // Для таких ответов контроллер явно задаёт:
+        //   - `security.form_action_origins` — проверенный origin redirect_uri
+        //     клиента (нужен Chrome: `form-action` проверяет и redirect после
+        //     отправки формы);
+        //   - `security.cross_origin_opener_policy` — `unsafe-none`, чтобы не
+        //     разрывать window.opener между MCP-клиентом и страницей входа.
+        $coop = $request->attributes->get('security.cross_origin_opener_policy');
+        $coop = is_string($coop) && in_array($coop, ['same-origin', 'same-origin-allow-popups', 'unsafe-none'], true)
+            ? $coop
+            : 'same-origin';
+
         $headers = [
             'X-Content-Type-Options' => 'nosniff',
             'X-XSS-Protection' => '0', // modern browsers: rely on CSP instead
             'Referrer-Policy' => 'strict-origin-when-cross-origin',
             'Permissions-Policy' => 'geolocation=(), microphone=(), camera=()',
-            'Cross-Origin-Opener-Policy' => 'same-origin',
+            'Cross-Origin-Opener-Policy' => $coop,
             'X-Permitted-Cross-Domain-Policies' => 'none',
         ];
 
@@ -53,13 +66,14 @@ final class ApplySecurityHeaders
         }
 
         $frameAncestors = $isEmbed ? $this->embedAncestors($request) : "'self'";
+        $formAction = "'self'" . $this->formActionOrigins($request);
 
         $headers['Content-Security-Policy'] = implode('; ', [
                     "default-src 'self'",
                     "base-uri 'self'",
                     "object-src 'none'",
                     "frame-ancestors {$frameAncestors}",
-                    "form-action 'self'",
+                    "form-action {$formAction}",
                     "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
                     "style-src 'self' 'unsafe-inline' https://fonts.bunny.net",
                     "img-src 'self' data: blob: https:",
@@ -94,6 +108,50 @@ final class ApplySecurityHeaders
         }
 
         return implode(' ', array_map('strval', $origins));
+    }
+
+    /**
+     * Дополнительные origin'ы для `form-action`, переданные контроллером
+     * только после проверки redirect_uri (OAuth authorize). Принимаем лишь
+     * чистый origin: https или http на loopback; без path/userinfo/query.
+     */
+    private function formActionOrigins(Request $request): string
+    {
+        $origins = $request->attributes->get('security.form_action_origins', []);
+        if (! is_array($origins)) {
+            return '';
+        }
+
+        $allowed = [];
+        foreach ($origins as $origin) {
+            if (! is_string($origin) || $origin === '') {
+                continue;
+            }
+            $parts = parse_url($origin);
+            if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+                continue;
+            }
+            if (isset($parts['user']) || isset($parts['pass']) || isset($parts['path'])
+                || isset($parts['query']) || isset($parts['fragment'])) {
+                continue;
+            }
+            $scheme = strtolower((string) $parts['scheme']);
+            $host = strtolower((string) $parts['host']);
+            $loopback = in_array($host, ['localhost', '127.0.0.1', '::1'], true);
+            if ($scheme !== 'https' && ! ($scheme === 'http' && $loopback)) {
+                continue;
+            }
+            if (preg_match('/^[a-z0-9.\-:\[\]]+$/', $host) !== 1) {
+                continue;
+            }
+            if (str_contains($host, ':') && ! str_starts_with($host, '[')) {
+                $host = '[' . $host . ']';
+            }
+            $normalised = $scheme . '://' . $host . (isset($parts['port']) ? ':' . (int) $parts['port'] : '');
+            $allowed[$normalised] = $normalised;
+        }
+
+        return $allowed === [] ? '' : ' ' . implode(' ', array_values($allowed));
     }
 
     /**

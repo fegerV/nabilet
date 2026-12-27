@@ -277,7 +277,7 @@ final class AgentAdminController extends Controller
             foreach ($rows as $row) {
                 $details = is_string($row->details) ? (json_decode($row->details, true) ?: []) : (is_array($row->details) ? $row->details : []);
                 $safe = [];
-                foreach (['error', 'reason', 'result', 'grant_type', 'scopes', 'resource', 'transaction_id'] as $key) {
+                foreach (['error', 'reason', 'result', 'grant_type', 'scopes', 'resource', 'transaction_id', 'request_id', 'http_status'] as $key) {
                     if (isset($details[$key]) && is_scalar($details[$key])) {
                         $safe[$key] = (string) $details[$key];
                     }
@@ -309,9 +309,28 @@ final class AgentAdminController extends Controller
         $hasOAuth = $this->oauthAvailable();
         $activeTokens = count($apps);
 
+        $toolsVerified = $this->hasVerifiedMcpAccess();
+        $lastToolCallAt = null;
+        try {
+            $lastToolCallAt = DB::table('oauth_audit')
+                ->where('event', 'mcp.tools_call')
+                ->orderByDesc('id')
+                ->value('created_at');
+        } catch (\Throwable) {
+            $lastToolCallAt = null;
+        }
+
         return response()->json(['data' => [
             'connected_apps' => $apps,
             'connected_apps_count' => $activeTokens,
+            // Подключение = выдан и активен OAuth-токен. Работоспособность
+            // MCP-инструментов — отдельный, более поздний статус: без успешного
+            // tools/call подключение ещё не доказано.
+            'mcp_status' => [
+                'connected' => $activeTokens > 0,
+                'tools_verified' => $toolsVerified,
+                'last_tool_call_at' => $lastToolCallAt !== null ? (string) $lastToolCallAt : null,
+            ],
             'last_authorization_attempt' => $lastAttempt,
             'recent_attempts' => $attempts,
             'steps' => $this->connectionSteps($routeRegistered, $hasOAuth, $activeTokens),
@@ -458,8 +477,8 @@ final class AgentAdminController extends Controller
                 'last_authorization_attempt' => $this->diagnostics->lastAuthorizationAttempt(),
             ],
             'message' => $requiredOk
-                ? 'MCP готов: метаданные опубликованы, OAuth 2.1 настроен. Можно добавлять URL ' . url('/mcp') . ' в ChatGPT.'
-                : 'MCP готов не полностью: исправьте пункты с ошибкой ниже.',
+                ? 'Сервер готов принимать подключения: метаданные опубликованы, OAuth 2.1 настроен. Добавьте URL ' . url('/mcp') . ' в ChatGPT и подтвердите доступ в браузере.'
+                : 'Сервер настроен не полностью: исправьте пункты с ошибкой ниже.',
         ];
     }
 
@@ -498,10 +517,10 @@ final class AgentAdminController extends Controller
             ],
             [
                 'key' => 'verified',
-                'label' => 'Инструменты вызываются',
+                'label' => 'MCP-инструменты проверены',
                 'description' => $verified
-                    ? 'Есть успешный MCP-вызов инструмента.'
-                    : 'После подключения попросите ChatGPT выполнить инструмент только для чтения.',
+                    ? 'Есть успешный вызов MCP-инструмента (tools/call).'
+                    : 'После подключения попросите ChatGPT выполнить инструмент только для чтения — статус обновится сам.',
                 'done' => $verified,
             ],
         ];
@@ -519,20 +538,19 @@ final class AgentAdminController extends Controller
         }
     }
 
+    /**
+     * Инструменты реально работают только после успешного MCP tools/call
+     * (не после initialize или выдачи токена). Пока вызова не было — статус
+     * «ожидает проверки», подключение при этом остаётся подключением.
+     */
     private function hasVerifiedMcpAccess(): bool
     {
         try {
             return DB::table('oauth_audit')
-                ->whereIn('event', ['mcp.tools_list', 'mcp.tools_call', 'mcp.authenticated'])
+                ->where('event', 'mcp.tools_call')
                 ->exists();
         } catch (\Throwable) {
-            try {
-                return DB::table('mcp_request_logs')
-                    ->where('result', 'ok')
-                    ->exists();
-            } catch (\Throwable) {
-                return false;
-            }
+            return false;
         }
     }
 

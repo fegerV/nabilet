@@ -400,6 +400,8 @@ class AgentDiagnosticsToolsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.connected_apps_count', 2)
             ->assertJsonCount(2, 'data.connected_apps')
+            ->assertJsonPath('data.mcp_status.connected', true)
+            ->assertJsonPath('data.mcp_status.tools_verified', false)
             ->assertJsonPath('data.last_authorization_attempt.event', 'token.exchange_failed')
             ->assertJsonPath('data.last_authorization_attempt.result', 'error')
             ->assertJsonPath('data.last_authorization_attempt.details.reason', 'client_assertion_missing')
@@ -431,6 +433,43 @@ class AgentDiagnosticsToolsTest extends TestCase
         $steps = collect($response->json('data.steps'))->keyBy('key');
         $this->assertTrue((bool) $steps['client']['done']);
         $this->assertFalse((bool) $steps['verified']['done']);
+    }
+
+    public function test_mcp_tools_status_is_separate_from_connected_token_status(): void
+    {
+        $user = $this->seedStaff();
+        $now = now();
+        $insertAudit = static function (string $event, array $details) use ($now): void {
+            DB::table('oauth_audit')->insert([
+                'user_id' => null,
+                'client_id_hash' => null,
+                'event' => $event,
+                'details' => json_encode($details),
+                'created_at' => $now,
+            ]);
+        };
+
+        // Токена нет: нет ни подключения, ни проверенных инструментов.
+        $empty = $this->actingAs($user, 'api')->getJson('/api/v1/admin/agent/oauth-overview')->assertOk();
+        $this->assertFalse((bool) $empty->json('data.mcp_status.connected'));
+        $this->assertFalse((bool) $empty->json('data.mcp_status.tools_verified'));
+        $this->assertNull($empty->json('data.mcp_status.last_tool_call_at'));
+        $emptySteps = collect($empty->json('data.steps'))->keyBy('key');
+        $this->assertFalse((bool) $emptySteps['client']['done']);
+        $this->assertFalse((bool) $emptySteps['verified']['done']);
+
+        // tools/list без вызова инструмента не доказывает работоспособность.
+        $insertAudit('mcp.tools_list', ['method' => 'tools/list', 'result' => 'ok', 'request_id' => 'req-mcp-0001']);
+        $listed = $this->actingAs($user, 'api')->getJson('/api/v1/admin/agent/oauth-overview')->assertOk();
+        $this->assertFalse((bool) $listed->json('data.mcp_status.tools_verified'));
+
+        // Успешный tools/call — отдельный зелёный статус.
+        $insertAudit('mcp.tools_call', ['method' => 'tools/call', 'result' => 'ok', 'request_id' => 'req-mcp-0002']);
+        $called = $this->actingAs($user, 'api')->getJson('/api/v1/admin/agent/oauth-overview')->assertOk();
+        $this->assertTrue((bool) $called->json('data.mcp_status.tools_verified'));
+        $this->assertNotNull($called->json('data.mcp_status.last_tool_call_at'));
+        $calledSteps = collect($called->json('data.steps'))->keyBy('key');
+        $this->assertTrue((bool) $calledSteps['verified']['done']);
     }
 
     public function test_last_authorization_attempt_classifies_stages_safely(): void
