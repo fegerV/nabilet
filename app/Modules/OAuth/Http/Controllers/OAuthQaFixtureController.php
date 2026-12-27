@@ -113,7 +113,6 @@ final class OAuthQaFixtureController extends Controller
 
         return response()->json($fixture['document'])->withHeaders([
             'Cache-Control' => 'no-store',
-            'Content-Type' => 'application/json',
         ]);
     }
 
@@ -126,7 +125,6 @@ final class OAuthQaFixtureController extends Controller
 
         return response()->json($fixture['jwks'])->withHeaders([
             'Cache-Control' => 'no-store',
-            'Content-Type' => 'application/json',
         ]);
     }
 
