@@ -642,6 +642,12 @@ final class OAuthChatGptCycleTest extends TestCase
         ];
         $loginPage = $this->get('/oauth/authorize?' . http_build_query($params))->assertOk();
         $this->assertSame('unsafe-none', $loginPage->headers->get('Cross-Origin-Opener-Policy'));
+        // Страница входа тоже обязана разрешать origin callback: при уже
+        // сохранённом согласии цепочка POST login → 303 → GET authorize → 303
+        // → callback блокировалась Chrome из-за form-action 'self'.
+        $loginCsp = (string) $loginPage->headers->get('Content-Security-Policy');
+        $this->assertStringContainsString("form-action 'self' https://chatgpt.com;", $loginCsp);
+        $this->assertStringNotContainsString('form-action *', $loginCsp);
         preg_match('/name="nonce" value="([a-f0-9]{32})"/', (string) $loginPage->getContent(), $match);
         $nonce = $match[1];
 
@@ -664,6 +670,80 @@ final class OAuthChatGptCycleTest extends TestCase
         $this->assertStringNotContainsString('evil.example', $badCsp);
         $this->assertStringContainsString("form-action 'self';", $badCsp);
         $this->assertStringContainsString('Недопустимый redirect_uri', (string) $badPage->getContent());
+    }
+
+    /**
+     * Повторное подключение уже существующего клиента с сохранённым
+     * согласием: страница входа должна нести разрешённый origin redirect_uri,
+     * а неверный вход — возвращать на форму входа с nonce и понятной ошибкой
+     * (без зависимости от Referer).
+     */
+    public function test_login_page_csp_and_saved_consent_repeat_flow(): void
+    {
+        [$client, $verifier, $challenge] = $this->newClient();
+        $nonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $loginPage = $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
+        $loginCsp = (string) $loginPage->headers->get('Content-Security-Policy');
+        $this->assertStringContainsString("form-action 'self' https://chatgpt.com;", $loginCsp);
+
+        // Неверный вход: 303 обратно на форму входа с тем же nonce и ошибкой.
+        $failed = $this->post('/oauth/authorize/login', [
+            'nonce' => $nonce,
+            'email' => self::EMAIL,
+            'password' => 'wrong-password',
+        ])->assertStatus(303);
+        $this->assertSame(
+            rtrim((string) config('app.url'), '/') . '/oauth/authorize?nonce=' . $nonce,
+            (string) $failed->headers->get('Location'),
+        );
+        $this->assertStringContainsString('no-store', (string) $failed->headers->get('Cache-Control'));
+        $again = $this->get('/oauth/authorize?nonce=' . $nonce)->assertOk();
+        $this->assertStringContainsString('Неверные данные', (string) $again->getContent());
+        $this->assertStringContainsString('Не удалось перейти', (string) $again->getContent());
+
+        $this->login($nonce);
+        $location = $this->approve($nonce);
+        parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
+        $this->assertNotEmpty($query['code'] ?? '');
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $query['code'],
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+        ])->assertOk();
+
+        // Повторное подключение того же клиента: login-страница снова с CSP,
+        // POST login редиректит на nonce, а GET сразу выпускает код (согласие
+        // уже сохранено) без экрана подтверждения.
+        $repeatNonce = $this->startAuthorization($client, $challenge, 'mcp:read');
+        $repeatLogin = $this->get('/oauth/authorize?nonce=' . $repeatNonce)->assertOk();
+        $repeatCsp = (string) $repeatLogin->headers->get('Content-Security-Policy');
+        $this->assertStringContainsString("form-action 'self' https://chatgpt.com;", $repeatCsp);
+        $post = $this->post('/oauth/authorize/login', [
+            'nonce' => $repeatNonce,
+            'email' => self::EMAIL,
+            'password' => self::PASSWORD,
+        ])->assertStatus(303);
+        $this->assertSame(
+            rtrim((string) config('app.url'), '/') . '/oauth/authorize?nonce=' . $repeatNonce,
+            (string) $post->headers->get('Location'),
+        );
+        $auto = $this->get('/oauth/authorize?nonce=' . $repeatNonce);
+        $auto->assertStatus(303);
+        $autoLocation = (string) $auto->headers->get('Location');
+        $this->assertStringStartsWith(self::REDIRECT, $autoLocation);
+        $autoQuery = [];
+        parse_str((string) parse_url($autoLocation, PHP_URL_QUERY), $autoQuery);
+        $this->assertNotEmpty($autoQuery['code'] ?? '');
+        $this->assertSame('unsafe-none', $auto->headers->get('Cross-Origin-Opener-Policy'));
+        $this->postJson('/oauth/token', [
+            'grant_type' => 'authorization_code',
+            'client_id' => $client['client_id'],
+            'code' => $autoQuery['code'],
+            'code_verifier' => $verifier,
+            'redirect_uri' => self::REDIRECT,
+        ])->assertOk()->assertJsonStructure(['access_token', 'refresh_token']);
     }
 
     public function test_approve_returns_303_no_store_and_writes_correlated_safe_stages(): void

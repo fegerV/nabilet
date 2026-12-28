@@ -18,8 +18,10 @@
         input { width: 100%; padding: 11px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font: inherit; }
         button { width: 100%; margin-top: 22px; padding: 12px; border: 0; border-radius: 10px;
                  background: #4f46e5; color: #fff; font: 600 15px inherit; cursor: pointer; }
+        button:disabled { opacity: .65; cursor: default; }
         .err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; border-radius: 10px;
                padding: 10px 12px; margin-bottom: 16px; font-size: 13px; }
+        .err[hidden] { display: none; }
         .hint { margin-top: 16px; font-size: 12px; color: #94a3b8; }
     </style>
 </head>
@@ -28,9 +30,7 @@
     <h1>Подключение «{{ $client->name }}»</h1>
     <p>Войдите под учётной записью администратора, чтобы продолжить. Пароль проверяется той же системой входа, что и админка.</p>
 
-    @if (session('oauth_error'))
-        <div class="err">{{ session('oauth_error') }}</div>
-    @endif
+    <div class="err" id="oauth-error" role="alert" @if (! session('oauth_error')) hidden @endif>{{ session('oauth_error') }}</div>
 
     <form method="POST" action="/oauth/authorize/login" class="oauth-login" data-busy-label="Входим…">
         @csrf
@@ -49,22 +49,43 @@
     var form = document.querySelector('form.oauth-login');
     if (!form) { return; }
     var btn = form.querySelector('button[type="submit"]');
-    form.addEventListener('submit', function (event) {
-        if (form.dataset.submitting === '1') { event.preventDefault(); return; }
-        form.dataset.submitting = '1';
-        if (btn) {
-            btn.dataset.label = btn.dataset.label || btn.textContent;
-            btn.disabled = true;
-            btn.textContent = form.dataset.busyLabel || 'Отправляем…';
-        }
-    });
-    window.addEventListener('pageshow', function () {
+    var err = document.getElementById('oauth-error');
+    var timer = null;
+
+    function showError(message) {
+        if (!err) { return; }
+        err.textContent = message;
+        err.hidden = false;
+    }
+
+    function reset() {
+        if (timer !== null) { window.clearTimeout(timer); timer = null; }
         delete form.dataset.submitting;
         if (btn) {
             btn.disabled = false;
             if (btn.dataset.label) { btn.textContent = btn.dataset.label; }
         }
+    }
+
+    form.addEventListener('submit', function (event) {
+        if (form.dataset.submitting === '1') { event.preventDefault(); return; }
+        form.dataset.submitting = '1';
+        if (err) { err.hidden = true; }
+        if (btn) {
+            btn.dataset.label = btn.dataset.label || btn.textContent;
+            btn.disabled = true;
+            btn.textContent = form.dataset.busyLabel || 'Отправляем…';
+        }
+        // Если переход не завершился (сеть, блокировка перехода браузером,
+        // ошибка сервера), кнопка не должна оставаться в «Входим…» навсегда.
+        timer = window.setTimeout(function () {
+            if (document.visibilityState !== 'visible') { return; }
+            reset();
+            showError('Не удалось перейти к следующему шагу. Проверьте подключение к интернету и повторите вход. Если ошибка повторяется, откройте подключение заново из ChatGPT.');
+        }, 15000);
     });
+
+    window.addEventListener('pageshow', reset);
 })();
 </script>
 </body>

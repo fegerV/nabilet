@@ -81,6 +81,20 @@ final class OAuthAuthorizeController extends Controller
 
         /** @var OAuthClient $client */
         $client = OAuthClient::query()->where('client_id_hash', $tx->client_id_hash)->firstOrFail();
+
+        // Chrome проверяет `form-action` исходной страницы и на redirect
+        // после отправки формы. После входа с уже сохранённым согласием
+        // цепочка такая: POST /oauth/authorize/login → 303 → GET
+        // /oauth/authorize?nonce → 303 → callback клиента. Origin обязан быть
+        // разрешён уже на странице входа, иначе Chrome блокирует переход и
+        // кнопка «Входим…» остаётся навсегда. Разрешаем ровно проверенный
+        // origin redirect_uri этого клиента (redirect_uri сверен выше), не
+        // ослабляя остальные страницы и не трогая глобальный CSP.
+        $origin = self::originOf((string) $tx->redirect_uri);
+        if ($origin !== null) {
+            $request->attributes->set(self::ATTR_FORM_ACTION, [$origin]);
+        }
+
         $subject = $this->subject($request, $nonce);
 
         if ($subject === null) {
@@ -101,13 +115,8 @@ final class OAuthAuthorizeController extends Controller
         }
 
         // Chrome проверяет `form-action` исходной страницы и на redirect
-        // после отправки формы. Разрешаем ровно проверенный origin callback
-        // этого клиента (redirect_uri уже сверен выше), не ослабляя остальные
-        // страницы и не трогая глобальный CSP.
-        $origin = self::originOf((string) $tx->redirect_uri);
-        if ($origin !== null) {
-            $request->attributes->set(self::ATTR_FORM_ACTION, [$origin]);
-        }
+        // после отправки формы (см. show()). Origin уже выставлен для всей
+        // страницы согласия.
         OAuthAuditService::record('authorize.consent_shown', (int) $subject->id, (string) $client->client_id_hash, [
             'transaction_id' => self::transactionId($nonce),
         ], $request);
@@ -137,22 +146,34 @@ final class OAuthAuthorizeController extends Controller
             return $this->completedPage($tx);
         }
 
-        $credentials = $request->validate([
+        $credentials = \Illuminate\Support\Facades\Validator::make($request->only(['email', 'password']), [
             'email' => ['required', 'email', 'max:255'],
             'password' => ['required', 'string', 'max:255'],
         ]);
+        if ($credentials->fails()) {
+            OAuthAuditService::record('authorize.login_failed', null, $tx->client_id_hash, [
+                'error' => 'invalid_request',
+                'transaction_id' => self::transactionId($nonce),
+            ], $request);
 
-        $user = $this->users->authenticate((string) $credentials['email'], (string) $credentials['password']);
+            return $this->redirectNoStore($this->authorizeUrl($nonce))
+                ->with('oauth_error', 'Укажите e-mail и пароль администратора.');
+        }
+        /** @var array{email:string, password:string} $validated */
+        $validated = $credentials->validated();
+
+        $user = $this->users->authenticate((string) $validated['email'], (string) $validated['password']);
         if ($user === null || ! StaffRole::isStaff($user)) {
             OAuthAuditService::record('authorize.login_failed', null, $tx->client_id_hash, [
                 'error' => 'invalid_credentials',
                 'transaction_id' => self::transactionId($nonce),
             ], $request);
 
-            return back()->setStatusCode(303)->withHeaders([
-                'Cache-Control' => 'no-store',
-                'Pragma' => 'no-cache',
-            ])->with('oauth_error', 'Неверные данные или у пользователя нет прав администратора.');
+            // Явный адрес с nonce вместо back(): Referer может отсутствовать
+            // (попап/приватный режим), и тогда пользователь терял контекст
+            // авторизации вместо повторного показа формы входа.
+            return $this->redirectNoStore($this->authorizeUrl($nonce))
+                ->with('oauth_error', 'Неверные данные или у пользователя нет прав администратора.');
         }
 
         $request->session()->regenerate();
@@ -164,7 +185,12 @@ final class OAuthAuthorizeController extends Controller
             'transaction_id' => self::transactionId($nonce),
         ], $request);
 
-        return $this->redirectNoStore(rtrim((string) config('app.url', ''), '/') . '/oauth/authorize?nonce=' . urlencode($nonce));
+        return $this->redirectNoStore($this->authorizeUrl($nonce));
+    }
+
+    private function authorizeUrl(string $nonce): string
+    {
+        return rtrim((string) config('app.url', ''), '/') . '/oauth/authorize?nonce=' . urlencode($nonce);
     }
 
     public function decide(Request $request): \Illuminate\Http\Response|RedirectResponse

@@ -25,6 +25,9 @@
         .primary { border: 0; background: #4f46e5; color: #fff; }
         .ghost { border: 1px solid #cbd5e1; background: #fff; color: #334155; }
         .note { font-size: 12px; color: #94a3b8; margin-top: 16px; }
+        .err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; border-radius: 10px;
+               padding: 10px 12px; margin-bottom: 16px; font-size: 13px; }
+        .err[hidden] { display: none; }
     </style>
 </head>
 <body>
@@ -39,6 +42,8 @@
     </div>
 
     <code>{{ $resource }}</code>
+
+    <div class="err" id="oauth-error" role="alert" hidden></div>
 
     <div class="row">
         <form method="POST" action="/oauth/authorize" class="oauth-consent" data-busy-label="Отправляем…">
@@ -60,7 +65,15 @@
 <script>
 (function () {
     var forms = Array.prototype.slice.call(document.querySelectorAll('form.oauth-consent'));
+    var err = document.getElementById('oauth-error');
+    var timer = null;
+    function showError(message) {
+        if (!err) { return; }
+        err.textContent = message;
+        err.hidden = false;
+    }
     function reset() {
+        if (timer !== null) { window.clearTimeout(timer); timer = null; }
         forms.forEach(function (form) {
             delete form.dataset.submitting;
             var btn = form.querySelector('button[type="submit"]');
@@ -68,6 +81,7 @@
         });
     }
     function lock(form) {
+        if (err) { err.hidden = true; }
         forms.forEach(function (other) {
             other.dataset.submitting = '1';
             var btn = other.querySelector('button[type="submit"]');
@@ -87,8 +101,10 @@
                 return;
             }
             lock(form);
-            window.setTimeout(function () {
-                if (document.visibilityState === 'visible') { reset(); }
+            timer = window.setTimeout(function () {
+                if (document.visibilityState !== 'visible') { return; }
+                reset();
+                showError('Не удалось завершить подключение. Проверьте подключение к интернету и попробуйте снова или запустите подключение заново из ChatGPT.');
             }, 15000);
         });
     });
