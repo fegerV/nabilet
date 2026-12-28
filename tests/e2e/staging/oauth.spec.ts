@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign as signData, type KeyObject } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, sign as signData, type KeyObject } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 import { adminCredentials, apiAdmin, qaMeta, stagingUrl } from './helpers'
 
@@ -417,10 +417,6 @@ test.describe('staging oauth / MCP diagnostics', () => {
     const stamp = newStamp('cimd')
     const clientName = `${QA_PREFIX} CIMD ${stamp}`
     const kid = `qa-${randomBytes(6).toString('hex')}`
-    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-    const publicJwk = createPublicKey(publicKey).export({ format: 'jwk' }) as { kty?: string; n?: string; e?: string }
-    expect(publicJwk.kty === 'RSA' && Boolean(publicJwk.n) && Boolean(publicJwk.e), 'ephemeral RSA JWK generated').toBe(true)
-
     let clientId = ''
     let jwksUri = ''
     let fixtureId = ''
@@ -433,6 +429,10 @@ test.describe('staging oauth / MCP diagnostics', () => {
       url: `${url}/mcp`,
       expected: 'CIMD + private_key_jwt: discovery, загрузка CIMD/JWKS, consent 303, PKCE, token, MCP initialize/tools/list/tools/call, ротация refresh, отзыв, 401, очистка',
     })
+
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const publicJwk = publicKey.export({ format: 'jwk' }) as { kty?: string; n?: string; e?: string }
+    expect(publicJwk.kty === 'RSA' && Boolean(publicJwk.n) && Boolean(publicJwk.e), 'ephemeral RSA JWK generated').toBe(true)
 
     try {
       admin = await adminHeaders(request, url)
