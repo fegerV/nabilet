@@ -14,7 +14,7 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 #[IsIdempotent]
 #[IsOpenWorld(false)]
 #[Name('search_halls')]
-#[Description('Поиск залов по названию; возвращает hall_id для get_hall_schema.')]
+#[Description('Поиск залов по названию; возвращает public_id зала, который можно передать в get_hall_schema как hall_id.')]
 final class SearchHallsTool extends ContentTool
 {
     protected function section(): string

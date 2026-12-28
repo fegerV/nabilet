@@ -77,7 +77,7 @@ abstract class DiagnosticsTool extends Tool
             'backupList' => $diagnostics->backupList($limit),
             'lastRestore' => $diagnostics->lastRestore(),
             'updateStatus' => $diagnostics->updateStatus(),
-            'apiCapabilities' => $diagnostics->apiCapabilities(),
+            'apiCapabilities' => $diagnostics->apiCapabilities($request->user()),
             'installationReport' => $diagnostics->installationReport(),
             'readonlySelfcheck' => $diagnostics->readonlySelfcheck(),
             'routeStatus' => $diagnostics->routeStatus(),

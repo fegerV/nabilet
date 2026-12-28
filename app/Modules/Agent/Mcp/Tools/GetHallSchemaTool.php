@@ -14,7 +14,7 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 #[IsIdempotent]
 #[IsOpenWorld(false)]
 #[Name('get_hall_schema')]
-#[Description('Опубликованная версия схемы зала с геометрией.')]
+#[Description('Опубликованная версия схемы зала с геометрией. Принимает public_id зала из search_halls (или числовой id для обратной совместимости).')]
 final class GetHallSchemaTool extends ContentTool
 {
     protected function section(): string

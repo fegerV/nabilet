@@ -28,7 +28,8 @@ abstract class ContentTool extends Tool
             'query' => $schema->string()->description('Подстрока поиска (название, slug, город, файл).'),
             'public_id' => $schema->string()->description('Публичный ID страницы (26 символов).'),
             'limit' => $schema->integer()->description('Сколько записей вернуть (1..50).')->default(10),
-            'hall_id' => $schema->integer()->description('Числовой ID зала из search_halls.'),
+            'hall_id' => $schema->string()->description('ID зала из search_halls: публичный public_id (рекомендуется) или числовой id для обратной совместимости.'),
+            'hall_public_id' => $schema->string()->description('Публичный ID зала из search_halls (алиас hall_id).'),
             'payload' => $schema->object()->description('Объект схемы/шаблона/мероприятия для валидации.'),
         ];
     }
@@ -39,7 +40,8 @@ abstract class ContentTool extends Tool
             'query' => ['sometimes', 'string', 'max:120'],
             'public_id' => ['sometimes', 'string', 'max:64'],
             'limit' => ['sometimes', 'integer', 'min:1', 'max:50'],
-            'hall_id' => ['sometimes', 'integer', 'min:1'],
+            'hall_id' => ['sometimes'],
+            'hall_public_id' => ['sometimes', 'string', 'max:64'],
             'payload' => ['sometimes', 'array'],
         ]);
         if (! \Nabilet\Modules\Agent\Support\AgentCapabilities::has(
@@ -62,7 +64,11 @@ abstract class ContentTool extends Tool
         if ($section === 'getPage' && ($validated['public_id'] ?? '') === '') {
             return Response::error('Укажите public_id страницы из search_pages.');
         }
-        if ($section === 'getHallSchema' && ! isset($validated['hall_id'])) {
+        $hallIdentifier = $validated['hall_id'] ?? $validated['hall_public_id'] ?? $validated['public_id'] ?? null;
+        if (is_array($hallIdentifier)) {
+            $hallIdentifier = null;
+        }
+        if ($section === 'getHallSchema' && ($hallIdentifier === null || $hallIdentifier === '')) {
             return Response::error('Укажите hall_id из search_halls.');
         }
         if (in_array($section, ['validateHallSchema', 'validateEvent', 'validateTicketTemplate'], true) && $payload === []) {
@@ -78,9 +84,9 @@ abstract class ContentTool extends Tool
             'getSeoReport' => $service->getSeoReport($request->user()),
             'searchVenues' => $service->searchVenues($request->user(), $query, $limit),
             'searchHalls' => $service->searchHalls($request->user(), $query, $limit),
-            'getHallSchema' => $service->getHallSchema($request->user(), (int) $validated['hall_id']),
+            'getHallSchema' => $service->getHallSchema($request->user(), $hallIdentifier),
             'validateHallSchema' => $service->validateHallSchema($payload),
-            'validateEvent' => $service->validateEvent($payload),
+            'validateEvent' => $service->validateEvent($request->user(), $payload),
             'validateTicketTemplate' => $service->validateTicketTemplate($payload),
             'validatePaymentConfiguration' => $service->validatePaymentConfiguration(),
             default => ['error_message' => 'Неизвестный контентный раздел.'],

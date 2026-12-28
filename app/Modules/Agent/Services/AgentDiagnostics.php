@@ -995,9 +995,20 @@ final class AgentDiagnostics
         ];
     }
 
-    /** @return array<string, mixed> */
-    public function apiCapabilities(): array
+    /** @param mixed $user @return array<string, mixed> */
+    public function apiCapabilities(mixed $user = null): array
     {
+        $serverCaps = array_keys(\Nabilet\Modules\Agent\Support\AgentCapabilities::labels());
+        $userCaps = [];
+        if (is_object($user)) {
+            foreach ($serverCaps as $cap) {
+                if (\Nabilet\Modules\Agent\Support\AgentCapabilities::has($user, $cap)) {
+                    $userCaps[] = $cap;
+                }
+            }
+        }
+        $missing = array_values(array_diff($serverCaps, $userCaps));
+
         return [
             'transport' => 'Streamable HTTP',
             'endpoint' => '/mcp',
@@ -1007,7 +1018,15 @@ final class AgentDiagnostics
                 'content' => 'подготовка изменений; применяет человек',
                 'testing' => 'только read-only проверки',
             ],
-            'capabilities' => array_keys(\Nabilet\Modules\Agent\Support\AgentCapabilities::labels()),
+            'capabilities' => $serverCaps,
+            'server_supported_capabilities' => $serverCaps,
+            'server_capabilities' => $serverCaps,
+            'supported_capabilities' => $serverCaps,
+            'user_granted_capabilities' => $userCaps,
+            'user_capabilities' => $userCaps,
+            'granted_capabilities' => $userCaps,
+            'effective_capabilities' => $userCaps,
+            'missing_capabilities' => $missing,
             'denied' => [
                 'произвольный SQL',
                 'исполнение PHP и shell',

@@ -163,9 +163,26 @@ final class AgentContentService
             $withDescription = $meta->filter(static fn (object $m): bool => trim((string) ($m->description ?? '')) !== '')->count();
             $withCanonical = $meta->filter(static fn (object $m): bool => trim((string) ($m->canonical_url ?? '')) !== '')->count();
             $withOg = $meta->filter(static fn (object $m): bool => trim((string) ($m->og_image ?? '')) !== '')->count();
-            $total = max(1, count($pageIds));
+
+            if (count($pageIds) === 0) {
+                return [
+                    'status' => 'no_data',
+                    'pages_total' => 0,
+                    'pages_published' => 0,
+                    'seo_rows' => 0,
+                    'with_description' => 0,
+                    'with_canonical' => 0,
+                    'with_og_image' => 0,
+                    'coverage_percent' => 0,
+                    'message' => 'Нет страниц для SEO-анализа',
+                    'hint' => 'Нет страниц для SEO-анализа',
+                ];
+            }
+
+            $total = count($pageIds);
 
             return [
+                'status' => 'ok',
                 'pages_total' => count($pageIds),
                 'pages_published' => $pages->filter(static fn (object $p): bool => (string) $p->status === 'published')->count(),
                 'seo_rows' => $meta->count(),
@@ -233,18 +250,29 @@ final class AgentContentService
         }, $user);
     }
 
-    /** @return array<string, mixed> */
-    public function getHallSchema(?object $user, int $hallId): array
+    /** @param mixed $hallIdentifier Числовой ID или публичный public_id зала из search_halls. @return array<string, mixed> */
+    public function getHallSchema(?object $user, mixed $hallIdentifier): array
     {
-        return $this->scoped(function (array $orgIds) use ($hallId): array {
-            $row = DB::table('halls')
+        return $this->scoped(function (array $orgIds) use ($hallIdentifier): array {
+            $base = DB::table('halls')
                 ->join('venues', 'venues.id', '=', 'halls.venue_id')
-                ->whereIn('venues.organization_id', $orgIds)
-                ->where('halls.id', $hallId)
-                ->first(['halls.id', 'halls.name', 'halls.capacity']);
+                ->whereIn('venues.organization_id', $orgIds);
+
+            $row = null;
+            if (is_string($hallIdentifier)) {
+                $row = (clone $base)->where('halls.public_id', $hallIdentifier)
+                    ->first(['halls.id', 'halls.public_id', 'halls.name', 'halls.capacity']);
+            }
+            if ($row === null && (is_int($hallIdentifier) || (is_string($hallIdentifier) && ctype_digit($hallIdentifier)))) {
+                $row = (clone $base)->where('halls.id', (int) $hallIdentifier)
+                    ->first(['halls.id', 'halls.public_id', 'halls.name', 'halls.capacity']);
+            }
             if ($row === null) {
                 return ['found' => false];
             }
+
+            $hallId = (int) $row->id;
+            $hallPublicId = (string) $row->public_id;
 
             $version = DB::table('hall_schema_versions')
                 ->where('hall_id', $hallId)
@@ -252,7 +280,7 @@ final class AgentContentService
                 ->orderByDesc('version')
                 ->first(['version', 'public_id', 'schema_json', 'width', 'height', 'published_at']);
             if ($version === null) {
-                return ['found' => true, 'hall_id' => $hallId, 'published_version' => null,
+                return ['found' => true, 'hall_id' => $hallId, 'hall_public_id' => $hallPublicId, 'public_id' => $hallPublicId, 'published_version' => null,
                     'hint' => 'Опубликованной версии схемы нет.'];
             }
 
@@ -261,6 +289,8 @@ final class AgentContentService
             return [
                 'found' => true,
                 'hall_id' => $hallId,
+                'hall_public_id' => $hallPublicId,
+                'public_id' => $hallPublicId,
                 'hall_name' => (string) $row->name,
                 'published_version' => [
                     'version' => (int) $version->version,
@@ -280,9 +310,15 @@ final class AgentContentService
         return $this->halls->validateForAgent($schema);
     }
 
-    /** @param array<string, mixed> $event @return array<string, mixed> */
-    public function validateEvent(array $event): array
+    /** @param mixed $user @param array<string, mixed> $event @return array<string, mixed> */
+    public function validateEvent(mixed $user = null, array $event = []): array
     {
+        if (is_array($user) && $event === []) {
+            // Обратная совместимость: validateEvent(array $event)
+            $event = $user;
+            $user = null;
+        }
+
         $validator = validator($event, [
             'title' => ['required', 'string', 'max:255'],
             'slug' => ['nullable', 'string', 'max:255', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/'],
@@ -293,10 +329,83 @@ final class AgentContentService
             'schema_version_id' => ['nullable', 'integer'],
             'age_limit' => ['nullable', 'string', 'max:16'],
             'duration_minutes' => ['nullable', 'integer', 'min:1', 'max:1440'],
+            'min_price' => ['nullable', 'integer', 'min:0'],
+            'max_price' => ['nullable', 'integer', 'min:0'],
         ]);
 
+        $errors = [];
         if ($validator->fails()) {
-            return ['valid' => false, 'errors' => $validator->errors()->toArray(), 'message' => 'Мероприятие не прошло проверку.'];
+            $errors = $validator->errors()->toArray();
+        }
+
+        // Часовой пояс IANA
+        if (isset($event['timezone']) && $event['timezone'] !== null && trim((string) $event['timezone']) !== '') {
+            try {
+                new \DateTimeZone((string) $event['timezone']);
+            } catch (\Throwable) {
+                $errors['timezone'] = array_merge($errors['timezone'] ?? [], ['Некорректный часовой пояс IANA.']);
+            }
+        }
+
+        // venue_id: существование и принадлежность организации
+        $venueId = $event['venue_id'] ?? null;
+        $venueRow = null;
+        if ($venueId !== null && $venueId !== '') {
+            if (! is_numeric($venueId) || (int) $venueId <= 0) {
+                $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка должна быть положительным идентификатором.']);
+            } else {
+                $venueRow = DB::table('venues')->where('id', (int) $venueId)->first(['id', 'organization_id']);
+                if ($venueRow === null) {
+                    $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка не найдена.']);
+                } else {
+                    $scope = \Nabilet\Modules\Agent\Support\AgentScope::resolve(is_object($user) ? $user : null);
+                    $orgIds = $scope?->organizationIds ?? [];
+                    if ($orgIds !== [] && ! in_array((int) $venueRow->organization_id, $orgIds, true)) {
+                        $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка принадлежит другой организации.']);
+                    }
+                }
+            }
+        }
+
+        // schema_version_id: существование, организация, зал, допустимость
+        $schemaId = $event['schema_version_id'] ?? null;
+        if ($schemaId !== null && $schemaId !== '') {
+            if (! is_numeric($schemaId) || (int) $schemaId <= 0) {
+                $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Версия схемы должна быть положительным идентификатором.']);
+            } else {
+                $schemaRow = DB::table('hall_schema_versions')
+                    ->where('id', (int) $schemaId)
+                    ->first(['id', 'organization_id', 'hall_id', 'venue_id', 'status']);
+                if ($schemaRow === null) {
+                    $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Версия схемы не найдена.']);
+                } else {
+                    $scope = \Nabilet\Modules\Agent\Support\AgentScope::resolve(is_object($user) ? $user : null);
+                    $orgIds = $scope?->organizationIds ?? [];
+                    if ($orgIds !== [] && ! in_array((int) $schemaRow->organization_id, $orgIds, true)) {
+                        $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема принадлежит другой организации.']);
+                    }
+                    if ((string) $schemaRow->status !== 'published') {
+                        $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Использовать можно только опубликованную версию схемы.']);
+                    }
+                    if ($venueRow !== null) {
+                        $schemaHallId = (int) ($schemaRow->hall_id ?? $schemaRow->venue_id ?? 0);
+                        if ($schemaHallId !== 0 && $schemaHallId !== (int) $venueRow->id) {
+                            $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема не принадлежит выбранному залу.']);
+                        }
+                    }
+                }
+            }
+        }
+
+        // вместимость и ценовые параметры
+        if (isset($event['min_price'], $event['max_price']) && is_numeric($event['min_price']) && is_numeric($event['max_price'])) {
+            if ((int) $event['min_price'] > (int) $event['max_price']) {
+                $errors['max_price'] = array_merge($errors['max_price'] ?? [], ['Максимальная цена не может быть меньше минимальной.']);
+            }
+        }
+
+        if ($errors !== []) {
+            return ['valid' => false, 'errors' => $errors, 'message' => 'Мероприятие не прошло проверку.'];
         }
 
         return ['valid' => true, 'errors' => [], 'message' => 'Мероприятие прошло проверку.'];
