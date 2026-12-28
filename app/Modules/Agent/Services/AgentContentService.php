@@ -319,14 +319,23 @@ final class AgentContentService
             $user = null;
         }
 
+        // Fail-closed: resolve scope first; no orgs => reject.
+        $scope = \Nabilet\Modules\Agent\Support\AgentScope::resolve(is_object($user) ? $user : null);
+        if ($scope === null) {
+            return ['valid' => false, 'errors' => ['organization_id' => ['Токен не привязан ни к одной организации.']], 'message' => 'Мероприятие не прошло проверку.'];
+        }
+        $orgIds = $scope->organizationIds;
+
         $validator = validator($event, [
             'title' => ['required', 'string', 'max:255'],
             'slug' => ['nullable', 'string', 'max:255', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/'],
             'starts_at' => ['required', 'date'],
             'ends_at' => ['nullable', 'date', 'after_or_equal:starts_at'],
             'timezone' => ['nullable', 'string', 'max:64'],
-            'venue_id' => ['nullable', 'integer'],
-            'schema_version_id' => ['nullable', 'integer'],
+            'venue_id' => ['nullable'],
+            'venue_public_id' => ['nullable', 'string', 'max:64'],
+            'schema_version_id' => ['nullable'],
+            'schema_version_public_id' => ['nullable', 'string', 'max:64'],
             'age_limit' => ['nullable', 'string', 'max:16'],
             'duration_minutes' => ['nullable', 'integer', 'min:1', 'max:1440'],
             'min_price' => ['nullable', 'integer', 'min:0'],
@@ -338,66 +347,71 @@ final class AgentContentService
             $errors = $validator->errors()->toArray();
         }
 
-        // Часовой пояс IANA
+        // IANA timezone check (not just DateTimeZone constructibility).
         if (isset($event['timezone']) && $event['timezone'] !== null && trim((string) $event['timezone']) !== '') {
-            try {
-                new \DateTimeZone((string) $event['timezone']);
-            } catch (\Throwable) {
+            if (! in_array((string) $event['timezone'], \DateTimeZone::listIdentifiers(), true)) {
                 $errors['timezone'] = array_merge($errors['timezone'] ?? [], ['Некорректный часовой пояс IANA.']);
             }
         }
 
-        // venue_id: существование и принадлежность организации
-        $venueId = $event['venue_id'] ?? null;
+        // Resolve venue identifier (numeric or public_id) within org scope.
+        $venueIdentifier = $event['venue_id'] ?? $event['venue_public_id'] ?? null;
         $venueRow = null;
-        if ($venueId !== null && $venueId !== '') {
-            if (! is_numeric($venueId) || (int) $venueId <= 0) {
-                $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка должна быть положительным идентификатором.']);
+        $venueResolvedId = null;
+        if ($venueIdentifier !== null && $venueIdentifier !== '') {
+            if (is_int($venueIdentifier) || (is_string($venueIdentifier) && ctype_digit($venueIdentifier))) {
+                $venueRow = DB::table('venues')
+                    ->whereIn('organization_id', $orgIds)
+                    ->where('id', (int) $venueIdentifier)
+                    ->first(['id', 'organization_id']);
             } else {
-                $venueRow = DB::table('venues')->where('id', (int) $venueId)->first(['id', 'organization_id']);
-                if ($venueRow === null) {
-                    $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка не найдена.']);
-                } else {
-                    $scope = \Nabilet\Modules\Agent\Support\AgentScope::resolve(is_object($user) ? $user : null);
-                    $orgIds = $scope?->organizationIds ?? [];
-                    if ($orgIds !== [] && ! in_array((int) $venueRow->organization_id, $orgIds, true)) {
-                        $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка принадлежит другой организации.']);
-                    }
-                }
+                $venueRow = DB::table('venues')
+                    ->whereIn('organization_id', $orgIds)
+                    ->where('public_id', (string) $venueIdentifier)
+                    ->first(['id', 'organization_id']);
+            }
+            if ($venueRow === null) {
+                // Same message for foreign and non-existent.
+                $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка не найдена.']);
+            } else {
+                $venueResolvedId = (int) $venueRow->id;
             }
         }
 
-        // schema_version_id: существование, организация, зал, допустимость
-        $schemaId = $event['schema_version_id'] ?? null;
-        if ($schemaId !== null && $schemaId !== '') {
-            if (! is_numeric($schemaId) || (int) $schemaId <= 0) {
-                $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Версия схемы должна быть положительным идентификатором.']);
+        // Resolve schema version identifier (numeric or public_id) within org scope.
+        $schemaIdentifier = $event['schema_version_id'] ?? $event['schema_version_public_id'] ?? null;
+        if ($schemaIdentifier !== null && $schemaIdentifier !== '') {
+            if (is_int($schemaIdentifier) || (is_string($schemaIdentifier) && ctype_digit($schemaIdentifier))) {
+                $schemaRow = DB::table('hall_schema_versions')
+                    ->whereIn('organization_id', $orgIds)
+                    ->where('id', (int) $schemaIdentifier)
+                    ->first(['id', 'organization_id', 'hall_id', 'venue_id', 'status']);
             } else {
                 $schemaRow = DB::table('hall_schema_versions')
-                    ->where('id', (int) $schemaId)
+                    ->whereIn('organization_id', $orgIds)
+                    ->where('public_id', (string) $schemaIdentifier)
                     ->first(['id', 'organization_id', 'hall_id', 'venue_id', 'status']);
-                if ($schemaRow === null) {
-                    $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Версия схемы не найдена.']);
-                } else {
-                    $scope = \Nabilet\Modules\Agent\Support\AgentScope::resolve(is_object($user) ? $user : null);
-                    $orgIds = $scope?->organizationIds ?? [];
-                    if ($orgIds !== [] && ! in_array((int) $schemaRow->organization_id, $orgIds, true)) {
-                        $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема принадлежит другой организации.']);
+            }
+            if ($schemaRow === null) {
+                $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Версия схемы не найдена.']);
+            } else {
+                if ((string) $schemaRow->status !== 'published') {
+                    $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Использовать можно только опубликованную версию схемы.']);
+                }
+                if ($venueRow !== null) {
+                    // Venue and schema must belong to the same organization.
+                    if ((int) $schemaRow->organization_id !== (int) $venueRow->organization_id) {
+                        $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема не принадлежит выбранной площадке.']);
                     }
-                    if ((string) $schemaRow->status !== 'published') {
-                        $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Использовать можно только опубликованную версию схемы.']);
-                    }
-                    if ($venueRow !== null) {
-                        $schemaHallId = (int) ($schemaRow->hall_id ?? $schemaRow->venue_id ?? 0);
-                        if ($schemaHallId !== 0 && $schemaHallId !== (int) $venueRow->id) {
-                            $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема не принадлежит выбранному залу.']);
-                        }
+                    $schemaHallId = (int) ($schemaRow->hall_id ?? $schemaRow->venue_id ?? 0);
+                    if ($schemaHallId !== 0 && $schemaHallId !== $venueResolvedId) {
+                        $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема не принадлежит выбранной площадке.']);
                     }
                 }
             }
         }
 
-        // вместимость и ценовые параметры
+        // Price constraints.
         if (isset($event['min_price'], $event['max_price']) && is_numeric($event['min_price']) && is_numeric($event['max_price'])) {
             if ((int) $event['min_price'] > (int) $event['max_price']) {
                 $errors['max_price'] = array_merge($errors['max_price'] ?? [], ['Максимальная цена не может быть меньше минимальной.']);

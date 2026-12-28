@@ -68,6 +68,81 @@ class McpDefectRegressionTest extends TestCase
             ->assertStructuredContentPath('data.valid', true);
     }
 
+    public function test_validate_event_rejects_foreign_and_missing_venue_with_same_error(): void
+    {
+        [$orgId, $user] = $this->seedStaff();
+        $foreignOrg = $this->seedOrg('Чужая организация');
+        [$foreignVenueId] = $this->seedHall($foreignOrg);
+
+        // Non-existent venue id.
+        NabiletAgentServer::actingAs($user)
+            ->tool(ValidateEventTool::class, ['payload' => [
+                'title' => 'QA Event',
+                'starts_at' => now()->addDay()->toDateTimeString(),
+                'venue_id' => 999999,
+            ]])
+            ->assertOk()
+            ->assertStructuredContentPath('data.valid', false)
+            ->assertStructuredContentPath('data.errors.venue_id.0', 'Площадка не найдена.');
+
+        // Foreign venue id returns the same message (no existence leak).
+        NabiletAgentServer::actingAs($user)
+            ->tool(ValidateEventTool::class, ['payload' => [
+                'title' => 'QA Event',
+                'starts_at' => now()->addDay()->toDateTimeString(),
+                'venue_id' => $foreignVenueId,
+            ]])
+            ->assertOk()
+            ->assertStructuredContentPath('data.valid', false)
+            ->assertStructuredContentPath('data.errors.venue_id.0', 'Площадка не найдена.');
+    }
+
+    public function test_validate_event_rejects_token_without_organization(): void
+    {
+        $now = now()->toDateTimeString();
+        $userId = (int) DB::table('users')->insertGetId([
+            'public_id' => (string) Str::ulid()->toBase32(),
+            'email' => 'noorg-' . Str::random(5) . '@example.test',
+            'first_name' => 'No',
+            'last_name' => 'Org',
+            'status' => 'active',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        /** @var User $user */
+        $user = User::query()->findOrFail($userId);
+        $user->withAccessToken(new PersonalAccessToken(['name' => 'test', 'token' => hash('sha256', 'test'), 'abilities' => [
+            'agent:read', 'agent:content:read',
+        ]]));
+
+        NabiletAgentServer::actingAs($user)
+            ->tool(ValidateEventTool::class, ['payload' => [
+                'title' => 'QA Event',
+                'starts_at' => now()->addDay()->toDateTimeString(),
+            ]])
+            ->assertOk()
+            ->assertStructuredContentPath('data.valid', false);
+    }
+
+    public function test_validate_event_accepts_public_ids(): void
+    {
+        [$orgId, $user] = $this->seedStaff();
+        [$venueId, $schemaVersionId] = $this->seedHallWithIds($orgId);
+        $venuePublicId = (string) DB::table('venues')->where('id', $venueId)->value('public_id');
+        $schemaPublicId = (string) DB::table('hall_schema_versions')->where('id', $schemaVersionId)->value('public_id');
+
+        NabiletAgentServer::actingAs($user)
+            ->tool(ValidateEventTool::class, ['payload' => [
+                'title' => 'QA Event',
+                'starts_at' => now()->addDay()->toDateTimeString(),
+                'timezone' => 'Asia/Yekaterinburg',
+                'venue_public_id' => $venuePublicId,
+                'schema_version_public_id' => $schemaPublicId,
+            ]])
+            ->assertOk()
+            ->assertStructuredContentPath('data.valid', true);
+    }
+
     public function test_seo_report_empty_returns_no_data(): void
     {
         [$orgId, $user] = $this->seedStaff();

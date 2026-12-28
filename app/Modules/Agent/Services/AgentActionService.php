@@ -349,6 +349,12 @@ final class AgentActionService
             'timezone' => ['sometimes', 'string', 'max:64'],
         ])->validate();
 
+        if (isset($v['timezone']) && $v['timezone'] !== null && trim((string) $v['timezone']) !== '') {
+            if (! in_array((string) $v['timezone'], \DateTimeZone::listIdentifiers(), true)) {
+                throw new ValidationError(['timezone' => ['Некорректный часовой пояс IANA.']]);
+            }
+        }
+
         $eventId = DB::table('events')->where('organization_id', $org)
             ->where('public_id', $v['public_id'])->value('id');
         if ($eventId === null) {
@@ -362,6 +368,48 @@ final class AgentActionService
     /** @param array<string, mixed> $p */
     private function validateCreateEvent(array $p, int $org): array
     {
+        // Resolve venue identifier (numeric or public_id) within org scope.
+        $venueIdentifier = $p['venue_id'] ?? $p['venue_public_id'] ?? null;
+        if ($venueIdentifier === null || $venueIdentifier === '') {
+            throw new ValidationError(['venue_id' => ['Площадка обязательна.']]);
+        }
+        if (is_int($venueIdentifier) || (is_string($venueIdentifier) && ctype_digit($venueIdentifier))) {
+            $venueId = (int) $venueIdentifier;
+        } else {
+            $venueId = (int) (DB::table('venues')->where('organization_id', $org)->where('public_id', (string) $venueIdentifier)->value('id') ?? 0);
+        }
+        if ($venueId <= 0) {
+            throw new ValidationError(['venue_id' => ['Площадка не найдена.']]);
+        }
+        $this->assertVenueInOrg($venueId, $org);
+
+        // Resolve schema version identifier (numeric or public_id) within org scope.
+        $schemaIdentifier = $p['schema_version_id'] ?? $p['schema_version_public_id'] ?? null;
+        if ($schemaIdentifier === null || $schemaIdentifier === '') {
+            throw new ValidationError(['schema_version_id' => ['Версия схемы обязательна.']]);
+        }
+        if (is_int($schemaIdentifier) || (is_string($schemaIdentifier) && ctype_digit($schemaIdentifier))) {
+            $schemaId = (int) $schemaIdentifier;
+        } else {
+            $schemaId = (int) (DB::table('hall_schema_versions')->where('organization_id', $org)->where('public_id', (string) $schemaIdentifier)->value('id') ?? 0);
+        }
+        if ($schemaId <= 0) {
+            throw new ValidationError(['schema_version_id' => ['Версия схемы не найдена.']]);
+        }
+        $schemaOrg = (int) (DB::table('hall_schema_versions')->where('id', $schemaId)->where('organization_id', $org)->value('id') ?? 0);
+        if ($schemaOrg === 0) {
+            throw new ValidationError(['schema_version_id' => ['Версия схемы не найдена.']]);
+        }
+        $schemaStatus = (string) (DB::table('hall_schema_versions')->where('id', $schemaId)->value('status') ?? '');
+        if ($schemaStatus !== 'published') {
+            throw new ValidationError(['schema_version_id' => ['Использовать можно только опубликованную версию схемы.']]);
+        }
+        $schemaHallId = (int) (DB::table('hall_schema_versions')->where('id', $schemaId)->value('hall_id') ?? 0);
+        $schemaVenueId = (int) (DB::table('hall_schema_versions')->where('id', $schemaId)->value('venue_id') ?? 0);
+        if ($schemaHallId !== 0 && $schemaHallId !== $venueId && $schemaVenueId !== 0 && $schemaVenueId !== $venueId) {
+            throw new ValidationError(['schema_version_id' => ['Схема не принадлежит выбранной площадке.']]);
+        }
+
         $v = validator($p, [
             'title' => ['required', 'string', 'max:255'],
             'slug' => ['nullable', 'string', 'max:255', 'regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/'],
@@ -370,18 +418,15 @@ final class AgentActionService
             'starts_at' => ['required', 'date'],
             'ends_at' => ['nullable', 'date', 'after_or_equal:starts_at'],
             'timezone' => ['nullable', 'string', 'max:64'],
-            'venue_id' => ['bail', 'required', 'integer', 'exists:venues,id'],
-            'schema_version_id' => ['bail', 'required', 'integer', 'exists:hall_schema_versions,id'],
             'poster' => ['nullable', 'url', 'max:2000'],
             'age_limit' => ['nullable', 'string', 'max:16'],
             'duration_minutes' => ['nullable', 'integer', 'min:1', 'max:1440'],
         ])->validate();
 
-        $this->assertVenueInOrg((int) $v['venue_id'], $org);
-        if (isset($v['schema_version_id'])) {
-            $schemaOrg = DB::table('hall_schema_versions')->where('id', $v['schema_version_id'])->value('organization_id');
-            if ((int) $schemaOrg !== $org) {
-                throw new ValidationError(['schema_version_id' => ['Схема другой организации.']]);
+        // IANA timezone check.
+        if (isset($v['timezone']) && $v['timezone'] !== null && trim((string) $v['timezone']) !== '') {
+            if (! in_array((string) $v['timezone'], \DateTimeZone::listIdentifiers(), true)) {
+                throw new ValidationError(['timezone' => ['Некорректный часовой пояс IANA.']]);
             }
         }
 
@@ -394,6 +439,8 @@ final class AgentActionService
         }
         $v['slug'] = $slug;
         $v['organization_id'] = $org;
+        $v['venue_id'] = $venueId;
+        $v['schema_version_id'] = $schemaId;
 
         return $v;
     }
@@ -457,9 +504,10 @@ final class AgentActionService
 
     private function assertVenueInOrg(int $venueId, int $org): void
     {
-        $venueOrg = DB::table('venues')->where('id', $venueId)->value('organization_id');
-        if ((int) $venueOrg !== $org) {
-            throw new ValidationError(['venue_id' => ['Площадка другой организации.']]);
+        // Scope the lookup to the allowed org to avoid leaking existence of foreign objects.
+        $exists = DB::table('venues')->where('id', $venueId)->where('organization_id', $org)->exists();
+        if (! $exists) {
+            throw new ValidationError(['venue_id' => ['Площадка не найдена.']]);
         }
     }
 

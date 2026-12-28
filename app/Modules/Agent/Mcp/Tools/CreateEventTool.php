@@ -30,9 +30,11 @@ final class CreateEventTool extends Tool
     {
         return [
             'title' => $schema->string()->description('Название мероприятия.'),
-            'venue_id' => $schema->integer()->description('ID площадки из карточки площадки в админке.'),
+            'venue_id' => $schema->string()->description('ID или public_id площадки из search_venues/search_halls.'),
+            'venue_public_id' => $schema->string()->description('Публичный ID площадки (алиас venue_id).'),
             'starts_at' => $schema->string()->description('Дата и время начала в формате YYYY-MM-DD HH:MM:SS.'),
-            'schema_version_id' => $schema->integer()->description('Обязательно: ID опубликованной версии схемы выбранной площадки.'),
+            'schema_version_id' => $schema->string()->description('ID или public_id опубликованной версии схемы из get_hall_schema.'),
+            'schema_version_public_id' => $schema->string()->description('Публичный ID версии схемы (алиас schema_version_id).'),
             'slug' => $schema->string()->description('Необязательный латинский адрес страницы; если пусто — из названия.'),
             'description' => $schema->string()->description('Полное описание для витрины.'),
             'short_description' => $schema->string()->description('Краткое описание.'),
@@ -50,9 +52,11 @@ final class CreateEventTool extends Tool
     {
         $v = $request->validate([
             'title' => ['required', 'string', 'max:255'],
-            'venue_id' => ['required', 'integer'],
+            'venue_id' => ['sometimes'],
+            'venue_public_id' => ['sometimes', 'string', 'max:64'],
             'starts_at' => ['required', 'string'],
-            'schema_version_id' => ['required', 'integer'],
+            'schema_version_id' => ['sometimes'],
+            'schema_version_public_id' => ['sometimes', 'string', 'max:64'],
             'slug' => ['nullable', 'string'],
             'description' => ['nullable', 'string'],
             'short_description' => ['nullable', 'string'],
@@ -64,12 +68,30 @@ final class CreateEventTool extends Tool
             'organization_id' => ['nullable', 'integer'],
         ]);
 
+        if (empty($v['venue_id']) && empty($v['venue_public_id'])) {
+            return Response::error('Укажите venue_id или venue_public_id площадки из search_venues/search_halls.');
+        }
+        if (empty($v['schema_version_id']) && empty($v['schema_version_public_id'])) {
+            return Response::error('Укажите schema_version_id или schema_version_public_id из get_hall_schema.');
+        }
+
+        // Normalize aliases into canonical keys for the action payload.
+        if (isset($v['venue_public_id']) && ! isset($v['venue_id'])) {
+            $v['venue_id'] = $v['venue_public_id'];
+        }
+        if (isset($v['schema_version_public_id']) && ! isset($v['schema_version_id'])) {
+            $v['schema_version_id'] = $v['schema_version_public_id'];
+        }
+        unset($v['venue_public_id'], $v['schema_version_public_id']);
+
+        $venueLabel = is_scalar($v['venue_id']) ? (string) $v['venue_id'] : '?';
+
         return $this->stage(
             $request,
             'create_event',
             AgentCapabilities::EVENTS_WRITE,
             $v,
-            sprintf('Создать черновик «%s» на площадке #%d, начало %s', $v['title'], $v['venue_id'], $v['starts_at']),
+            sprintf('Создать черновик «%s» на площадке %s, начало %s', $v['title'], $venueLabel, $v['starts_at']),
         );
     }
 }

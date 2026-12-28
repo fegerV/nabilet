@@ -101,6 +101,99 @@ class AgentWriteFlowTest extends TestCase
         $this->assertSame(0, DB::table('agent_actions')->count());
     }
 
+    public function test_create_event_works_with_public_ids_from_mcp_chain(): void
+    {
+        [$orgId, $user] = $this->seedStaffWithOrg();
+        [$venueId, $schemaVersionId] = $this->seedVenueWithSchema($orgId);
+        $token = $user->createToken('agent', [
+            AgentCapabilities::READ,
+            AgentCapabilities::CONTENT_READ,
+            AgentCapabilities::EVENTS_WRITE,
+            AgentCapabilities::ACTIONS_CONFIRM,
+        ])->plainTextToken;
+        $headers = ['Authorization' => 'Bearer '.$token, 'Accept' => 'application/json, text/event-stream'];
+
+        // 1. search_venues → public_id площадки.
+        $venuesResp = $this->mcp('tools/call', [
+            'name' => 'search_venues',
+            'arguments' => ['query' => 'Зал'],
+        ], $headers);
+        $venuesResp->assertOk()->assertJsonPath('result.isError', false);
+        $venuePublicId = $venuesResp->json('result.structuredContent.data.venues.0.public_id');
+        $this->assertNotEmpty($venuePublicId);
+
+        // 2. search_halls → public_id зала.
+        $hallsResp = $this->mcp('tools/call', [
+            'name' => 'search_halls',
+            'arguments' => ['query' => 'Основной'],
+        ], $headers);
+        $hallsResp->assertOk()->assertJsonPath('result.isError', false);
+        $hallPublicId = $hallsResp->json('result.structuredContent.data.halls.0.public_id');
+        $this->assertNotEmpty($hallPublicId);
+
+        // 3. get_hall_schema → public_id версии схемы.
+        $schemaResp = $this->mcp('tools/call', [
+            'name' => 'get_hall_schema',
+            'arguments' => ['hall_id' => $hallPublicId],
+        ], $headers);
+        $schemaResp->assertOk()->assertJsonPath('result.isError', false);
+        $schemaPublicId = $schemaResp->json('result.structuredContent.data.published_version.public_id');
+        $this->assertNotEmpty($schemaPublicId);
+
+        // 4. validate_event с публичными идентификаторами.
+        $validateResp = $this->mcp('tools/call', [
+            'name' => 'validate_event',
+            'arguments' => ['payload' => [
+                'title' => 'Концерт ИИ',
+                'starts_at' => now()->addWeek()->toDateTimeString(),
+                'timezone' => 'Asia/Yekaterinburg',
+                'venue_id' => $venuePublicId,
+                'schema_version_id' => $schemaPublicId,
+            ]],
+        ], $headers);
+        $validateResp->assertOk()->assertJsonPath('result.isError', false);
+        $this->assertTrue((bool) $validateResp->json('result.structuredContent.data.valid'));
+
+        // 5. create_event с публичными идентификаторами.
+        $prep = $this->mcp('tools/call', [
+            'name' => 'create_event',
+            'arguments' => [
+                'title' => 'Концерт ИИ',
+                'venue_id' => $venuePublicId,
+                'schema_version_id' => $schemaPublicId,
+                'starts_at' => now()->addWeek()->toDateTimeString(),
+                'timezone' => 'Asia/Yekaterinburg',
+            ],
+        ], $headers);
+        $prep->assertOk()->assertJsonPath('result.isError', false);
+        $actionPublicId = $prep->json('result.structuredContent.action_public_id');
+        $this->assertNotEmpty($actionPublicId);
+        $this->assertSame(0, DB::table('events')->count());
+
+        // 6. Одобрение человеком.
+        $this->actingAs($user, 'api')
+            ->postJson('/api/v1/admin/agent/actions/'.DB::table('agent_actions')->where('public_id', $actionPublicId)->value('id').'/approve', [])
+            ->assertOk();
+
+        // 7. Исполнение.
+        $exec = $this->mcp('tools/call', [
+            'name' => 'confirm_agent_action',
+            'arguments' => ['action_public_id' => $actionPublicId],
+        ], $headers);
+        $exec->assertOk()->assertJsonPath('result.isError', false);
+        $this->assertSame(1, DB::table('events')->count());
+        $eventPublicId = $exec->json('result.structuredContent.event_public_id');
+        $this->assertNotEmpty($eventPublicId);
+
+        // 8. get_event возвращает созданное мероприятие.
+        $getEvent = $this->mcp('tools/call', [
+            'name' => 'get_event',
+            'arguments' => ['public_id' => $eventPublicId],
+        ], $headers);
+        $getEvent->assertOk()->assertJsonPath('result.isError', false);
+        $getEvent->assertJsonPath('result.structuredContent.title', 'Концерт ИИ');
+    }
+
     /** @return array{0: int, 1: User} */
     private function seedStaffWithOrg(): array
     {
