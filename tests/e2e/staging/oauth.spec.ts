@@ -411,6 +411,173 @@ test.describe('staging oauth / MCP diagnostics', () => {
     }
   })
 
+  test('[staging-oauth.repeat-consent] @staging-oauth repeat authorization of one client reuses saved consent without consent screen and with MCP tools', async ({ page, request }, info) => {
+    const url = stagingUrl()
+    const { email, password } = adminCredentials()
+    const stamp = newStamp('consent')
+    const clientName = `${QA_PREFIX} Consent ${stamp}`
+    let clientId = ''
+    let headers: Record<string, string> = {}
+    const issuedTokens: string[] = []
+    let stage = 'register'
+    qaMeta(info, {
+      id: 'staging-oauth.repeat-consent',
+      url: `${url}/mcp`,
+      expected: 'Первый вход: consent 303 → token → MCP. Повторный вход того же клиента в чистом контексте: login POST 303 → GET nonce 303 сразу на callback без экрана согласия → token → MCP initialize/tools/list/tools/call; очистка',
+    })
+
+    const authorizeUrlFor = (challenge: string, state: string): string => `${url}/oauth/authorize?` + new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: REDIRECT_URI,
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      resource: `${url}/mcp`,
+      scope: 'mcp:read offline_access',
+      state,
+    }).toString()
+
+    const exchangeCode = async (code: string, verifier: string): Promise<{ accessToken: string; refreshToken: string }> => {
+      const tokenRes = await request.post(`${url}/oauth/token`, {
+        form: {
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: REDIRECT_URI,
+          client_id: clientId,
+          code_verifier: verifier,
+        },
+      })
+      if (tokenRes.status() !== 200) {
+        expect(tokenRes.status(), `${safeStatus('token', tokenRes.status())} ${await safeOAuthError(tokenRes)}`).toBe(200)
+      }
+      const tokenJson = await tokenRes.json() as { access_token?: string; refresh_token?: string; token_type?: string }
+      const accessToken = String(tokenJson.access_token ?? '')
+      const refreshToken = String(tokenJson.refresh_token ?? '')
+      expect(accessToken !== '', 'access_token present').toBe(true)
+      expect(refreshToken !== '', 'refresh_token present').toBe(true)
+      expect(tokenJson.token_type).toBe('Bearer')
+      issuedTokens.push(accessToken, refreshToken)
+      return { accessToken, refreshToken }
+    }
+
+    try {
+      stage = 'register'
+      const regRes = await request.post(`${url}/oauth/register`, {
+        data: {
+          client_name: clientName,
+          redirect_uris: [REDIRECT_URI],
+          grant_types: ['authorization_code', 'refresh_token'],
+          response_types: ['code'],
+          token_endpoint_auth_method: 'none',
+          scope: 'mcp:read offline_access',
+        },
+      })
+      expect(regRes.status(), safeStatus('register', regRes.status())).toBe(201)
+      clientId = String(((await regRes.json()) as { client_id?: string }).client_id ?? '')
+      expect(clientId !== '', 'register client_id present').toBe(true)
+      logOAuthClient({ kind: 'dcr', client_id: clientId, name: clientName, stamp, created_at: new Date().toISOString() })
+
+      // 1. Первое подключение: экран согласия, реальный клик «Разрешить», 303 на callback.
+      stage = 'first-authorize'
+      const firstState = `staging-first-${randomBytes(6).toString('hex')}`
+      const first = pkce()
+      const { code: firstCode } = await browserLoginAndApprove(
+        page, authorizeUrlFor(first.challenge, firstState), email, password, firstState, REDIRECT_URI,
+      )
+      stage = 'first-token'
+      const firstTokens = await exchangeCode(firstCode, first.verifier)
+      stage = 'first-mcp-initialize'
+      const init = await mcpPost(request, url, firstTokens.accessToken, {
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'staging-qa-repeat', version: '1' } },
+      })
+      expect(init.status, safeStatus('initialize', init.status)).toBe(200)
+      expect(Boolean((init.json.result as { serverInfo?: { name?: string } } | undefined)?.serverInfo?.name), 'initialize serverInfo').toBe(true)
+
+      // 2. Повторное подключение того же клиента в чистом браузерном контексте
+      // без cookie сессии: после входа сохранённое согласие используется
+      // автоматически, GET nonce отвечает 303 сразу на callback без экрана согласия.
+      const freshContext = await page.context().browser()!.newContext({
+        ignoreHTTPSErrors: /^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(url),
+      })
+      const freshPage = await freshContext.newPage()
+      try {
+        stage = 'repeat-login-page'
+        const repeatState = `staging-repeat-${randomBytes(6).toString('hex')}`
+        const repeat = pkce()
+        const repeatPage = await freshPage.goto(authorizeUrlFor(repeat.challenge, repeatState))
+        expect(repeatPage?.status(), safeStatus('repeat-login-page', repeatPage?.status() ?? 0)).toBe(200)
+        const repeatCsp = repeatPage?.headers()['content-security-policy'] ?? ''
+        expect(repeatCsp.includes("form-action 'self' https://chatgpt.com;"), 'login CSP allows verified callback origin').toBe(true)
+        expect(repeatCsp.includes('form-action *'), 'login CSP has no wildcard').toBe(false)
+        expect(repeatPage?.headers()['cross-origin-opener-policy']).toBe('unsafe-none')
+
+        await freshPage.locator('#email').fill(email)
+        await freshPage.locator('#password').fill(password)
+        const [loginPost, autoApprove, callbackRequest] = await Promise.all([
+          freshPage.waitForResponse((r) => r.url().endsWith('/oauth/authorize/login') && r.request().method() === 'POST'),
+          freshPage.waitForResponse((r) => /\/oauth\/authorize\?nonce=[a-f0-9]{32}$/.test(r.url()) && r.request().method() === 'GET'),
+          freshPage.waitForRequest((r) => r.isNavigationRequest() && r.url().startsWith(`${REDIRECT_URI}?`), { timeout: 20_000 }),
+          freshPage.getByRole('button', { name: 'Войти и продолжить' }).click(),
+        ])
+        expect(loginPost.status(), safeStatus('repeat-login', loginPost.status())).toBe(303)
+        expect(loginPost.headers()['location'] ?? '').toMatch(/\/oauth\/authorize\?nonce=[a-f0-9]{32}$/)
+        expect(autoApprove.status(), safeStatus('repeat-auto-approve', autoApprove.status())).toBe(303)
+        expect(autoApprove.headers()['cache-control'] ?? '').toContain('no-store')
+        expect(autoApprove.headers()['cross-origin-opener-policy']).toBe('unsafe-none')
+        const autoLocation = autoApprove.headers()['location'] ?? ''
+        expect(callbackRequest.url(), 'browser navigated to auto-approved callback').toBe(autoLocation)
+        const callbackUrl = new URL(autoLocation)
+        const expectedRedirect = new URL(REDIRECT_URI)
+        expect(
+          callbackUrl.origin === expectedRedirect.origin && callbackUrl.pathname === expectedRedirect.pathname,
+          'repeat callback redirect_uri mismatch',
+        ).toBe(true)
+        expect(callbackUrl.searchParams.get('state'), 'repeat callback state mismatch').toBe(repeatState)
+        expect(callbackUrl.searchParams.get('iss'), 'repeat callback iss mismatch').toBe(url)
+        const repeatCode = callbackUrl.searchParams.get('code') ?? ''
+        expect(repeatCode !== '', 'repeat callback code present').toBe(true)
+
+        stage = 'repeat-token'
+        const repeatTokens = await exchangeCode(repeatCode, repeat.verifier)
+
+        stage = 'repeat-mcp-tools-list'
+        const list = await mcpPost(request, url, repeatTokens.accessToken, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+        expect(list.status, safeStatus('tools/list', list.status)).toBe(200)
+        const names = (((list.json.result as { tools?: Array<{ name?: string }> } | undefined)?.tools ?? [])).map((t) => String(t.name ?? ''))
+        expect(names.includes('get_application_version'), 'tool get_application_version').toBe(true)
+
+        stage = 'repeat-mcp-tools-call'
+        const call = await mcpPost(request, url, repeatTokens.accessToken, {
+          jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_application_version', arguments: {} },
+        })
+        expect(call.status, safeStatus('tools/call', call.status)).toBe(200)
+        expect(call.json.error, 'tools/call JSON-RPC error').toBeUndefined()
+        expect(Boolean((call.json.result as { isError?: boolean } | undefined)?.isError), 'tools/call isError').toBe(false)
+        stage = 'done'
+      } finally {
+        await freshContext.close()
+      }
+    } finally {
+      const failures: string[] = []
+      if (clientId !== '') {
+        try { headers = await adminHeaders(request, url) } catch { failures.push('admin login for cleanup failed') }
+        for (const token of issuedTokens) {
+          try {
+            const failure = await revokeWithNone(request, url, clientId, token)
+            if (failure) failures.push(failure)
+          } catch { failures.push('revoke request failed') }
+        }
+        if (headers.Authorization) {
+          try { failures.push(...await deleteQaClient(request, url, clientId, headers)) } catch { failures.push('client cleanup failed') }
+        }
+      }
+      if (failures.length > 0) {
+        throw new Error(`OAuth QA cleanup failed after stage ${stage}: ${failures.join('; ')}`)
+      }
+    }
+  })
+
   test('[staging-oauth.cimd-private-key-jwt] @staging-oauth CIMD + private_key_jwt full flow with ephemeral QA keys, JWKS rotation and cleanup', async ({ page, request }, info) => {
     const url = stagingUrl()
     const { email, password } = adminCredentials()

@@ -746,6 +746,57 @@ final class OAuthChatGptCycleTest extends TestCase
         ])->assertOk()->assertJsonStructure(['access_token', 'refresh_token']);
     }
 
+    /**
+     * Регрессия E2E-падения на повторном подключении: OAuth-вход хранит
+     * subject в сессии (`oauth.subject_user_id`), поэтому `$request->user()`
+     * в throttle всегда null. Раньше все запросы делили IP-бакет 10/мин,
+     * и после первого подключения повторный GET nonce получал 429.
+     * Теперь подтверждённый subject считается отдельным бакетом, а гостевой
+     * IP-лимит (перебор формы входа) остаётся в силе.
+     */
+    public function test_authorize_rate_limit_separates_authenticated_subject_from_guest_ip_bucket(): void
+    {
+        [$client, , $challenge] = $this->newClient();
+        $params = [
+            'client_id' => (string) $client['client_id'],
+            'redirect_uri' => self::REDIRECT,
+            'response_type' => 'code',
+            'code_challenge' => $challenge,
+            'code_challenge_method' => 'S256',
+            'resource' => \Nabilet\Modules\OAuth\Support\OAuthIssuer::resource(),
+            'scope' => 'mcp:read',
+            'state' => 'rate-limit-state',
+        ];
+        $authorizeUrl = '/oauth/authorize?' . http_build_query($params);
+
+        // 8 гостевых открытий формы входа + 9-е для нужного nonce.
+        for ($i = 0; $i < 8; $i++) {
+            $this->get($authorizeUrl)->assertOk();
+        }
+        $loginPage = $this->get($authorizeUrl)->assertOk();
+        preg_match('/name="nonce" value="([a-f0-9]{32})"/', (string) $loginPage->getContent(), $match);
+        $nonce = (string) ($match[1] ?? '');
+        $this->assertNotSame('', $nonce);
+
+        // 10-й гостевой запрос — POST входа: исчерпывает гостевой бакет 10/мин.
+        $this->post('/oauth/authorize/login', [
+            'nonce' => $nonce,
+            'email' => self::EMAIL,
+            'password' => self::PASSWORD,
+        ])->assertStatus(303);
+
+        // После входа nonce-запрос идёт в персональный бакет subject, а не в
+        // исчерпанный гостевой IP-бакет: должен открыться экран согласия.
+        $consent = $this->get('/oauth/authorize?nonce=' . $nonce);
+        $consent->assertOk();
+        $this->assertStringContainsString('decision', (string) $consent->getContent());
+
+        // Гостевой лимит не ослаблен: новый анонимный запрос с того же IP
+        // по-прежнему получает 429.
+        $this->flushSession();
+        $this->get($authorizeUrl)->assertStatus(429);
+    }
+
     public function test_approve_returns_303_no_store_and_writes_correlated_safe_stages(): void
     {
         [$client, $verifier, $challenge] = $this->newClient();

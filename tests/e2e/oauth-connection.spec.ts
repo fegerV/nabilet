@@ -185,4 +185,193 @@ test.describe('oauth connection', () => {
     expect(callJson.error).toBeUndefined()
     expect(Boolean(callJson.result?.isError)).toBeFalsy()
   })
+
+  test('ChatGPT OAuth first and repeat connection of one client reuse saved consent without CSP block @oauth', async ({ page }) => {
+    const baseUrl = process.env.E2E_BASE_URL!.replace(/\/+$/, '')
+    const email = process.env.E2E_ADMIN_EMAIL ?? 'admin@smoke.local'
+    const password = process.env.E2E_ADMIN_PASSWORD ?? 'adminpass123'
+    const redirectUri = 'https://chatgpt.com/connector_platform_oauth_redirect'
+    const mcpAccept = 'application/json, text/event-stream'
+
+    // Callback host is external: Playwright does not run route handlers for
+    // the target of a 303 redirect, so observe the real navigation request
+    // instead of stubbing chatgpt.com. The callback request itself is what
+    // proves Chrome did not block the redirect with form-action CSP.
+    const cspErrorsFor = (target: import('@playwright/test').Page): string[] => {
+      const errors: string[] = []
+      target.on('console', (msg) => {
+        if (msg.type() === 'error' && /Content Security Policy|form-action/i.test(msg.text())) {
+          errors.push(msg.text())
+        }
+      })
+      return errors
+    }
+
+    const reg = await page.request.post(`${baseUrl}/oauth/register`, {
+      data: {
+        client_name: `Playwright repeat MCP client ${Date.now()}`,
+        redirect_uris: [redirectUri],
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+        scope: 'mcp:read offline_access',
+      },
+    })
+    expect(reg.ok()).toBeTruthy()
+    const clientId = (await reg.json()).client_id as string
+
+    const authorizeQuery = (challenge: string, state: string): string => new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      resource: `${baseUrl}/mcp`,
+      scope: 'mcp:read offline_access',
+      state,
+    }).toString()
+
+    const exchangeCode = async (request: import('@playwright/test').APIRequestContext, code: string, verifier: string): Promise<string> => {
+      const tokenRes = await request.post(`${baseUrl}/oauth/token`, {
+        form: {
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: redirectUri,
+          client_id: clientId,
+          code_verifier: verifier,
+        },
+      })
+      if (!tokenRes.ok()) {
+        throw new Error(`token failed: ${tokenRes.status()} ${await tokenRes.text()}`)
+      }
+      const tokenJson = await tokenRes.json()
+      expect(tokenJson.access_token).toBeTruthy()
+      expect(tokenJson.refresh_token).toBeTruthy()
+      expect(tokenJson.token_type).toBe('Bearer')
+      return tokenJson.access_token as string
+    }
+
+    // --- First connection: login -> consent screen -> real click on
+    // «Разрешить» -> 303 -> ChatGPT callback.
+    const firstCspErrors = cspErrorsFor(page)
+    const { verifier: firstVerifier, challenge: firstChallenge } = pkce()
+    const firstState = `pw-first-${randomBytes(6).toString('hex')}`
+
+    const loginPage = await page.goto(`${baseUrl}/oauth/authorize?${authorizeQuery(firstChallenge, firstState)}`)
+    expect(loginPage?.status()).toBe(200)
+    const loginCsp = loginPage?.headers()['content-security-policy'] ?? ''
+    expect(loginCsp).toContain(`form-action 'self' https://chatgpt.com;`)
+    expect(loginCsp).not.toContain('form-action *')
+    expect(loginPage?.headers()['cross-origin-opener-policy']).toBe('unsafe-none')
+
+    await page.locator('#email').fill(email)
+    await page.locator('#password').fill(password)
+    const [firstLoginPost, consentResponse] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/oauth/authorize/login') && r.request().method() === 'POST'),
+      page.waitForResponse((r) => /\/oauth\/authorize\?nonce=[a-f0-9]{32}$/.test(r.url()) && r.request().method() === 'GET'),
+      page.getByRole('button', { name: 'Войти и продолжить' }).click(),
+    ])
+    expect(firstLoginPost.status()).toBe(303)
+    expect(consentResponse.status()).toBe(200)
+    await page.waitForURL(/\/oauth\/authorize\?nonce=[a-f0-9]{32}$/)
+    expect(await page.getByRole('button', { name: 'Разрешить' }).isVisible()).toBeTruthy()
+
+    const consentCsp = consentResponse.headers()['content-security-policy'] ?? ''
+    expect(consentCsp).toContain(`form-action 'self' https://chatgpt.com;`)
+    expect(consentCsp).not.toContain('form-action *')
+    expect(consentResponse.headers()['cross-origin-opener-policy']).toBe('unsafe-none')
+
+    const [approveResponse, firstCallback] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/oauth/authorize') && r.request().method() === 'POST'),
+      page.waitForRequest((r) => r.isNavigationRequest() && r.url().startsWith(`${redirectUri}?`), { timeout: 15_000 }),
+      page.getByRole('button', { name: 'Разрешить' }).click(),
+    ])
+    expect(approveResponse.status()).toBe(303)
+    const approveLocation = approveResponse.headers()['location'] ?? ''
+    expect(firstCallback.url()).toBe(approveLocation)
+    const firstUrl = new URL(approveLocation)
+    expect(firstUrl.origin + firstUrl.pathname).toBe(redirectUri)
+    expect(firstUrl.searchParams.get('state')).toBe(firstState)
+    expect(firstUrl.searchParams.get('iss')).toBe(baseUrl)
+    const firstCode = firstUrl.searchParams.get('code') ?? ''
+    expect(firstCode).not.toBe('')
+    expect(firstCspErrors).toEqual([])
+    await exchangeCode(page.request, firstCode, firstVerifier)
+
+    // --- Repeat connection of the same client in a fresh browser context
+    // without the PHP session cookie. The saved consent must be reused: after
+    // login POST → 303 → GET nonce → 303 chatgpt.com callback, with no consent
+    // screen, and Chrome must follow the redirect under the login page CSP.
+    const freshContext = await page.context().browser()!.newContext({
+      ignoreHTTPSErrors: /^https:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(baseUrl),
+    })
+    const freshPage = await freshContext.newPage()
+    const repeatCspErrors = cspErrorsFor(freshPage)
+    try {
+      const { verifier: repeatVerifier, challenge: repeatChallenge } = pkce()
+      const repeatState = `pw-repeat-${randomBytes(6).toString('hex')}`
+      const repeatLogin = await freshPage.goto(`${baseUrl}/oauth/authorize?${authorizeQuery(repeatChallenge, repeatState)}`)
+      expect(repeatLogin?.status()).toBe(200)
+      const repeatCsp = repeatLogin?.headers()['content-security-policy'] ?? ''
+      expect(repeatCsp).toContain(`form-action 'self' https://chatgpt.com;`)
+      expect(repeatCsp).not.toContain('form-action *')
+      expect(repeatLogin?.headers()['cross-origin-opener-policy']).toBe('unsafe-none')
+
+      await freshPage.locator('#email').fill(email)
+      await freshPage.locator('#password').fill(password)
+      const [repeatLoginPost, autoApproveResponse, repeatCallback] = await Promise.all([
+        freshPage.waitForResponse((r) => r.url().endsWith('/oauth/authorize/login') && r.request().method() === 'POST'),
+        freshPage.waitForResponse((r) => /\/oauth\/authorize\?nonce=[a-f0-9]{32}$/.test(r.url()) && r.request().method() === 'GET'),
+        freshPage.waitForRequest((r) => r.isNavigationRequest() && r.url().startsWith(`${redirectUri}?`), { timeout: 15_000 }),
+        freshPage.getByRole('button', { name: 'Войти и продолжить' }).click(),
+      ])
+      expect(repeatLoginPost.status()).toBe(303)
+      expect(repeatLoginPost.headers()['location']).toMatch(/\/oauth\/authorize\?nonce=[a-f0-9]{32}$/)
+      expect(repeatLoginPost.headers()['cross-origin-opener-policy']).toBe('unsafe-none')
+      expect(autoApproveResponse.status()).toBe(303)
+      expect(autoApproveResponse.headers()['cache-control'] ?? '').toContain('no-store')
+      expect(autoApproveResponse.headers()['cross-origin-opener-policy']).toBe('unsafe-none')
+
+      const autoLocation = autoApproveResponse.headers()['location'] ?? ''
+      expect(repeatCallback.url()).toBe(autoLocation)
+      const repeatUrl = new URL(repeatCallback.url())
+      expect(repeatUrl.origin + repeatUrl.pathname).toBe(redirectUri)
+      expect(repeatUrl.searchParams.get('state')).toBe(repeatState)
+      expect(repeatUrl.searchParams.get('iss')).toBe(baseUrl)
+      const repeatCode = repeatUrl.searchParams.get('code') ?? ''
+      expect(repeatCode).not.toBe('')
+      expect(repeatCspErrors).toEqual([])
+
+      const repeatToken = await exchangeCode(freshPage.request, repeatCode, repeatVerifier)
+
+      // MCP initialize / tools/list / tools/call with the repeat token.
+      const headers = { Authorization: `Bearer ${repeatToken}`, Accept: mcpAccept, 'Content-Type': 'application/json' }
+      const initRes = await freshPage.request.post(`${baseUrl}/mcp`, {
+        headers,
+        data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'playwright-repeat', version: '1' } } },
+      })
+      expect(initRes.ok()).toBeTruthy()
+      expect((await initRes.json()).result?.serverInfo?.name).toBeTruthy()
+
+      const listRes = await freshPage.request.post(`${baseUrl}/mcp`, {
+        headers,
+        data: { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+      })
+      expect(listRes.ok()).toBeTruthy()
+      const tools = ((await listRes.json()).result?.tools ?? []) as Array<{ name: string }>
+      expect(Array.isArray(tools)).toBeTruthy()
+      expect(tools.map((tool) => tool.name)).toContain('get_application_version')
+
+      const callRes = await freshPage.request.post(`${baseUrl}/mcp`, {
+        headers,
+        data: { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_application_version', arguments: {} } },
+      })
+      expect(callRes.ok()).toBeTruthy()
+      const callJson = await callRes.json()
+      expect(callJson.error).toBeUndefined()
+      expect(Boolean(callJson.result?.isError)).toBeFalsy()
+    } finally {
+      await freshContext.close()
+    }
+  })
 })
