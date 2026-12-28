@@ -46,13 +46,15 @@ final class RefundService
      */
     public function refund(Payment $payment, ?int $amount = null, ?string $reason = null, ?string $idempotencyKey = null): Payment
     {
-        // Постоянный идентификатор возврата: если вызывающий передаёт ключ
-        // идемпотентности (например, из действия агента), он переиспользуется
-        // между повторными попытками — иначе каждый вызов генерировал бы новый
-        // ulid, ключ провайдера менялся бы и деньги могли уйти дважды.
-        $refundPublicId = $idempotencyKey !== null && $idempotencyKey !== ''
-            ? $idempotencyKey
+        // Два значения: public_id — короткий ULID для БД (CHAR(26));
+        // providerKey — стабильный ключ идемпотентности для провайдера (до 255).
+        // Нельзя помещать длинный ключ в public_id: MySQL в strict mode отклонит INSERT.
+        $stableKey = $idempotencyKey !== null && $idempotencyKey !== '' ? $idempotencyKey : null;
+        $refundPublicId = $stableKey !== null
+            ? self::stableRefundPublicId($stableKey)
             : (string) \Illuminate\Support\Str::ulid()->toBase32();
+        $providerKey = $stableKey ?? $refundPublicId;
+
         // Компенсация нужна только если провайдер реально получил запрос: при
         // отказе валидации (нет денег, платёж не оплачен) транзакция откатывается
         // честно и записывать «неудавшийся возврат» нельзя — это ложный след.
@@ -60,17 +62,26 @@ final class RefundService
 
         try {
             return app(OrganizationContext::class)->withoutScope(
-                fn (): Payment => $this->refundScoped($payment, $amount, $reason, $refundPublicId, $providerCalled)
+                fn (): Payment => $this->refundScoped($payment, $amount, $reason, $refundPublicId, $providerKey, $providerCalled)
             );
         } catch (\Throwable $e) {
             // Флаг меняется ПО ССЫЛКЕ внутри замыкания above — PHPStan не
             // отслеживает эту мутацию и считает значение всегда false.
             /** @var bool $providerCalled */
             if ($providerCalled) {
-                $this->recordCompensation($payment, $amount, $reason, $refundPublicId, $e);
+                $this->recordCompensation($payment, $amount, $reason, $refundPublicId, $providerKey, $e);
             }
             throw $e;
         }
+    }
+
+    /**
+     * Детерминированный public_id (26 символов) из ключа идемпотентности.
+     * Помещается в refunds.public_id CHAR(26) и даёт стабильный поиск при повторе.
+     */
+    private static function stableRefundPublicId(string $key): string
+    {
+        return strtoupper(substr(hash('sha256', $key), 0, 26));
     }
 
     /**
@@ -78,7 +89,7 @@ final class RefundService
      * не заденет. Статус FAILED и тот же idempotency-key позволяют найти платёж
      * при сверке с выпиской провайдера и безопасно повторить операцию.
      */
-    private function recordCompensation(Payment $payment, ?int $amount, ?string $reason, string $publicId, \Throwable $error): void
+    private function recordCompensation(Payment $payment, ?int $amount, ?string $reason, string $publicId, string $providerKey, \Throwable $error): void
     {
         try {
             $paid = (int) $payment->amount;
@@ -120,9 +131,9 @@ final class RefundService
         }
     }
 
-    private function refundScoped(Payment $payment, ?int $amount, ?string $reason, string $refundPublicId, bool &$providerCalled): Payment
+    private function refundScoped(Payment $payment, ?int $amount, ?string $reason, string $refundPublicId, string $providerKey, bool &$providerCalled): Payment
     {
-        return DB::transaction(function () use ($payment, $amount, $reason, $refundPublicId, &$providerCalled): Payment {
+        return DB::transaction(function () use ($payment, $amount, $reason, $refundPublicId, $providerKey, &$providerCalled): Payment {
             // Блокируем строку платежа на время транзакции: без этого два
             // параллельных полных возврата читали одинаковый `totalRefunded = 0`,
             // оба проходили проверку остатка и возвращали деньги дважды.
@@ -223,7 +234,7 @@ final class RefundService
                     // провайдер генерировал `uniqid()` на каждый вызов, поэтому
                     // повтор после неопределённого исхода воспринимался ЮKassa как
                     // НОВЫЙ возврат — и деньги уходили дважды.
-                    'idempotency_key' => 'refund_' . $refundPublicId,
+                    'idempotency_key' => 'refund_' . $providerKey,
                 ]);
             } catch (\Throwable $e) {
                 // Провайдер не принял запрос — возврат неудачен, деньги не

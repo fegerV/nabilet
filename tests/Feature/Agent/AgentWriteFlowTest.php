@@ -194,6 +194,54 @@ class AgentWriteFlowTest extends TestCase
         $getEvent->assertJsonPath('result.structuredContent.title', 'Концерт ИИ');
     }
 
+    public function test_execute_without_capability_does_not_mark_action_failed(): void
+    {
+        [$orgId, $user] = $this->seedStaffWithOrg();
+        [$venueId, $schemaVersionId] = $this->seedVenueWithSchema($orgId);
+
+        $adminToken = $user->createToken('agent', [
+            AgentCapabilities::READ,
+            AgentCapabilities::EVENTS_WRITE,
+            AgentCapabilities::ACTIONS_CONFIRM,
+        ]);
+        $user->withAccessToken($adminToken->accessToken);
+
+        $service = app(\Nabilet\Modules\Agent\Services\AgentActionService::class);
+        $action = $service->prepare(
+            $user,
+            \Nabilet\Modules\Agent\Services\AgentActionService::ACTION_CREATE_EVENT,
+            AgentCapabilities::EVENTS_WRITE,
+            [
+                'title' => 'Cap test',
+                'venue_id' => $venueId,
+                'schema_version_id' => $schemaVersionId,
+                'starts_at' => now()->addWeek()->toDateTimeString(),
+            ],
+            'Cap test',
+            $orgId,
+        );
+        $service->approve($action, $user, null);
+        $action->refresh();
+        $this->assertSame(AgentAction::STATUS_APPROVED, $action->status);
+
+        // Пользователь без capability events:write.
+        $lowToken = $user->createToken('agent-low', [
+            AgentCapabilities::READ,
+            AgentCapabilities::ACTIONS_CONFIRM,
+        ]);
+        $user->withAccessToken($lowToken->accessToken);
+
+        try {
+            $service->execute($action, $user);
+            $this->fail('Expected ValidationError');
+        } catch (\Nabilet\Core\Errors\ValidationError $e) {
+            // expected
+        }
+
+        $action->refresh();
+        $this->assertSame(AgentAction::STATUS_APPROVED, $action->status);
+    }
+
     /** @return array{0: int, 1: User} */
     private function seedStaffWithOrg(): array
     {

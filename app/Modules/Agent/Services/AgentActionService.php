@@ -31,6 +31,8 @@ use Nabilet\Modules\Venues\Models\Venue;
  */
 final class AgentActionService
 {
+    private bool $executionStarted = false;
+
     private const TTL_MINUTES = 30;
 
     // Типы действий агента — один владелец, чтобы их нельзя было сравнить
@@ -192,6 +194,11 @@ final class AgentActionService
             throw new ValidationError(['public_id' => ['Действие не найдено.']]);
         }
 
+        // Флаг взводится только после прохождения всех проверок доступа и
+        // предварительной валидации, непосредственно перед бизнес-исполнением.
+        // Ошибки авторизации/валидации не должны переводить действие в failed.
+        $this->executionStarted = false;
+
         try {
             return DB::transaction(function () use ($action, $user, $scope): array {
                 // Загружаем актуальное состояние под блокировкой.
@@ -219,6 +226,8 @@ final class AgentActionService
                     throw new ValidationError(['capability' => ['У токена нет полномочия на это действие.']]);
                 }
 
+                $this->executionStarted = true;
+
                 $result = match ($locked->action) {
                     'create_event' => $this->executeCreateEvent($locked),
                     'publish_schema' => $this->executePublishSchema($locked, $user),
@@ -245,17 +254,30 @@ final class AgentActionService
                 return $result;
             });
         } catch (\Throwable $e) {
-            // Пометить failed в отдельной транзакции, не откатываясь вместе с основной.
+            // Пометить failed только если бизнес-исполнение уже началось и
+            // действие всё ещё approved. Ошибки доступа/валидации статус не меняют.
+            // Повторная проверка org/capability внутри catch исключает изменение
+            // чужого действия при отказе в доступе.
             try {
-                DB::transaction(function () use ($action, $e): void {
+                DB::transaction(function () use ($action, $e, $scope): void {
                     /** @var AgentAction|null $locked */
                     $locked = AgentAction::query()->lockForUpdate()->find($action->id);
-                    if ($locked !== null && $locked->status === AgentAction::STATUS_APPROVED) {
-                        $locked->update([
-                            'status' => AgentAction::STATUS_FAILED,
-                            'error' => mb_substr($e->getMessage(), 0, 1000),
-                        ]);
+                    if ($locked === null) {
+                        return;
                     }
+                    if (! in_array((int) $locked->organization_id, $scope->organizationIds, true)) {
+                        return;
+                    }
+                    if (! $this->executionStarted) {
+                        return;
+                    }
+                    if ($locked->status !== AgentAction::STATUS_APPROVED) {
+                        return;
+                    }
+                    $locked->update([
+                        'status' => AgentAction::STATUS_FAILED,
+                        'error' => mb_substr($e->getMessage(), 0, 1000),
+                    ]);
                 });
             } catch (\Throwable $inner) {
                 // ignore

@@ -15,6 +15,7 @@ use Nabilet\Modules\Orders\StateMachines\OrderStateMachine;
 use Nabilet\Modules\Payments\Domain\TransactionType;
 use Nabilet\Modules\Payments\Models\Payment;
 use Nabilet\Modules\Payments\Services\PaymentService;
+use Nabilet\Modules\Payments\Services\RefundService;
 use Nabilet\Modules\Payments\StateMachines\PaymentStateMachine;
 use Nabilet\Modules\Payments\StateMachines\RefundStateMachine;
 use Nabilet\Tests\Support\SellableSeatFixtures;
@@ -787,6 +788,55 @@ class PaymentWritePathTest extends TestCase
             OrderStateMachine::PARTIALLY_REFUNDED,
             DB::table('orders')->where('id', $order->id)->value('status'),
         );
+    }
+
+    public function test_refund_idempotency_key_does_not_overflow_public_id(): void
+    {
+        $order = $this->pendingOrder(quantity: 1);
+        $payment = $this->payments->createPayment($order->id, [
+            'provider' => 'yookassa',
+            'provider_payment_id' => 'yk-idem-overflow-1',
+        ]);
+
+        $this->payments->processWebhook('yookassa', [
+            'event' => 'payment.succeeded',
+            'object' => [
+                'id' => 'yk-idem-overflow-1',
+                'status' => 'succeeded',
+                'amount' => ['value' => '50000.00', 'currency' => 'RUB'],
+            ],
+        ]);
+
+        $this->configureYooKassa();
+        Http::fake([
+            '*/refunds' => Http::response([
+                'id' => 'rf-idem-overflow-1',
+                'status' => 'succeeded',
+                'amount' => ['value' => '50000.00', 'currency' => 'RUB'],
+            ], 200),
+        ]);
+
+        $longKey = 'agent_action_' . str_repeat('x', 50) . '_' . str_repeat('y', 10);
+        $this->assertGreaterThan(26, strlen($longKey));
+
+        $refunds = $this->app->make(RefundService::class);
+        $refunds->refund($payment->fresh(), self::PRICE, 'тест идемпотентности', $longKey);
+
+        $this->assertSame(1, (int) DB::table('refunds')->where('payment_id', $payment->id)->count());
+        $refund = DB::table('refunds')->where('payment_id', $payment->id)->first();
+        $this->assertSame(26, strlen((string) $refund->public_id));
+
+        // Повтор с тем же ключом не создаёт второй возврат и не обращается к провайдеру.
+        Http::fake([
+            '*/refunds' => Http::response([
+                'id' => 'rf-idem-overflow-2',
+                'status' => 'succeeded',
+                'amount' => ['value' => '50000.00', 'currency' => 'RUB'],
+            ], 200),
+        ]);
+        $refunds->refund($payment->fresh(), self::PRICE, 'тест идемпотентности', $longKey);
+
+        $this->assertSame(1, (int) DB::table('refunds')->where('payment_id', $payment->id)->count());
     }
 
     private function pendingOrder(int $quantity = 1): \Nabilet\Modules\Orders\Models\Order
