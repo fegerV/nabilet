@@ -75,6 +75,14 @@ final class CreateEventTool extends Tool
             return Response::error('Укажите schema_version_id или schema_version_public_id из get_hall_schema.');
         }
 
+        // Reject conflicting identifiers explicitly.
+        if (isset($v['venue_id'], $v['venue_public_id']) && (string) $v['venue_id'] !== (string) $v['venue_public_id']) {
+            return Response::error('Конфликтующие идентификаторы площадки: укажите только один.');
+        }
+        if (isset($v['schema_version_id'], $v['schema_version_public_id']) && (string) $v['schema_version_id'] !== (string) $v['schema_version_public_id']) {
+            return Response::error('Конфликтующие идентификаторы версии схемы: укажите только один.');
+        }
+
         // Normalize aliases into canonical keys for the action payload.
         if (isset($v['venue_public_id']) && ! isset($v['venue_id'])) {
             $v['venue_id'] = $v['venue_public_id'];

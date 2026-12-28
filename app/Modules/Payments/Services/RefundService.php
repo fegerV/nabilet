@@ -44,13 +44,15 @@ final class RefundService
      *
      * @return Payment Свежая копия платежа после фиксации возврата.
      */
-    public function refund(Payment $payment, ?int $amount = null, ?string $reason = null): Payment
+    public function refund(Payment $payment, ?int $amount = null, ?string $reason = null, ?string $idempotencyKey = null): Payment
     {
-        // Public ID возврата и детерминированный ключ идемпотентности живут ДО
-        // транзакции: если она откатится после вызова провайдера (деньги уже
-        // ушли), компенсирующая запись сохранится с тем же ключом — иначе
-        // «деньги вернулись, в базе нет ничего» и сверка невозможна.
-        $refundPublicId = (string) \Illuminate\Support\Str::ulid()->toBase32();
+        // Постоянный идентификатор возврата: если вызывающий передаёт ключ
+        // идемпотентности (например, из действия агента), он переиспользуется
+        // между повторными попытками — иначе каждый вызов генерировал бы новый
+        // ulid, ключ провайдера менялся бы и деньги могли уйти дважды.
+        $refundPublicId = $idempotencyKey !== null && $idempotencyKey !== ''
+            ? $idempotencyKey
+            : (string) \Illuminate\Support\Str::ulid()->toBase32();
         // Компенсация нужна только если провайдер реально получил запрос: при
         // отказе валидации (нет денег, платёж не оплачен) транзакция откатывается
         // честно и записывать «неудавшийся возврат» нельзя — это ложный след.
@@ -134,6 +136,12 @@ final class RefundService
                     ['payment_id' => $payment->id, 'status' => $payment->status],
                     422,
                 );
+            }
+
+            // Идемпотентность: если возврат с таким ключом уже существует,
+            // повторный вызов не обращается к провайдеру и не создаёт дубль.
+            if ($payment->refunds()->where('public_id', $refundPublicId)->exists()) {
+                return $payment->fresh();
             }
 
             // Сумма уже зачтённых возвратов (неудачные не считаются — их можно

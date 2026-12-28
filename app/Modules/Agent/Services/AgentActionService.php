@@ -124,45 +124,59 @@ final class AgentActionService
     /** Человек одобряет подготовленное действие в админке. */
     public function approve(AgentAction $action, object $approver, ?string $confirmPhrase = null): void
     {
-        if ($action->status !== AgentAction::STATUS_PENDING) {
-            throw new ValidationError(['status' => ['Действие уже обработано.']]);
-        }
-        if ($action->expires_at !== null && $action->expires_at->isPast()) {
-            $action->update(['status' => AgentAction::STATUS_EXPIRED]);
-            throw new ValidationError(['status' => ['Срок подтверждения истёк — подготовьте действие заново.']]);
-        }
-        if ($action->action === self::ACTION_REFUND && strtoupper(trim((string) $confirmPhrase)) !== 'REFUND') {
-            throw new ValidationError(['confirm_phrase' => ['Для возврата введите REFUND.']]);
-        }
+        DB::transaction(function () use ($action, $approver, $confirmPhrase): void {
+            /** @var AgentAction|null $locked */
+            $locked = AgentAction::query()->lockForUpdate()->find($action->id);
+            if ($locked === null) {
+                throw new ValidationError(['status' => ['Действие не найдено.']]);
+            }
+            if ($locked->status !== AgentAction::STATUS_PENDING) {
+                throw new ValidationError(['status' => ['Действие уже обработано.']]);
+            }
+            if ($locked->expires_at !== null && $locked->expires_at->isPast()) {
+                $locked->update(['status' => AgentAction::STATUS_EXPIRED]);
+                throw new ValidationError(['status' => ['Срок подтверждения истёк — подготовьте действие заново.']]);
+            }
+            if ($locked->action === self::ACTION_REFUND && strtoupper(trim((string) $confirmPhrase)) !== 'REFUND') {
+                throw new ValidationError(['confirm_phrase' => ['Для возврата введите REFUND.']]);
+            }
 
-        $scope = AgentScope::resolve($approver);
-        if ($scope === null || ! in_array((int) $action->organization_id, $scope->organizationIds, true)) {
-            throw new ValidationError(['organization_id' => ['Нет доступа к организации этого действия.']]);
-        }
+            $scope = AgentScope::resolve($approver);
+            if ($scope === null || ! in_array((int) $locked->organization_id, $scope->organizationIds, true)) {
+                throw new ValidationError(['organization_id' => ['Нет доступа к организации этого действия.']]);
+            }
 
-        $action->update([
-            'status' => AgentAction::STATUS_APPROVED,
-            'approved_by_user_id' => (int) $approver->getAuthIdentifier(),
-            'approved_at' => now(),
-        ]);
+            $locked->update([
+                'status' => AgentAction::STATUS_APPROVED,
+                'approved_by_user_id' => (int) $approver->getAuthIdentifier(),
+                'approved_at' => now(),
+            ]);
 
-        $this->audit((int) $action->organization_id, 'agent_action_approved', $action->id, [
-            'action' => $action->action,
-            'public_id' => $action->public_id,
-            'approved_by' => (int) $approver->getAuthIdentifier(),
-        ]);
+            $this->audit((int) $locked->organization_id, 'agent_action_approved', $locked->id, [
+                'action' => $locked->action,
+                'public_id' => $locked->public_id,
+                'approved_by' => (int) $approver->getAuthIdentifier(),
+            ]);
+        });
     }
 
     public function reject(AgentAction $action, object $approver): void
     {
-        if ($action->status !== AgentAction::STATUS_PENDING) {
-            throw new ValidationError(['status' => ['Действие уже обработано.']]);
-        }
-        $action->update(['status' => AgentAction::STATUS_REJECTED]);
-        $this->audit((int) $action->organization_id, 'agent_action_rejected', $action->id, [
-            'public_id' => $action->public_id,
-            'rejected_by' => (int) $approver->getAuthIdentifier(),
-        ]);
+        DB::transaction(function () use ($action, $approver): void {
+            /** @var AgentAction|null $locked */
+            $locked = AgentAction::query()->lockForUpdate()->find($action->id);
+            if ($locked === null) {
+                throw new ValidationError(['status' => ['Действие не найдено.']]);
+            }
+            if ($locked->status !== AgentAction::STATUS_PENDING) {
+                throw new ValidationError(['status' => ['Действие уже обработано.']]);
+            }
+            $locked->update(['status' => AgentAction::STATUS_REJECTED]);
+            $this->audit((int) $locked->organization_id, 'agent_action_rejected', $locked->id, [
+                'public_id' => $locked->public_id,
+                'rejected_by' => (int) $approver->getAuthIdentifier(),
+            ]);
+        });
     }
 
     /**
@@ -174,54 +188,78 @@ final class AgentActionService
     public function execute(AgentAction $action, object $user): array
     {
         $scope = AgentScope::resolve($user);
-        if ($scope === null || ! in_array((int) $action->organization_id, $scope->organizationIds, true)) {
+        if ($scope === null) {
             throw new ValidationError(['public_id' => ['Действие не найдено.']]);
         }
 
-        if ($action->status === AgentAction::STATUS_EXECUTED && is_array($action->result_json)) {
-            return $action->result_json;
-        }
-        if ($action->status !== AgentAction::STATUS_APPROVED) {
-            throw new ValidationError(['status' => ['Действие не одобрено человеком.']]);
-        }
-        if ($action->expires_at !== null && $action->expires_at->isPast()) {
-            $action->update(['status' => AgentAction::STATUS_EXPIRED]);
-            throw new ValidationError(['status' => ['Срок подтверждения истёк.']]);
-        }
-        if (! AgentCapabilities::has($user, (string) $action->capability)) {
-            throw new ValidationError(['capability' => ['У токена нет полномочия на это действие.']]);
-        }
-
         try {
-            $result = DB::transaction(fn (): array => match ($action->action) {
-                'create_event' => $this->executeCreateEvent($action),
-                'publish_schema' => $this->executePublishSchema($action, $user),
-                'refund' => $this->executeRefund($action),
-                self::ACTION_CREATE_PAGE => $this->executeCreatePage($action),
-                self::ACTION_UPDATE_PAGE => $this->executeUpdatePage($action),
-                self::ACTION_UPDATE_THEME => $this->executeUpdateTheme($action, $user),
-                self::ACTION_UPDATE_SEO => $this->executeUpdateSeo($action),
-                self::ACTION_UPDATE_EVENT => $this->executeUpdateEvent($action),
-                default => throw new ValidationError(['action' => ['Неизвестный тип действия.']]),
+            return DB::transaction(function () use ($action, $user, $scope): array {
+                // Загружаем актуальное состояние под блокировкой.
+                /** @var AgentAction|null $locked */
+                $locked = AgentAction::query()->lockForUpdate()->find($action->id);
+                if ($locked === null) {
+                    throw new ValidationError(['public_id' => ['Действие не найдено.']]);
+                }
+                if (! in_array((int) $locked->organization_id, $scope->organizationIds, true)) {
+                    throw new ValidationError(['public_id' => ['Действие не найдено.']]);
+                }
+
+                // Повторный запрос: вернуть сохранённый результат без исполнения.
+                if ($locked->status === AgentAction::STATUS_EXECUTED && is_array($locked->result_json)) {
+                    return $locked->result_json;
+                }
+                if ($locked->status !== AgentAction::STATUS_APPROVED) {
+                    throw new ValidationError(['status' => ['Действие не одобрено человеком.']]);
+                }
+                if ($locked->expires_at !== null && $locked->expires_at->isPast()) {
+                    $locked->update(['status' => AgentAction::STATUS_EXPIRED]);
+                    throw new ValidationError(['status' => ['Срок подтверждения истёк.']]);
+                }
+                if (! AgentCapabilities::has($user, (string) $locked->capability)) {
+                    throw new ValidationError(['capability' => ['У токена нет полномочия на это действие.']]);
+                }
+
+                $result = match ($locked->action) {
+                    'create_event' => $this->executeCreateEvent($locked),
+                    'publish_schema' => $this->executePublishSchema($locked, $user),
+                    'refund' => $this->executeRefund($locked),
+                    self::ACTION_CREATE_PAGE => $this->executeCreatePage($locked),
+                    self::ACTION_UPDATE_PAGE => $this->executeUpdatePage($locked),
+                    self::ACTION_UPDATE_THEME => $this->executeUpdateTheme($locked, $user),
+                    self::ACTION_UPDATE_SEO => $this->executeUpdateSeo($locked),
+                    self::ACTION_UPDATE_EVENT => $this->executeUpdateEvent($locked),
+                    default => throw new ValidationError(['action' => ['Неизвестный тип действия.']]),
+                };
+
+                $locked->update([
+                    'status' => AgentAction::STATUS_EXECUTED,
+                    'executed_at' => now(),
+                    'result_json' => $result,
+                    'error' => null,
+                ]);
+                $this->audit((int) $locked->organization_id, 'agent_action_executed', $locked->id, [
+                    'public_id' => $locked->public_id,
+                    'action' => $locked->action,
+                ]);
+
+                return $result;
             });
-
-            $action->update([
-                'status' => AgentAction::STATUS_EXECUTED,
-                'executed_at' => now(),
-                'result_json' => $result,
-                'error' => null,
-            ]);
-            $this->audit((int) $action->organization_id, 'agent_action_executed', $action->id, [
-                'public_id' => $action->public_id,
-                'action' => $action->action,
-            ]);
-
-            return $result;
         } catch (\Throwable $e) {
-            $action->update([
-                'status' => AgentAction::STATUS_FAILED,
-                'error' => mb_substr($e->getMessage(), 0, 1000),
-            ]);
+            // Пометить failed в отдельной транзакции, не откатываясь вместе с основной.
+            try {
+                DB::transaction(function () use ($action, $e): void {
+                    /** @var AgentAction|null $locked */
+                    $locked = AgentAction::query()->lockForUpdate()->find($action->id);
+                    if ($locked !== null && $locked->status === AgentAction::STATUS_APPROVED) {
+                        $locked->update([
+                            'status' => AgentAction::STATUS_FAILED,
+                            'error' => mb_substr($e->getMessage(), 0, 1000),
+                        ]);
+                    }
+                });
+            } catch (\Throwable $inner) {
+                // ignore
+            }
             throw $e;
         }
     }
@@ -369,44 +407,102 @@ final class AgentActionService
     private function validateCreateEvent(array $p, int $org): array
     {
         // Resolve venue identifier (numeric or public_id) within org scope.
-        $venueIdentifier = $p['venue_id'] ?? $p['venue_public_id'] ?? null;
-        if ($venueIdentifier === null || $venueIdentifier === '') {
+        $hasVenueId = array_key_exists('venue_id', $p) && $p['venue_id'] !== null && $p['venue_id'] !== '';
+        $hasVenuePublicId = array_key_exists('venue_public_id', $p) && $p['venue_public_id'] !== null && $p['venue_public_id'] !== '';
+        if (! $hasVenueId && ! $hasVenuePublicId) {
             throw new ValidationError(['venue_id' => ['Площадка обязательна.']]);
         }
-        if (is_int($venueIdentifier) || (is_string($venueIdentifier) && ctype_digit($venueIdentifier))) {
-            $venueId = (int) $venueIdentifier;
-        } else {
-            $venueId = (int) (DB::table('venues')->where('organization_id', $org)->where('public_id', (string) $venueIdentifier)->value('id') ?? 0);
+
+        $resolveVenue = function (mixed $identifier) use ($org): int {
+            if (is_bool($identifier) || is_array($identifier) || is_object($identifier)) {
+                throw new ValidationError(['venue_id' => ['Некорректный идентификатор площадки.']]);
+            }
+            if (is_int($identifier) || (is_string($identifier) && ctype_digit($identifier))) {
+                $id = (int) $identifier;
+            } else {
+                $id = (int) (DB::table('venues')->where('organization_id', $org)->where('public_id', (string) $identifier)->value('id') ?? 0);
+            }
+            if ($id <= 0) {
+                throw new ValidationError(['venue_id' => ['Площадка не найдена.']]);
+            }
+            $this->assertVenueInOrg($id, $org);
+            return $id;
+        };
+
+        $venueIds = [];
+        if ($hasVenueId) {
+            $venueIds[] = $resolveVenue($p['venue_id']);
         }
-        if ($venueId <= 0) {
-            throw new ValidationError(['venue_id' => ['Площадка не найдена.']]);
+        if ($hasVenuePublicId) {
+            $venueIds[] = $resolveVenue($p['venue_public_id']);
         }
-        $this->assertVenueInOrg($venueId, $org);
+        if (count(array_unique($venueIds)) > 1) {
+            throw new ValidationError(['venue_id' => ['Конфликтующие идентификаторы площадки.']]);
+        }
+        $venueId = $venueIds[0];
 
         // Resolve schema version identifier (numeric or public_id) within org scope.
-        $schemaIdentifier = $p['schema_version_id'] ?? $p['schema_version_public_id'] ?? null;
-        if ($schemaIdentifier === null || $schemaIdentifier === '') {
+        $hasSchemaId = array_key_exists('schema_version_id', $p) && $p['schema_version_id'] !== null && $p['schema_version_id'] !== '';
+        $hasSchemaPublicId = array_key_exists('schema_version_public_id', $p) && $p['schema_version_public_id'] !== null && $p['schema_version_public_id'] !== '';
+        if (! $hasSchemaId && ! $hasSchemaPublicId) {
             throw new ValidationError(['schema_version_id' => ['Версия схемы обязательна.']]);
         }
-        if (is_int($schemaIdentifier) || (is_string($schemaIdentifier) && ctype_digit($schemaIdentifier))) {
-            $schemaId = (int) $schemaIdentifier;
-        } else {
-            $schemaId = (int) (DB::table('hall_schema_versions')->where('organization_id', $org)->where('public_id', (string) $schemaIdentifier)->value('id') ?? 0);
+
+        $resolveSchema = function (mixed $identifier) use ($org): int {
+            if (is_bool($identifier) || is_array($identifier) || is_object($identifier)) {
+                throw new ValidationError(['schema_version_id' => ['Некорректный идентификатор версии схемы.']]);
+            }
+            if (is_int($identifier) || (is_string($identifier) && ctype_digit($identifier))) {
+                $id = (int) $identifier;
+            } else {
+                $id = (int) (DB::table('hall_schema_versions')->where('organization_id', $org)->where('public_id', (string) $identifier)->value('id') ?? 0);
+            }
+            if ($id <= 0) {
+                throw new ValidationError(['schema_version_id' => ['Версия схемы не найдена.']]);
+            }
+            $schemaOrg = (int) (DB::table('hall_schema_versions')->where('id', $id)->where('organization_id', $org)->value('id') ?? 0);
+            if ($schemaOrg === 0) {
+                throw new ValidationError(['schema_version_id' => ['Версия схемы не найдена.']]);
+            }
+            return $id;
+        };
+
+        $schemaIds = [];
+        if ($hasSchemaId) {
+            $schemaIds[] = $resolveSchema($p['schema_version_id']);
         }
-        if ($schemaId <= 0) {
-            throw new ValidationError(['schema_version_id' => ['Версия схемы не найдена.']]);
+        if ($hasSchemaPublicId) {
+            $schemaIds[] = $resolveSchema($p['schema_version_public_id']);
         }
-        $schemaOrg = (int) (DB::table('hall_schema_versions')->where('id', $schemaId)->where('organization_id', $org)->value('id') ?? 0);
-        if ($schemaOrg === 0) {
-            throw new ValidationError(['schema_version_id' => ['Версия схемы не найдена.']]);
+        if (count(array_unique($schemaIds)) > 1) {
+            throw new ValidationError(['schema_version_id' => ['Конфликтующие идентификаторы версии схемы.']]);
         }
+        $schemaId = $schemaIds[0];
+
         $schemaStatus = (string) (DB::table('hall_schema_versions')->where('id', $schemaId)->value('status') ?? '');
         if ($schemaStatus !== 'published') {
             throw new ValidationError(['schema_version_id' => ['Использовать можно только опубликованную версию схемы.']]);
         }
-        $schemaHallId = (int) (DB::table('hall_schema_versions')->where('id', $schemaId)->value('hall_id') ?? 0);
-        $schemaVenueId = (int) (DB::table('hall_schema_versions')->where('id', $schemaId)->value('venue_id') ?? 0);
-        if ($schemaHallId !== 0 && $schemaHallId !== $venueId && $schemaVenueId !== 0 && $schemaVenueId !== $venueId) {
+        $schemaHallIdRaw = DB::table('hall_schema_versions')->where('id', $schemaId)->value('hall_id');
+        $schemaVenueIdRaw = DB::table('hall_schema_versions')->where('id', $schemaId)->value('venue_id');
+        $schemaHallId = $schemaHallIdRaw === null ? null : (int) $schemaHallIdRaw;
+        $schemaVenueId = $schemaVenueIdRaw === null ? null : (int) $schemaVenueIdRaw;
+
+        // Схема принадлежит площадке, если хотя бы один из идентификаторов
+        // (venue_id или legacy hall_id) совпадает с выбранной площадкой, и при
+        // наличии обоих они не противоречат друг другу.
+        $belongs = false;
+        if ($schemaVenueId !== null && $schemaVenueId === $venueId) {
+            $belongs = true;
+        }
+        if ($schemaHallId !== null && $schemaHallId === $venueId
+            && ($schemaVenueId === null || $schemaVenueId === $venueId)) {
+            $belongs = true;
+        }
+        if ($schemaHallId !== null && $schemaVenueId !== null && $schemaHallId !== $schemaVenueId) {
+            $belongs = false;
+        }
+        if (! $belongs) {
             throw new ValidationError(['schema_version_id' => ['Схема не принадлежит выбранной площадке.']]);
         }
 
@@ -678,7 +774,12 @@ final class AgentActionService
 
         $done = [];
         foreach ($payments as $payment) {
-            $updated = $this->refunds->refund($payment, isset($p['amount']) ? (int) $p['amount'] : null, $p['reason'] ?? null);
+            $updated = $this->refunds->refund(
+                $payment,
+                isset($p['amount']) ? (int) $p['amount'] : null,
+                $p['reason'] ?? null,
+                'agent_action_' . $action->public_id . '_' . $payment->public_id,
+            );
             $done[] = [
                 'payment_public_id' => $updated->public_id,
                 'status' => (string) $updated->status,

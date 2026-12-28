@@ -354,59 +354,163 @@ final class AgentContentService
             }
         }
 
+        // Determine draft/partial mode: missing venue/schema allowed.
+        $draft = false;
+        if (! empty($event['draft']) || ! empty($event['partial'])) {
+            $draft = true;
+        }
+        if (isset($event['mode']) && in_array((string) $event['mode'], ['draft', 'partial'], true)) {
+            $draft = true;
+        }
+
         // Resolve venue identifier (numeric or public_id) within org scope.
-        $venueIdentifier = $event['venue_id'] ?? $event['venue_public_id'] ?? null;
+        $hasVenueId = array_key_exists('venue_id', $event) && $event['venue_id'] !== null && $event['venue_id'] !== '';
+        $hasVenuePublicId = array_key_exists('venue_public_id', $event) && $event['venue_public_id'] !== null && $event['venue_public_id'] !== '';
+
         $venueRow = null;
         $venueResolvedId = null;
-        if ($venueIdentifier !== null && $venueIdentifier !== '') {
-            if (is_int($venueIdentifier) || (is_string($venueIdentifier) && ctype_digit($venueIdentifier))) {
-                $venueRow = DB::table('venues')
-                    ->whereIn('organization_id', $orgIds)
-                    ->where('id', (int) $venueIdentifier)
-                    ->first(['id', 'organization_id']);
-            } else {
-                $venueRow = DB::table('venues')
-                    ->whereIn('organization_id', $orgIds)
-                    ->where('public_id', (string) $venueIdentifier)
-                    ->first(['id', 'organization_id']);
+        $venueIdsResolved = [];
+
+        // Bad types.
+        foreach (['venue_id' => $hasVenueId, 'venue_public_id' => $hasVenuePublicId] as $key => $present) {
+            if (! $present) {
+                continue;
             }
-            if ($venueRow === null) {
-                // Same message for foreign and non-existent.
-                $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка не найдена.']);
-            } else {
-                $venueResolvedId = (int) $venueRow->id;
+            $val = $event[$key];
+            if (is_bool($val) || is_array($val) || is_object($val)) {
+                $errors[$key === 'venue_public_id' ? 'venue_id' : $key] = array_merge($errors['venue_id'] ?? [], ['Некорректный идентификатор площадки.']);
+                // mark as processed by clearing presence
+                if ($key === 'venue_id') { $hasVenueId = false; }
+                else { $hasVenuePublicId = false; }
             }
         }
 
-        // Resolve schema version identifier (numeric or public_id) within org scope.
-        $schemaIdentifier = $event['schema_version_id'] ?? $event['schema_version_public_id'] ?? null;
-        if ($schemaIdentifier !== null && $schemaIdentifier !== '') {
-            if (is_int($schemaIdentifier) || (is_string($schemaIdentifier) && ctype_digit($schemaIdentifier))) {
-                $schemaRow = DB::table('hall_schema_versions')
+        $resolveVenueRow = function (mixed $identifier) use ($orgIds): ?object {
+            if (is_int($identifier) || (is_string($identifier) && ctype_digit($identifier))) {
+                return DB::table('venues')
                     ->whereIn('organization_id', $orgIds)
-                    ->where('id', (int) $schemaIdentifier)
-                    ->first(['id', 'organization_id', 'hall_id', 'venue_id', 'status']);
+                    ->where('id', (int) $identifier)
+                    ->first(['id', 'organization_id']);
+            }
+            return DB::table('venues')
+                ->whereIn('organization_id', $orgIds)
+                ->where('public_id', (string) $identifier)
+                ->first(['id', 'organization_id']);
+        };
+
+        if ($hasVenueId) {
+            $row = $resolveVenueRow($event['venue_id']);
+            if ($row === null) {
+                $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка не найдена.']);
             } else {
-                $schemaRow = DB::table('hall_schema_versions')
+                $venueIdsResolved[] = (int) $row->id;
+                if ($venueRow === null) { $venueRow = $row; }
+            }
+        }
+        if ($hasVenuePublicId) {
+            $row = $resolveVenueRow($event['venue_public_id']);
+            if ($row === null) {
+                $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка не найдена.']);
+            } else {
+                $venueIdsResolved[] = (int) $row->id;
+                if ($venueRow === null) { $venueRow = $row; }
+            }
+        }
+        if (count(array_unique($venueIdsResolved)) > 1) {
+            $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Конфликтующие идентификаторы площадки.']);
+        }
+        if ($venueRow !== null) {
+            $venueResolvedId = (int) $venueRow->id;
+        }
+
+        // Required venue for non-draft.
+        if (! $draft && ! $hasVenueId && ! $hasVenuePublicId && ! isset($errors['venue_id'])) {
+            $errors['venue_id'] = array_merge($errors['venue_id'] ?? [], ['Площадка обязательна.']);
+        }
+
+        // Resolve schema version identifier (numeric or public_id) within org scope.
+        $hasSchemaId = array_key_exists('schema_version_id', $event) && $event['schema_version_id'] !== null && $event['schema_version_id'] !== '';
+        $hasSchemaPublicId = array_key_exists('schema_version_public_id', $event) && $event['schema_version_public_id'] !== null && $event['schema_version_public_id'] !== '';
+
+        foreach (['schema_version_id' => $hasSchemaId, 'schema_version_public_id' => $hasSchemaPublicId] as $key => $present) {
+            if (! $present) {
+                continue;
+            }
+            $val = $event[$key];
+            if (is_bool($val) || is_array($val) || is_object($val)) {
+                $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Некорректный идентификатор версии схемы.']);
+                if ($key === 'schema_version_id') { $hasSchemaId = false; }
+                else { $hasSchemaPublicId = false; }
+            }
+        }
+
+        $schemaRow = null;
+        $schemaIdsResolved = [];
+        $resolveSchemaRow = function (mixed $identifier) use ($orgIds): ?object {
+            if (is_int($identifier) || (is_string($identifier) && ctype_digit($identifier))) {
+                return DB::table('hall_schema_versions')
                     ->whereIn('organization_id', $orgIds)
-                    ->where('public_id', (string) $schemaIdentifier)
+                    ->where('id', (int) $identifier)
                     ->first(['id', 'organization_id', 'hall_id', 'venue_id', 'status']);
             }
-            if ($schemaRow === null) {
+            return DB::table('hall_schema_versions')
+                ->whereIn('organization_id', $orgIds)
+                ->where('public_id', (string) $identifier)
+                ->first(['id', 'organization_id', 'hall_id', 'venue_id', 'status']);
+        };
+
+        if ($hasSchemaId) {
+            $row = $resolveSchemaRow($event['schema_version_id']);
+            if ($row === null) {
                 $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Версия схемы не найдена.']);
             } else {
-                if ((string) $schemaRow->status !== 'published') {
-                    $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Использовать можно только опубликованную версию схемы.']);
+                $schemaIdsResolved[] = (int) $row->id;
+                if ($schemaRow === null) { $schemaRow = $row; }
+            }
+        }
+        if ($hasSchemaPublicId) {
+            $row = $resolveSchemaRow($event['schema_version_public_id']);
+            if ($row === null) {
+                $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Версия схемы не найдена.']);
+            } else {
+                $schemaIdsResolved[] = (int) $row->id;
+                if ($schemaRow === null) { $schemaRow = $row; }
+            }
+        }
+        if (count(array_unique($schemaIdsResolved)) > 1) {
+            $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Конфликтующие идентификаторы версии схемы.']);
+        }
+
+        // Required schema for non-draft.
+        if (! $draft && ! $hasSchemaId && ! $hasSchemaPublicId && ! isset($errors['schema_version_id'])) {
+            $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Версия схемы обязательна.']);
+        }
+
+        if ($schemaRow !== null) {
+            if ((string) $schemaRow->status !== 'published') {
+                $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Использовать можно только опубликованную версию схемы.']);
+            }
+            if ($venueRow !== null) {
+                // Venue and schema must belong to the same organization.
+                if ((int) $schemaRow->organization_id !== (int) $venueRow->organization_id) {
+                    $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема не принадлежит выбранной площадке.']);
                 }
-                if ($venueRow !== null) {
-                    // Venue and schema must belong to the same organization.
-                    if ((int) $schemaRow->organization_id !== (int) $venueRow->organization_id) {
-                        $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема не принадлежит выбранной площадке.']);
-                    }
-                    $schemaHallId = (int) ($schemaRow->hall_id ?? $schemaRow->venue_id ?? 0);
-                    if ($schemaHallId !== 0 && $schemaHallId !== $venueResolvedId) {
-                        $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема не принадлежит выбранной площадке.']);
-                    }
+
+                $schemaHallId = $schemaRow->hall_id === null ? null : (int) $schemaRow->hall_id;
+                $schemaVenueId = $schemaRow->venue_id === null ? null : (int) $schemaRow->venue_id;
+                $belongs = false;
+                if ($schemaVenueId !== null && $schemaVenueId === $venueResolvedId) {
+                    $belongs = true;
+                }
+                if ($schemaHallId !== null && $schemaHallId === $venueResolvedId
+                    && ($schemaVenueId === null || $schemaVenueId === $venueResolvedId)) {
+                    $belongs = true;
+                }
+                if ($schemaHallId !== null && $schemaVenueId !== null && $schemaHallId !== $schemaVenueId) {
+                    $belongs = false;
+                }
+                if (! $belongs) {
+                    $errors['schema_version_id'] = array_merge($errors['schema_version_id'] ?? [], ['Схема не принадлежит выбранной площадке.']);
                 }
             }
         }
