@@ -1082,11 +1082,6 @@ parameters:
 			path: tests/Feature/Tickets/TicketEmailTemplateTest.php
 
 		-
-			message: "#^Offset 'amount' on array\\{payment_id\\: string, amount\\: int, currency\\: string, reason\\?\\: string\\} on left side of \\?\\? always exists and is not nullable\\.$#"
-			count: 1
-			path: tests/Support/ScriptedPaymentProvider.php
-
-		-
 			message: "#^Unreachable statement \\- code above always terminates\\.$#"
 			count: 1
 			path: tests/Support/TestCase.php

@@ -71,14 +71,64 @@ final class ScriptedPaymentProvider implements PaymentProviderInterface
         return $this->remote;
     }
 
-    public function refund(array $refundData): array
+    /** Сколько раз вызывали `refund()`. */
+    public int $refundCalls = 0;
+
+    /** @var list<array<string, mixed>> Данные всех вызовов `refund()`. */
+    public array $refundRequests = [];
+
+    /** @var (callable(array<string, mixed>): array<string, mixed>)|null */
+    public $onRefund = null;
+
+    /**
+     * Имитатор идемпотентности провайдера: успешные возвраты по ключу.
+     * Повтор с тем же Idempotence-Key возвращает тот же refund_id и не создаёт
+     * второй возврат — как реальный шлюз.
+     *
+     * @var array<string, array<string, mixed>>
+     */
+    public array $providerRefunds = [];
+
+    /**
+     * Провести возврат на стороне «провайдера» с идемпотентностью по ключу.
+     * Отдельный метод нужен, чтобы сценарий таймаута мог сначала зафиксировать
+     * возврат у провайдера, а затем оборвать ответ сети.
+     *
+     * @param  array<string, mixed>  $refundData
+     * @return array<string, mixed>
+     */
+    public function simulateProviderRefund(array $refundData): array
     {
-        return [
+        $key = (string) ($refundData['idempotency_key'] ?? '');
+
+        if ($key !== '' && isset($this->providerRefunds[$key])) {
+            return $this->providerRefunds[$key];
+        }
+
+        $response = [
             'refund_id' => 'scripted_refund_' . Str::ulid(),
             'status' => 'succeeded',
             'amount' => (int) ($refundData['amount'] ?? 0),
             'provider_data' => [],
         ];
+
+        if ($key !== '') {
+            $this->providerRefunds[$key] = $response;
+        }
+
+        return $response;
+    }
+
+    public function refund(array $refundData): array
+    {
+        $this->refundCalls++;
+        $this->refundRequests[] = $refundData;
+
+        if ($this->onRefund !== null) {
+            return ($this->onRefund)($refundData);
+        }
+
+        return $this->simulateProviderRefund($refundData);
     }
 
     public function handleWebhook(array $payload, string $signature = ''): ?array

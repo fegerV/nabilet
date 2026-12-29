@@ -61,8 +61,13 @@ final class RefundService
         $providerCalled = false;
 
         try {
+            // Обычное замыкание с передачей по ссылке: стрелочная функция
+            // захватывает $providerCalled ПО ЗНАЧЕНИЮ, и отметка о вызове
+            // провайдера терялась — компенсация не записывалась вообще.
             return app(OrganizationContext::class)->withoutScope(
-                fn (): Payment => $this->refundScoped($payment, $amount, $reason, $refundPublicId, $providerKey, $providerCalled)
+                function () use ($payment, $amount, $reason, $refundPublicId, $providerKey, &$providerCalled): Payment {
+                    return $this->refundScoped($payment, $amount, $reason, $refundPublicId, $providerKey, $providerCalled);
+                }
             );
         } catch (\Throwable $e) {
             // Флаг меняется ПО ССЫЛКЕ внутри замыкания above — PHPStan не
@@ -92,34 +97,39 @@ final class RefundService
     private function recordCompensation(Payment $payment, ?int $amount, ?string $reason, string $publicId, string $providerKey, \Throwable $error): void
     {
         try {
-            $paid = (int) $payment->amount;
-            DB::transaction(function () use ($payment, $amount, $reason, $publicId, $paid): void {
-                if (Refund::query()->where('public_id', $publicId)->exists()) {
-                    return;
-                }
+            // Системный путь восстановления: он обязан работать и без активного
+            // тенант-контекста (иначе глобальный скоуп Refund бросит
+            // TenantContextMissingError и компенсация молча потеряется).
+            app(OrganizationContext::class)->withoutScope(function () use ($payment, $amount, $reason, $publicId): void {
+                $paid = (int) $payment->amount;
+                DB::transaction(function () use ($payment, $amount, $reason, $publicId, $paid): void {
+                    if (Refund::query()->where('public_id', $publicId)->exists()) {
+                        return;
+                    }
 
-                $refund = $payment->refunds()->create([
-                    'public_id' => $publicId,
-                    'order_id' => $payment->order_id,
-                    'amount' => $amount ?? $paid,
-                    'currency' => $payment->currency,
-                    'reason' => $reason,
-                    'status' => RefundStateMachine::FAILED,
-                    'provider_refund_id' => null,
-                ]);
-                $refund->update(['completed_at' => now()]);
-
-                $this->repository->addTransaction($payment, [
-                    'type' => TransactionType::FAILURE,
-                    'amount' => 0,
-                    'status' => PaymentStateMachine::FAILED,
-                    'provider_event_id' => 'refund_failed:' . $publicId,
-                    'payload_json' => [
-                        'refund_id' => $refund->id,
+                    $refund = $payment->refunds()->create([
+                        'public_id' => $publicId,
+                        'order_id' => $payment->order_id,
+                        'amount' => $amount ?? $paid,
+                        'currency' => $payment->currency,
                         'reason' => $reason,
-                        'compensation' => true,
-                    ],
-                ]);
+                        'status' => RefundStateMachine::FAILED,
+                        'provider_refund_id' => null,
+                    ]);
+                    $refund->update(['completed_at' => now()]);
+
+                    $this->repository->addTransaction($payment, [
+                        'type' => TransactionType::FAILURE,
+                        'amount' => 0,
+                        'status' => PaymentStateMachine::FAILED,
+                        'provider_event_id' => 'refund_failed:' . $publicId,
+                        'payload_json' => [
+                            'refund_id' => $refund->id,
+                            'reason' => $reason,
+                            'compensation' => true,
+                        ],
+                    ]);
+                });
             });
         } catch (\Throwable $inner) {
             \Illuminate\Support\Facades\Log::error('Refund compensation record failed', [
@@ -149,74 +159,129 @@ final class RefundService
                 );
             }
 
-            // Идемпотентность: если возврат с таким ключом уже существует,
-            // повторный вызов не обращается к провайдеру и не создаёт дубль.
-            if ($payment->refunds()->where('public_id', $refundPublicId)->exists()) {
+            // Идемпотентность: если возврат с таким ключом уже существует и он
+            // не FAILED, повторный вызов не обращается к провайдеру и не создаёт
+            // дубль. Запись FAILED (в т.ч. компенсационная после сбоя или
+            // таймаута провайдера) — НЕ успех: повтор обязан пройти через
+            // легальный переход failed → processing и снова вызвать провайдера.
+            // Иначе повтор молча возвращал бы успех, не отправив деньги.
+            /** @var Refund|null $existing */
+            $existing = $payment->refunds()
+                ->where('public_id', $refundPublicId)
+                ->lockForUpdate()
+                ->first();
+
+            if ($existing !== null && $existing->status !== RefundStateMachine::FAILED) {
                 return $payment->fresh();
             }
 
-            // Сумма уже зачтённых возвратов (неудачные не считаются — их можно
-            // повторить тем же RefundStateMachine: failed → processing).
-            $totalRefunded = (int) $payment->refunds()
-                ->where('status', '!=', RefundStateMachine::FAILED)
-                ->sum('amount');
-
             $currency = $payment->currency ?? 'RUB';
             $paid = Money::of((int) $payment->amount, $currency);
-
-            // «Возвращать уже нечего» — это факт о ПЛАТЕЖЕ, а не арифметика
-            // суммы, поэтому у него свой код отказа и своё сообщение. Само
-            // решение о сумме принимает RefundLedger (ниже).
-            if ($totalRefunded >= $paid->minorUnits()) {
-                throw new DomainRuleViolation(
-                    'Payment already fully refunded',
-                    'PAYMENT_ALREADY_REFUNDED',
-                    ['payment_id' => $payment->id],
-                    422,
-                );
-            }
-
-            $refundAmount = $amount ?? ($paid->minorUnits() - $totalRefunded);
-
-            // РЕШЕНИЕ О СУММЕ ПРИНИМАЕТ RefundLedger, а не этот метод.
-            //
-            // Здесь стояли три собственные проверки — `$refundAmount <= 0`,
-            // `$totalRefunded + $refundAmount > $payment->amount` и
-            // `$totalRefunded >= $payment->amount`, — то есть та же арифметика,
-            // что в `RefundLedger::evaluate()`, но со своими условиями и своими
-            // причинами отказа. Две копии одного правила расходятся молча:
-            // правку в одной никто не переносит во вторую.
-            //
-            // Хуже того, `evaluate()` вызывался НИЖЕ, уже после этих проверок,
-            // поэтому все его отказы были недостижимы: доменное правило
-            // существовало, было покрыто Unit-тестами и при этом ничего не
-            // решало — работала ручная копия. Проверка «never refund more than
-            // was paid», объявленная в его докблоке, держалась не им.
-            $outcome = (new RefundLedger())->evaluate(
-                $paid,
-                Money::of($totalRefunded, $currency),
-                Money::of($refundAmount, $currency),
-            );
-
-            if (! $outcome->isAllowed()) {
-                throw $this->refusal($outcome, $payment, $refundAmount);
-            }
-
             $machine = RefundStateMachine::make();
 
-            // Запись создаётся сразу в requested — это честное начальное
-            // состояние машины; переход requested → processing фиксируется
-            // только после того, как провайдер принял запрос.
-            /** @var Refund $refund */
-            $refund = $payment->refunds()->create([
-                'public_id' => $refundPublicId,
-                'order_id' => $payment->order_id,
-                'amount' => $refundAmount,
-                'currency' => $payment->currency,
-                'reason' => $reason,
-                'status' => RefundStateMachine::REQUESTED,
-                'provider_refund_id' => null,
-            ]);
+            if ($existing !== null) {
+                $refund = $existing;
+                $refundAmount = (int) $existing->amount;
+
+                // Сумма при повторе не может молча отличаться от суммы уже
+                // записанной неудачной попытки: ключ идемпотентности один.
+                if ($amount !== null && $amount !== $refundAmount) {
+                    throw new DomainRuleViolation(
+                        'Refund amount does not match the failed refund for this key',
+                        'REFUND_AMOUNT_INVALID',
+                        ['payment_id' => $payment->id, 'amount' => $amount, 'failed_amount' => $refundAmount],
+                        422,
+                    );
+                }
+
+                // Сумма уже зачтённых возвратов (неудачные не считаются —
+                // текущая запись FAILED исключена из суммы, её можно повторить).
+                $totalRefunded = (int) $payment->refunds()
+                    ->where('status', '!=', RefundStateMachine::FAILED)
+                    ->sum('amount');
+
+                if ($totalRefunded >= $paid->minorUnits()) {
+                    throw new DomainRuleViolation(
+                        'Payment already fully refunded',
+                        'PAYMENT_ALREADY_REFUNDED',
+                        ['payment_id' => $payment->id],
+                        422,
+                    );
+                }
+
+                $outcome = (new RefundLedger())->evaluate(
+                    $paid,
+                    Money::of($totalRefunded, $currency),
+                    Money::of($refundAmount, $currency),
+                );
+
+                if (! $outcome->isAllowed()) {
+                    throw $this->refusal($outcome, $payment, $refundAmount);
+                }
+
+                // Единственный легальный переход из failed — в processing.
+                // Если провайдер снова откажет, catch ниже вернёт processing → failed.
+                $this->transition($machine, $refund, RefundStateMachine::PROCESSING);
+                $refund->update(['completed_at' => null]);
+            } else {
+                // Сумма уже зачтённых возвратов (неудачные не считаются — их можно
+                // повторить тем же RefundStateMachine: failed → processing).
+                $totalRefunded = (int) $payment->refunds()
+                    ->where('status', '!=', RefundStateMachine::FAILED)
+                    ->sum('amount');
+
+                // «Возвращать уже нечего» — это факт о ПЛАТЕЖЕ, а не арифметика
+                // суммы, поэтому у него свой код отказа и своё сообщение. Само
+                // решение о сумме принимает RefundLedger (ниже).
+                if ($totalRefunded >= $paid->minorUnits()) {
+                    throw new DomainRuleViolation(
+                        'Payment already fully refunded',
+                        'PAYMENT_ALREADY_REFUNDED',
+                        ['payment_id' => $payment->id],
+                        422,
+                    );
+                }
+
+                $refundAmount = $amount ?? ($paid->minorUnits() - $totalRefunded);
+
+                // РЕШЕНИЕ О СУММЕ ПРИНИМАЕТ RefundLedger, а не этот метод.
+                //
+                // Здесь стояли три собственные проверки — `$refundAmount <= 0`,
+                // `$totalRefunded + $refundAmount > $payment->amount` и
+                // `$totalRefunded >= $payment->amount`, — то есть та же арифметика,
+                // что в `RefundLedger::evaluate()`, но со своими условиями и своими
+                // причинами отказа. Две копии одного правила расходятся молча:
+                // правку в одной никто не переносит во вторую.
+                //
+                // Хуже того, `evaluate()` вызывался НИЖЕ, уже после этих проверок,
+                // поэтому все его отказы были недостижимы: доменное правило
+                // существовало, было покрыто Unit-тестами и при этом ничего не
+                // решало — работала ручная копия. Проверка «never refund more than
+                // was paid», объявленная в его докблоке, держалась не им.
+                $outcome = (new RefundLedger())->evaluate(
+                    $paid,
+                    Money::of($totalRefunded, $currency),
+                    Money::of($refundAmount, $currency),
+                );
+
+                if (! $outcome->isAllowed()) {
+                    throw $this->refusal($outcome, $payment, $refundAmount);
+                }
+
+                // Запись создаётся сразу в requested — это честное начальное
+                // состояние машины; переход requested → processing фиксируется
+                // только после того, как провайдер принял запрос.
+                /** @var Refund $refund */
+                $refund = $payment->refunds()->create([
+                    'public_id' => $refundPublicId,
+                    'order_id' => $payment->order_id,
+                    'amount' => $refundAmount,
+                    'currency' => $payment->currency,
+                    'reason' => $reason,
+                    'status' => RefundStateMachine::REQUESTED,
+                    'provider_refund_id' => null,
+                ]);
+            }
 
             try {
                 // Отметка ДО сетевого вызова: таймаут — это неопределённый
@@ -239,12 +304,16 @@ final class RefundService
             } catch (\Throwable $e) {
                 // Провайдер не принял запрос — возврат неудачен, деньги не
                 // двигались. Повтор разрешён машиной состояний (failed → processing).
+                // Для повтора текущий статус — processing, для новой записи — requested;
+                // оба перехода в failed легальны.
                 $this->transition($machine, $refund, RefundStateMachine::FAILED);
 
                 throw new \RuntimeException('Refund processing failed: ' . $e->getMessage(), 0, $e);
             }
 
-            $this->transition($machine, $refund, RefundStateMachine::PROCESSING);
+            if ($existing === null) {
+                $this->transition($machine, $refund, RefundStateMachine::PROCESSING);
+            }
 
             $refund->update([
                 'provider_refund_id' => $providerResponse['refund_id'] ?? null,
@@ -279,8 +348,8 @@ final class RefundService
                 // машины состояний. Прямой `update()` раньше переводил в
                 // `refunded` даже заказ, который никогда не был `paid`
                 // (например, `expired` + автовозврат): статус терял историю,
-                // а из `expired`/`cancelled`/`awaiting_payment` такого
-                // перехода не существует.
+                // а из `expired`/`cancelled`/`awaiting_payment` такого перехода
+                // не существует.
                 $orders = OrderStateMachine::make();
 
                 if ($orders->can((string) $order->status, $outcome->orderStatus())) {
