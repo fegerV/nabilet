@@ -6,6 +6,7 @@ namespace Nabilet\Modules\Payments\Services;
 
 use Nabilet\Core\Errors\DomainRuleViolation;
 use Nabilet\Core\Support\Money;
+use Nabilet\Core\Support\Sha256Hex;
 use Nabilet\Core\Tenancy\OrganizationContext;
 use Nabilet\Modules\Payments\Models\Payment;
 use Nabilet\Modules\Payments\Models\Refund;
@@ -86,7 +87,7 @@ final class RefundService
      */
     private static function stableRefundPublicId(string $key): string
     {
-        return strtoupper(substr(hash('sha256', $key), 0, 26));
+        return strtoupper(substr(Sha256Hex::of($key), 0, 26));
     }
 
     /**

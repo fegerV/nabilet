@@ -17,6 +17,7 @@ use Nabilet\Modules\HallSchemas\Domain\SchemaVersion as DomainSchemaVersion;
 use Nabilet\Modules\HallSchemas\Domain\SchemaVersionPolicy;
 use Nabilet\Modules\HallSchemas\Domain\SchemaVersionState;
 use Nabilet\Modules\HallSchemas\Domain\VersionDecision;
+use Nabilet\Modules\Venues\Halls\Domain\HallGeometryValidator;
 use Nabilet\Modules\Venues\Halls\Domain\SchemaPayloadNormalizer;
 use Nabilet\Modules\Venues\Halls\Repositories\HallRepository;
 use Illuminate\Support\Collection;
@@ -571,20 +572,25 @@ class HallService
      * application itself would reject (or vice versa).
      *
      * @param  array<string, mixed>  $payload
-     * @return array{valid: bool, errors: array<string, mixed>, message: string}
+     * @return array{valid: bool, errors: array<string, mixed>, warnings: array<string, list<string>>, message: string}
      */
     public function validateForAgent(array $payload): array
     {
+        $warnings = [];
         try {
-            $this->validateSchemaPayload($payload, true);
+            $this->validateSchemaPayload($payload, true, $warnings);
 
-            return ['valid' => true, 'errors' => [], 'message' => 'Схема корректна.'];
+            return ['valid' => true, 'errors' => [], 'warnings' => $warnings, 'message' => 'Схема корректна.'];
         } catch (ValidationError $e) {
-            return ['valid' => false, 'errors' => $e->errors, 'message' => $e->getMessage()];
+            return ['valid' => false, 'errors' => $e->errors, 'warnings' => $warnings, 'message' => $e->getMessage()];
         }
     }
 
-    protected function validateSchemaPayload(array $payload, bool $strict = false): void
+    /**
+     * @param array<string, mixed> $payload
+     * @param array<string, list<string>> $warnings неблокирующие предупреждения
+     */
+    protected function validateSchemaPayload(array $payload, bool $strict = false, array &$warnings = []): void
     {
         $errors = [];
         $problemObjects = [];
@@ -964,6 +970,20 @@ class HallService
                 $errors["staticObjects.$i.priceMinor"] = ['Standing zone price must not be negative'];
                 $problemObjects[] = ['id' => $objectId, 'field' => "staticObjects.$i.priceMinor"];
             }
+        }
+
+        // Геометрия: пересечения мест с танцполом/твёрдыми объектами, выход за
+        // границы холста (ошибки) и узкие проходы (предупреждения). Проверка
+        // идёт по реальным габаритам объектов, а не по их центрам.
+        $geometry = (new HallGeometryValidator())->validate($payload);
+        foreach ($geometry['errors'] as $field => $messages) {
+            $errors[$field] = array_values(array_unique(array_merge($errors[$field] ?? [], $messages)));
+        }
+        foreach ($geometry['objects'] as $problem) {
+            $problemObjects[] = $problem;
+        }
+        foreach ($geometry['warnings'] as $field => $messages) {
+            $warnings[$field] = array_values(array_unique(array_merge($warnings[$field] ?? [], $messages)));
         }
 
         // Фоновая подложка: только ссылка на файл или data-URI ограниченного
