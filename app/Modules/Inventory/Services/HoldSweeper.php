@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Nabilet\Core\Support\HoldGrace;
 use Nabilet\Modules\Cart\Domain\CartStatus;
+use Nabilet\Modules\Inventory\StateMachines\InventoryItemStateMachine;
 use Nabilet\Modules\Orders\Services\StaleOrderExpirer;
 
 /**
@@ -155,6 +156,26 @@ class HoldSweeper
                                 ]);
                             }
 
+                            // `increment()` — raw-запрос и статус не трогает. Без
+                            // этого место навсегда оставалось `sold_out` при
+                            // available_quantity=1: витрина считала его занятым,
+                            // хотя холд уже снят. Возвращаем статус в продажу
+                            // только для состояний резерва; `sold` (оплачено),
+                            // `blocked`/`disabled` не трогаем.
+                            if ($affected > 0) {
+                                DB::table('inventory_items')
+                                    ->where('id', $freshHold->inventory_item_id)
+                                    ->where('available_quantity', '>', 0)
+                                    ->whereIn('status', [
+                                        InventoryItemStateMachine::HELD,
+                                        InventoryItemStateMachine::SOLD_OUT,
+                                    ])
+                                    ->update([
+                                        'status' => InventoryItemStateMachine::AVAILABLE,
+                                        'updated_at' => $now->toDateTimeString(),
+                                    ]);
+                            }
+
                             // A13: помечаем корзину abandoned — иначе истёкшая через
                             // sweeper корзина оставалась 'active' с просроченным
                             // expires_at, хотя места уже возвращены (checkout-путь ставил
@@ -193,6 +214,25 @@ class HoldSweeper
                 if ($expiredHolds->count() < self::BATCH_SIZE) {
                     break;
                 }
+            }
+
+            // Самолечение уже накопленных несогласованных строк. До исправления
+            // выше освобождённый холд оставлял `status = sold_out` при
+            // available_quantity > 0; такие места больше не выбираются, хотя
+            // свободны. `sold_out` с ненулевым остатком — всегда противоречие:
+            // оплаченные места имеют статус `sold`, а коммерческая блокировка —
+            // `blocked`/`disabled`. Держим инвариант, не дожидаясь ручной правки.
+            $repaired = DB::table('inventory_items')
+                ->where('status', InventoryItemStateMachine::SOLD_OUT)
+                ->where('available_quantity', '>', 0)
+                ->update([
+                    'status' => InventoryItemStateMachine::AVAILABLE,
+                    'updated_at' => $now->toDateTimeString(),
+                ]);
+            if ($repaired > 0) {
+                Log::info('HoldSweeper: Repaired sold_out items with free quantity', [
+                    'count' => $repaired,
+                ]);
             }
 
             return [
