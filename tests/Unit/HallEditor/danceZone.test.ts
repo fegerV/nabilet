@@ -11,12 +11,16 @@ import {
   DANCE_BOX_HEIGHT,
   DANCE_BOX_MIN_WIDTH,
   DANCE_BOX_PAD_X,
+  DANCE_ZONE_HINT_MIN_HEIGHT,
   DANCE_LINE_Y,
   danceZoneBoxAt,
+  danceZoneBoxFromGeometry,
+  danceZoneBoxInRect,
   danceZoneLayout,
   danceZonesLayout,
   estimateTextWidth,
 } from '../../../resources/js/lib/danceZone'
+import { fitPoints } from '../../../resources/js/lib/seatViewport'
 
 const CANVAS = 620
 const text = (over: Partial<Record<'title' | 'price' | 'count' | 'hint', string>> = {}) => ({
@@ -68,6 +72,74 @@ describe('danceZoneBoxAt', () => {
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.w).toBeLessThanOrEqual(CANVAS)
     expect(box.y + box.h).toBeLessThanOrEqual(400)
+  })
+})
+
+describe('danceZoneBoxInRect', () => {
+  it('uses the schema rectangle instead of a text-sized box', () => {
+    const box = danceZoneBoxInRect(text(), { x: 100, y: 50, w: 135, h: 78 }, {
+      canvasWidth: 620,
+      canvasHeight: 400,
+      pad: 20,
+    })
+
+    expect(box.x).toBe(100)
+    expect(box.y).toBe(50)
+    expect(box.w).toBe(135)
+    expect(box.h).toBe(78)
+    expect(box.titleY).toBe(50 + DANCE_LINE_Y.title)
+    expect(box.priceY).toBe(50 + DANCE_LINE_Y.price)
+    expect(box.countY).toBe(50 + DANCE_LINE_Y.count)
+  })
+
+  it('keeps the rectangle inside the canvas', () => {
+    const box = danceZoneBoxInRect(text(), { x: -40, y: 390, w: 200, h: 90 }, {
+      canvasWidth: 620,
+      canvasHeight: 400,
+      pad: 20,
+    })
+
+    expect(box.x).toBe(20)
+    expect(box.y + box.h).toBeLessThanOrEqual(400)
+    expect(box.x + box.w).toBeLessThanOrEqual(620)
+  })
+})
+
+describe('danceZoneBoxFromGeometry', () => {
+  const fit = fitPoints([{ x: 0, y: 0 }, { x: 100, y: 100 }], {
+    width: 620,
+    height: 400,
+    pad: 20,
+  })
+
+  it('projects x/y as the top-left corner and keeps width/height', () => {
+    const box = danceZoneBoxFromGeometry(
+      text(),
+      { x: 20, y: 30, width: 30, height: 20 },
+      fit,
+      { canvasWidth: 620, canvasHeight: 400, pad: 20 },
+    )
+
+    expect(box).not.toBeNull()
+    expect(box!.x).toBeCloseTo(92, 6)
+    expect(box!.y).toBeCloseTo(128, 6)
+    expect(box!.w).toBeCloseTo(108, 6)
+    expect(box!.h).toBeCloseTo(72, 6)
+  })
+
+  it('falls back to the centre-based variant when width/height are missing', () => {
+    const box = danceZoneBoxFromGeometry(
+      text(),
+      { x: 20, y: 30, width: 0, height: 0 },
+      fit,
+      { canvasWidth: 620, canvasHeight: 400, pad: 20 },
+    )
+
+    expect(box).toBeNull()
+  })
+
+  it('the 78 px high dancefloor hides the hint that does not fit', () => {
+    expect(78).toBeLessThan(DANCE_ZONE_HINT_MIN_HEIGHT)
   })
 })
 

@@ -31,7 +31,15 @@ import {
   pointBounds,
   projectPoint,
 } from '@/lib/seatViewport'
-import { DANCE_BOX_HEIGHT, danceZoneBoxAt, danceZonesLayout, type DanceZoneText, type DanceZoneBox } from '@/lib/danceZone'
+import {
+  DANCE_BOX_HEIGHT,
+  DANCE_ZONE_HINT_MIN_HEIGHT,
+  danceZoneBoxAt,
+  danceZoneBoxFromGeometry,
+  danceZonesLayout,
+  type DanceZoneText,
+  type DanceZoneBox,
+} from '@/lib/danceZone'
 
 /** Палитра состояний — согласована с CSS-классами seat--* и основной легендой. */
 const STATE_FILL: Record<string, string> = {
@@ -149,7 +157,7 @@ const danceZones = computed(() => props.inventory.filter((i) => i.type === 'stan
  * прибивать к нижней полосе — она должна остаться там, где её нарисовал
  * конструктор. Легаси-позиции без геометрии по-прежнему раскладываются внизу.
  */
-function zoneGeometry(zone: InventoryItem): { x: number; y: number } | null {
+function zoneGeometry(zone: InventoryItem): { x: number; y: number; width: number; height: number } | null {
   const meta = zone.metadata_json
   if (!meta || typeof meta !== 'object') return null
   const raw = (meta as Record<string, unknown>).standing_zone
@@ -157,7 +165,11 @@ function zoneGeometry(zone: InventoryItem): { x: number; y: number } | null {
   const point = raw as Record<string, unknown>
   const x = Number(point.x)
   const y = Number(point.y)
-  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null
+  const width = Number(point.width)
+  const height = Number(point.height)
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(width) && Number.isFinite(height)
+    ? { x, y, width, height }
+    : null
 }
 
 const legacyDanceZones = computed(() => danceZones.value.filter((zone) => zoneGeometry(zone) === null))
@@ -403,12 +415,23 @@ const zoneBoxes = computed(() => {
     const geometry = zoneGeometry(zone)
     let box: DanceZoneBox
     if (geometry) {
-      const center = projectPoint(geometry.x, geometry.y, fit.value)
-      box = danceZoneBoxAt(text, center, {
+      // Прямоугольник зоны задан верхним левым углом и размерами. Старые
+      // снимки metadata без width/height сохраняют прежнюю привязку к центру.
+      const fromGeometry = danceZoneBoxFromGeometry(text, geometry, fit.value, {
         canvasWidth: SVG_W,
         canvasHeight: SVG_H,
         pad: PAD,
       })
+      if (fromGeometry !== null) {
+        box = fromGeometry
+      } else {
+        const center = projectPoint(geometry.x, geometry.y, fit.value)
+        box = danceZoneBoxAt(text, center, {
+          canvasWidth: SVG_W,
+          canvasHeight: SVG_H,
+          pad: PAD,
+        })
+      }
     } else {
       box = legacyBoxes[legacyIndex++]
     }
@@ -825,7 +848,7 @@ function isPickable(item: InventoryItem): boolean {
             <text :x="z.box.x + z.box.w / 2" :y="z.box.priceY" text-anchor="middle" fill="#596273" font-size="12">{{ z.text.price }}</text>
             <text :x="z.box.x + z.box.w / 2" :y="z.box.countY" text-anchor="middle" fill="#596273" font-size="12">{{ z.text.count }}</text>
             <text
-              v-if="pickerZoneId !== String(z.zone.id)"
+              v-if="z.box.h >= DANCE_ZONE_HINT_MIN_HEIGHT && pickerZoneId !== String(z.zone.id)"
               :x="z.box.x + z.box.w / 2" :y="z.box.hintY" text-anchor="middle"
               :fill="z.selected ? '#5B43C6' : '#667181'" font-size="11"
             >{{ z.text.hint }}</text>

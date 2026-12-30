@@ -16,6 +16,8 @@
  * Модуль чистый (никаких Vue/Konva), поэтому раскладка покрыта юнит-тестами.
  */
 
+import { projectPoint, type FittedViewport } from './seatViewport'
+
 /** Вертикальные смещения базовых линий строк от верхнего края рамки (px). */
 export const DANCE_LINE_Y = {
   title: 25,
@@ -40,6 +42,9 @@ export const DANCE_BOX_PAD_X = 18
 
 /** Минимальная ширина рамки (px) — чтобы короткая подпись не выглядела обрезанной. */
 export const DANCE_BOX_MIN_WIDTH = 150
+
+/** Ниже этой высоты подсказка «клик — выбрать билеты» не помещается и скрывается. */
+export const DANCE_ZONE_HINT_MIN_HEIGHT = DANCE_LINE_Y.hint + 4
 
 /**
  * Оценка ширины строки в пикселях.
@@ -142,6 +147,94 @@ export function danceZoneBoxAt(
   })
   const x = Math.max(sized.w / 2 + pad, Math.min(options.canvasWidth - sized.w / 2 - pad, center.x))
   return { ...sized, x: x - sized.w / 2 }
+}
+
+/**
+ * Рамка standing-зоны по ЕЁ ПРЯМОУГОЛЬНИКУ из схемы, а не по центру.
+ *
+ * В `metadata_json.standing_zone` x/y — верхний левый угол, а width/height —
+ * размеры зоны (те же поля, что у статичного объекта в редакторе). Раньше
+ * витрина читала только x/y и считала их центром, затем рисовала
+ * текстовую рамку 180×90: на «Вавилоне» она съезжала влево-вверх и накрывала
+ * столы 57–62 с их местами. Ширина/высота здесь обязательны: резерв для
+ * текста больше не двигает физическую зону.
+ */
+export interface DanceZoneRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/**
+ * Рамка из уже спроецированного прямоугольника. Размеры сохраняются, пока
+ * помещаются в холст; текст центрируется по этой рамке.
+ *
+ * Подсказка рисуется только при достаточной высоте (`DANCE_ZONE_HINT_MIN_HEIGHT`):
+ * у реальной зоны «Танцпол» высота ~78 px, и строка-подсказка уже не влезает.
+ */
+export function danceZoneBoxInRect(
+  text: DanceZoneText,
+  rect: DanceZoneRect,
+  options: { canvasWidth: number; canvasHeight: number; pad?: number },
+): DanceZoneBox {
+  const pad = options.pad ?? 12
+  const maxW = Math.max(1, options.canvasWidth - 2 * pad)
+  const maxH = Math.max(1, options.canvasHeight - 2 * pad)
+  const w = Math.min(Math.max(1, rect.w), maxW)
+  const h = Math.min(Math.max(1, rect.h), maxH)
+  const x = Math.min(Math.max(pad, rect.x), Math.max(pad, options.canvasWidth - pad - w))
+  const y = Math.min(Math.max(pad, rect.y), Math.max(pad, options.canvasHeight - pad - h))
+  const textWidth = Math.max(
+    estimateTextWidth(text.title, DANCE_FONT.title),
+    estimateTextWidth(text.price, DANCE_FONT.price),
+    estimateTextWidth(text.count, DANCE_FONT.count),
+    estimateTextWidth(text.hint, DANCE_FONT.hint),
+  )
+
+  return {
+    x,
+    y,
+    w,
+    h,
+    titleY: y + DANCE_LINE_Y.title,
+    priceY: y + DANCE_LINE_Y.price,
+    countY: y + DANCE_LINE_Y.count,
+    hintY: y + DANCE_LINE_Y.hint,
+    textWidth,
+  }
+}
+
+/** Геометрия standing-зоны из metadata_json (верхний левый угол + размеры). */
+export interface DanceZoneGeometry {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Спроецировать прямоугольник зоны тем же `fit`, что и места.
+ *
+ * Возвращает null, если ширина/высота не заданы (старые снимки metadata):
+ * тогда компонент сохраняет прежнее поведение по центру.
+ */
+export function danceZoneBoxFromGeometry(
+  text: DanceZoneText,
+  geometry: DanceZoneGeometry,
+  fit: FittedViewport,
+  options: { canvasWidth: number; canvasHeight: number; pad?: number },
+): DanceZoneBox | null {
+  if (geometry.width <= 0 || geometry.height <= 0) return null
+
+  const topLeft = projectPoint(geometry.x, geometry.y, fit)
+  const bottomRight = projectPoint(geometry.x + geometry.width, geometry.y + geometry.height, fit)
+
+  return danceZoneBoxInRect(
+    text,
+    { x: topLeft.x, y: topLeft.y, w: bottomRight.x - topLeft.x, h: bottomRight.y - topLeft.y },
+    options,
+  )
 }
 
 /**
