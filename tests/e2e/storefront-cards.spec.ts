@@ -435,6 +435,14 @@ test.describe('Карточки афиши / единый статус прод�
     await expect(buy).toHaveAttribute('data-action', 'buy')
     await expect(buy).toHaveAttribute('href', '/event/on-sale')
   })
+
+  test('[cards.link] карточка открывается по доступному имени «Открыть событие …»', async ({ page }) => {
+    await openCatalog(page, 390)
+    const cardLink = page.getByRole('link', { name: 'Открыть событие Faktor 2 (Фактор 2)', exact: true })
+    await expect(cardLink).toBeVisible()
+    await cardLink.click()
+    await expect(page).toHaveURL(/\/event\/on-sale$/)
+  })
 })
 
 test.describe('Карточки афиши / длинные названия и отсутствующая обложка', () => {

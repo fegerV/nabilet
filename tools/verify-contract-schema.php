@@ -55,6 +55,18 @@ $ddl = dirname(__DIR__) . '/nabilet_core_spec/migrations.sql';
  * @var array<string, array<string, string>> schema => [property => reason]
  */
 const ACCEPTED_DRIFT = [
+    // Effective sales status is computed per response from events.status,
+    // session status/window and live inventory; it is deliberately not a column
+    // (the same rule would otherwise be stored in two places and go stale after
+    // a cron tick). `sales_session_id` points at the session the status was
+    // resolved for — also derived. The camelCase aliases are the storefront
+    // contract repeated in the same response, not extra storage.
+    'Event' => [
+        'sales_status' => 'derived: resolved from event status, session status, sales window and inventory; no events column.',
+        'salesStatus' => 'camelCase alias of sales_status; no events column.',
+        'sales_session_id' => 'derived: the session the effective status was resolved for; no events column.',
+        'salesSessionId' => 'camelCase alias of sales_session_id; no events column.',
+    ],
     // Ticket.revoked_at and revoked_reason used to be listed here with the reason
     // "tickets has no revoked_at column". That was FALSE: both columns exist,
     // appended by ALTER TABLE in migration 010. The parser was reading only CREATE

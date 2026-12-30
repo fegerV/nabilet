@@ -133,6 +133,9 @@ describe('EventCard / афиша и информация', () => {
 
     expect(links.length).toBeGreaterThan(0)
     for (const link of links) expect(link.attributes('href')).toBe('/event/long-event')
+    expect(wrapper.find('.event-card__overlay').attributes('aria-label')).toBe(
+      `Открыть событие ${event().title}`,
+    )
     expect(wrapper.find('.event-card__cta').attributes('tabindex')).toBeUndefined()
     expect(wrapper.find('.event-card__favorite').attributes('aria-label')).toBe('Добавить в избранное')
     expect(wrapper.find('.event-card__favorite').attributes('aria-pressed')).toBe('false')
