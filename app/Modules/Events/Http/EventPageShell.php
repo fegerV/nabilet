@@ -109,6 +109,27 @@ final class EventPageShell
 
         $html = file_get_contents($indexFile);
 
+        // `<base href>` обязан стоять ДО ссылок на ассеты. Vite собирает их
+        // относительными (`./assets/index-*.js`), а страница события открывается
+        // по глубокому адресу `/event/:slug/:sessionPublicId`: без уже
+        // применённой базы браузер запрашивает `/event/:slug/:publicId/assets/...`
+        // и получает 404 — JS не выполняется, интерактивной схемы зала нет.
+        //
+        // Раньше тег был частью SEO-блока и вставлялся перед `</head>`, то есть
+        // после `module`-скрипта и стилей. Здесь повторяем тот же приём, что и
+        // корневая оболочка в `routes/web.php`: строго после открывающего
+        // `<head>`. Срабатывает только первое вхождение — закрывающий тег и
+        // упоминания в комментариях не затрагиваются.
+        $baseHref = isset($seo['base_href']) && is_string($seo['base_href']) && $seo['base_href'] !== ''
+            ? $seo['base_href']
+            : '/';
+        $html = preg_replace_callback(
+            '/<head>/i',
+            static fn (): string => '<head><base href="' . htmlspecialchars($baseHref, ENT_QUOTES) . '" />',
+            $html,
+            1
+        ) ?? $html;
+
         // Заменяем title/description на уникальные для события.
         //
         // Ограничение `1` — не оптимизация, а условие корректности. Замена по
@@ -136,10 +157,6 @@ final class EventPageShell
         );
 
         // canonical + og + JSON-LD — вставляем перед </head>.
-        // `<base href>`: многие страницы живут по пути вроде /event/:slug/seats —
-        // без неё относительные ./assets из dist/index.html резолвятся неверно.
-        // Значение приходит из запроса (`/` в корне, `/sub/` в подкаталоге);
-        // по умолчанию `/`, чтобы прямые вызовы render() в тестах не менялись.
         //
         // Плейсхолдеры вместо sprintf: строка со сборкой из восьми позиционных
         // `%s` уже один раз поехала (аргумент `og:image` мог стать `null` и
@@ -150,10 +167,7 @@ final class EventPageShell
         // верификации Яндекс/Google и региональные `geo.*`. Теги собираются
         // строкой-методом и подставляются в шаблон; пустое значение означает
         // «ничего не вставлять», чтобы не плодить пустые `<meta>` в HTML.
-        $baseHref = isset($seo['base_href']) && is_string($seo['base_href']) && $seo['base_href'] !== ''
-            ? $seo['base_href']
-            : '/';
-        $seoBlock = '<base href="' . htmlspecialchars($baseHref, ENT_QUOTES) . '" />' . strtr(
+        $seoBlock = strtr(
             '<link rel="canonical" href="{{canonical}}" />'
             . '<meta property="og:type" content="website" />'
             // `og:locale` отсутствовал (аудит P-18): соцсеть не могла выбрать

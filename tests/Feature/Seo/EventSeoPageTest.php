@@ -210,6 +210,42 @@ final class EventSeoPageTest extends TestCase
         $this->get('/event/'.$event['slug'].'/'.$event['publicId'])->assertStatus(200);
     }
 
+    /**
+     * `<base href>` стоит ДО относительных ассетов.
+     *
+     * Vite собирает скрипт и стили как `./assets/...`, а канонический адрес
+     * события — глубокий: `/event/:slug/:publicId`. Если тег базы окажется
+     * после `module`-скрипта (как было, когда он вставлялся вместе с SEO-блоком
+     * перед `</head>`), браузер запросит `/event/:slug/:publicId/assets/...`,
+     * получит 404 и не смонтирует витрину: останется только SEO-заглушка, а
+     * схемы зала и кнопки покупки не будет. Проверяем именно порядок, а не
+     * только наличие тега: наличие уже было и при сломанной странице.
+     */
+    public function test_the_base_href_precedes_relative_assets(): void
+    {
+        $event = $this->seedEvent();
+        config(['nabilet.storefront.shell_path' => base_path('tests/Fixtures/storefront-shell-assets.html')]);
+
+        $response = $this->get('/event/'.$event['slug'].'/'.$event['publicId']);
+
+        $response->assertOk();
+        $html = (string) $response->getContent();
+
+        $base = strpos($html, '<base href="/"');
+        $script = strpos($html, 'src="./assets/index-test.js"');
+        $style = strpos($html, 'href="./assets/index-test.css"');
+        $headEnd = strpos($html, '</head>');
+
+        self::assertNotFalse($base, 'в оболочке события нет <base href>');
+        self::assertNotFalse($script, 'в тестовой оболочке нет module-скрипта');
+        self::assertNotFalse($style, 'в тестовой оболочке нет ссылки на стили');
+        self::assertNotFalse($headEnd);
+        self::assertLessThan($script, $base, '<base href> должен идти до module-скрипта');
+        self::assertLessThan($style, $base, '<base href> должен идти до ссылки на стили');
+        self::assertLessThan($headEnd, $base, '<base href> должен остаться в <head>');
+        self::assertSame(1, substr_count($html, '<base '), 'в документе должен быть ровно один <base>');
+    }
+
     // ── P-01: архивация больше не равна удалению ────────────────────────────
 
     public function test_an_archived_event_stays_resolvable_and_is_noindexed(): void
