@@ -3431,6 +3431,27 @@ components:
         status:
           type: string
           enum: [draft, scheduled, published, completed, cancelled, archived]
+        sales_status:
+          type: string
+          enum: [on_sale, coming_soon, sold_out, sales_closed, cancelled, ended]
+          description: >-
+            Единый эффективный статус продаж для публичной карточки: учитывает
+            статус мероприятия и сеанса, окно продаж, остаток билетов и цену.
+            `on_sale` — единственное значение, при котором доступна покупка.
+        salesStatus:
+          type: string
+          enum: [on_sale, coming_soon, sold_out, sales_closed, cancelled, ended]
+          description: camelCase-алиас `sales_status` для витрины.
+        sales_session_id:
+          type: integer
+          nullable: true
+          description: >-
+            Сеанс, к которому относится `sales_status`; его дату показывает
+            карточка. `null` для статусов уровня мероприятия (отменено, завершено).
+        salesSessionId:
+          type: integer
+          nullable: true
+          description: camelCase-алиас `sales_session_id`.
         published_at: { type: string, format: date-time, nullable: true }
         robots:
           type: string

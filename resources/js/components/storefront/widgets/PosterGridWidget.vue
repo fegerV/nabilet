@@ -10,24 +10,33 @@
  * Карточка отвечает на вопрос «что, где, когда и почём» без перехода:
  * цена и дата видны сразу (первый экран — не каталог для чтения, а витрина).
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import EventCard from '@/components/storefront/EventCard.vue'
 import NEmptyState from '@/components/ui/NEmptyState.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { money, dateFull, time } from '@/lib/format'
-import { setting } from '@/lib/storefront'
+import { setting, type MobileLayout } from '@/lib/storefront'
 import type { StorefrontSection } from '@/lib/storefront'
+import {
+  STOREFRONT_PREVIEW_DEVICE,
+  type StorefrontPreviewDevice,
+} from '@/lib/storefrontPreview'
 
 const props = defineProps<{ section: StorefrontSection }>()
 
 const catalog = useCatalogStore()
 const route = useRoute()
 const router = useRouter()
+const previewDevice = inject<StorefrontPreviewDevice | null>(STOREFRONT_PREVIEW_DEVICE, null)
 
 const layout = computed(() => setting<'grid' | 'list'>(props.section.settings, 'layout', 'grid'))
 const columns = computed(() => setting<number>(props.section.settings, 'columns', 3))
 const limit = computed(() => setting<number>(props.section.settings, 'limit', 12))
+const mobileLayout = computed<MobileLayout>(() => {
+  const value = setting<string>(props.section.settings, 'mobileLayout', 'horizontal')
+  return value === 'vertical' || value === 'compact' ? value : 'horizontal'
+})
 const sort = computed(() => setting<'date' | 'price' | 'title'>(props.section.settings, 'sort', 'date'))
 const fixedCategory = computed(() => setting<string>(props.section.settings, 'category', ''))
 const showFilters = computed(() => setting<boolean>(props.section.settings, 'showFilters', true))
@@ -49,18 +58,6 @@ watch(fixedCategory, (value) => {
 })
 
 onMounted(() => catalog.load())
-
-/*
- * На телефоне афиша идёт в ДВЕ колонки. В одну колонку вертикальный постер
- * занимал весь экран: на 390px ширины карточка выходила ~585px высотой, и
- * вместо списка мероприятий человек видел одно. Две колонки — это ~180px на
- * постер, как в афишах Касса-Югры и Яндекс Афиши.
- */
-const GRID_COLS: Record<number, string> = {
-  2: 'grid-cols-2',
-  3: 'grid-cols-2 lg:grid-cols-3',
-  4: 'grid-cols-2 lg:grid-cols-3 xl:grid-cols-4',
-}
 
 const filtered = computed(() => {
   const q = String(route.query.q ?? '').toLowerCase()
@@ -142,9 +139,17 @@ function eventTimeZone(event: { timezone?: string | null; sessions?: Array<{ tim
     <!-- Сетка -->
     <div
       v-else-if="filtered.length && layout === 'grid'"
-      :class="['grid gap-4', GRID_COLS[columns] ?? GRID_COLS[3]]"
+      class="event-grid"
+      :class="previewDevice ? `event-grid--preview-${previewDevice}` : ''"
+      :data-columns="columns"
+      :data-mobile-layout="mobileLayout"
     >
-      <EventCard v-for="event in filtered" :key="event.id" :event="event" />
+      <EventCard
+        v-for="event in filtered"
+        :key="event.id"
+        :event="event"
+        :mobile-layout="mobileLayout"
+      />
     </div>
 
     <!-- Список: плотнее, удобнее для десятка событий одного формата -->
@@ -157,11 +162,8 @@ function eventTimeZone(event: { timezone?: string | null; sessions?: Array<{ tim
         >
           <span
             class="h-16 w-16 flex-none rounded-lg bg-cover bg-center"
-            :style="
-              event.poster
-                ? { backgroundImage: `url(${event.poster})` }
-                : { background: `linear-gradient(145deg, ${event.posterFrom ?? 'rgb(var(--brand-500))'} 0%, ${event.posterTo ?? 'rgb(var(--accent-500))'} 100%)` }
-            "
+            :class="event.poster ? '' : 'bg-surface-3'"
+            :style="event.poster ? { backgroundImage: `url(${event.poster})` } : undefined"
             aria-hidden="true"
           />
           <span class="min-w-0 flex-1">
@@ -192,3 +194,78 @@ function eventTimeZone(event: { timezone?: string | null; sessions?: Array<{ tim
     />
   </div>
 </template>
+
+<style scoped>
+/*
+ * Сетка афиши.
+ *
+ *   0–600 px      — одна колонка (по умолчанию горизонтальная карточка);
+ *                   настройка mobileLayout может включить вертикальную или 2×N;
+ *   601–1023 px   — две колонки;
+ *   от 1024 px    — 2, 3 или 4 колонки из конструктора.
+ *
+ * `minmax(0, 1fr)` обязателен: иначе длинное слово в названии распирает
+ * колонку и появляется горизонтальная прокрутка. Предпросмотр в конструкторе
+ * задаёт устройство классом: медиазапросы смотрят на окно админки, а не на
+ * рамку предпросмотра.
+ */
+.event-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 12px;
+  min-width: 0;
+}
+
+@media (min-width: 601px) {
+  .event-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .event-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .event-grid[data-columns='2'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .event-grid[data-columns='4'] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .event-grid[data-mobile-layout='compact'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+}
+
+.event-grid--preview-mobile {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.event-grid--preview-mobile[data-mobile-layout='compact'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.event-grid--preview-desktop {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.event-grid--preview-desktop[data-columns='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.event-grid--preview-desktop[data-columns='4'] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+</style>

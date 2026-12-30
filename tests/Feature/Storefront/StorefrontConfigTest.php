@@ -151,6 +151,33 @@ final class StorefrontConfigTest extends TestCase
         self::assertSame('violet', $config['theme']['preset']);
     }
 
+    public function test_mobile_layout_supports_exactly_three_presentations_and_defaults_to_horizontal(): void
+    {
+        foreach (['horizontal', 'vertical', 'compact'] as $layout) {
+            $section = $this->service()->normalize([
+                'sections' => [['type' => 'posters', 'settings' => ['mobileLayout' => $layout]]],
+            ])['sections'][0];
+
+            self::assertSame($layout, $section['settings']['mobileLayout']);
+        }
+
+        $default = $this->service()->normalize([
+            'sections' => [['type' => 'posters', 'settings' => []]],
+        ])['sections'][0];
+        self::assertSame('horizontal', $default['settings']['mobileLayout']);
+
+        $invalid = $this->service()->normalize([
+            'sections' => [['type' => 'posters', 'settings' => ['mobileLayout' => 'carousel']]],
+        ])['sections'][0];
+        self::assertSame('horizontal', $invalid['settings']['mobileLayout']);
+
+        // Старый сохранённый конфиг без поля получает дефолт при нормализации.
+        $legacy = $this->service()->normalize([
+            'sections' => [['type' => 'posters', 'settings' => ['layout' => 'grid', 'columns' => 3]]],
+        ])['sections'][0];
+        self::assertSame('horizontal', $legacy['settings']['mobileLayout']);
+    }
+
     public function test_unknown_keys_never_reach_the_output(): void
     {
         $config = $this->service()->normalize([
@@ -226,7 +253,7 @@ final class StorefrontConfigTest extends TestCase
         ])['sections'][0]['settings'];
 
         self::assertSame(
-            ['layout', 'columns', 'limit', 'sort', 'category', 'showFilters'],
+            ['layout', 'columns', 'mobileLayout', 'limit', 'sort', 'category', 'showFilters'],
             array_keys($settings),
             'набор полей виджета — контракт с фронтендом',
         );

@@ -108,6 +108,11 @@ const OPTIONS = {
     { value: '3', label: '3 колонки' },
     { value: '4', label: '4 колонки' },
   ],
+  mobileLayout: [
+    { value: 'horizontal', label: 'Горизонтальные карточки — по одной' },
+    { value: 'vertical', label: 'Вертикальные карточки — по одной' },
+    { value: 'compact', label: 'Компактная сетка — две в ряд' },
+  ],
   sort: [
     { value: 'date', label: 'По дате' },
     { value: 'price', label: 'По цене' },
@@ -198,6 +203,14 @@ const OPTIONS = {
             <NSelect :model-value="get('layout', 'grid')" label="Раскладка" :options="OPTIONS.layout" @update:model-value="set('layout', $event)" />
             <NSelect :model-value="String(get('columns', 3))" label="Колонок" :options="OPTIONS.columns" @update:model-value="setNumber('columns', $event, 2, 4, 3)" />
           </div>
+          <NSelect
+            v-if="get('layout', 'grid') === 'grid'"
+            :model-value="String(get('mobileLayout', 'horizontal'))"
+            label="Карточки на телефоне"
+            :options="OPTIONS.mobileLayout"
+            hint="До 600 px. На планшете — две колонки, на десктопе — колонки из настроек. Результат сразу виден во вкладке «Предпросмотр»."
+            @update:model-value="set('mobileLayout', $event)"
+          />
           <div class="grid gap-3 sm:grid-cols-2">
             <NInput :model-value="String(get('limit', 12))" label="Сколько событий" type="number" min="1" max="60" @update:model-value="setNumber('limit', $event, 1, 60, 12)" />
             <NSelect :model-value="get('sort', 'date')" label="Сортировка" :options="OPTIONS.sort" @update:model-value="set('sort', $event)" />

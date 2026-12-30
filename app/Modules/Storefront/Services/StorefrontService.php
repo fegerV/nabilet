@@ -148,6 +148,7 @@ final class StorefrontService
                 $this->defaultSection('posters', [
                     'layout' => 'grid',
                     'columns' => 3,
+                    'mobileLayout' => 'horizontal',
                     'limit' => 12,
                     'sort' => 'date',
                     'category' => '',
@@ -488,6 +489,7 @@ final class StorefrontService
             'posters' => [
                 'layout' => $this->enum($input['layout'] ?? null, ['grid', 'list'], 'grid'),
                 'columns' => $this->intBetween($input['columns'] ?? null, 2, 4, 3),
+                'mobileLayout' => $this->enum($input['mobileLayout'] ?? null, ['horizontal', 'vertical', 'compact'], 'horizontal'),
                 'limit' => $this->intBetween($input['limit'] ?? null, 1, 60, 12),
                 'sort' => $this->enum($input['sort'] ?? null, ['date', 'price', 'title'], 'date'),
                 'category' => $this->text($input['category'] ?? null, 60, ''),

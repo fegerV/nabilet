@@ -112,7 +112,16 @@ describe('AdminStorefrontPage / defaults', () => {
     await mountPage()
     const store = useStorefrontStore()
     expect(store.config.sections[0].settings.columns).toBe(3)
+    expect(store.config.sections[0].settings.mobileLayout).toBe('horizontal')
     expect(store.config.sections[0].settings.limit).toBe(12)
+  })
+
+  it('у афиши есть настройка мобильного представления с горизонтальным дефолтом', async () => {
+    const wrapper = await mountPage()
+    expect(wrapper.text()).toContain('Карточки на телефоне')
+    // Три варианта из ТЗ: горизонтальные, вертикальные и компактная сетка 2×N.
+    expect(defaultConfig().sections[0].settings.mobileLayout).toBe('horizontal')
+    wrapper.unmount()
   })
 })
 
@@ -174,6 +183,18 @@ describe('AdminStorefrontPage / предпросмотр и сохранение
     expect(text).toContain('Моя витрина')
     expect(text).toContain('Копирайт X')
     expect(text).toContain('Так витрину увидит покупатель')
+  })
+
+  it('предпросмотр показывает мобильную и десктопную версии одновременно', async () => {
+    const wrapper = await mountPage()
+    await paletteButton(wrapper, 'Предпросмотр').trigger('click')
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('Мобильная версия')
+    expect(text).toContain('Десктопная версия')
+    expect(wrapper.findAll('[data-preview-mode]')).toHaveLength(2)
+    wrapper.unmount()
   })
 
   it('предупреждения нормализации видны сразу после сохранения', async () => {

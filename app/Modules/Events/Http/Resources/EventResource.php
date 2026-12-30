@@ -6,7 +6,9 @@ namespace Nabilet\Modules\Events\Http\Resources;
 
 use Nabilet\Modules\Inventory\StateMachines\InventoryItemStateMachine;
 use Nabilet\Modules\Events\Models\Event;
-use Nabilet\Modules\Events\Services\EventSalesService;
+use Nabilet\Modules\Events\Domain\EventSalesFacts;
+use Nabilet\Modules\Events\Domain\EventSalesStatusResolver;
+use Nabilet\Modules\Events\Domain\SessionSalesFacts;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -21,6 +23,28 @@ class EventResource extends JsonResource
         /** @var Event $this */
         $venue = $this->sessions
             ?->first(fn ($s) => $s->venue !== null)?->venue;
+
+        $now = now();
+        $salesResolver = new EventSalesStatusResolver();
+        $eventSalesFacts = new EventSalesFacts(
+            status: (string) $this->status,
+            minPriceAmount: $this->min_price_amount !== null ? (int) $this->min_price_amount : null,
+        );
+
+        // Факты сеансов строим один раз: из них же считается `sales_open`
+        // каждого сеанса и итоговый `sales_status`. Так дата и статус на
+        // карточке всегда относятся к одному и тому же сеансу.
+        $sessionSalesFacts = [];
+        $sessionSalesFactsById = [];
+        if ($this->resource->relationLoaded('sessions')) {
+            foreach ($this->sessions as $session) {
+                $facts = self::sessionSalesFacts($session);
+                $sessionSalesFacts[] = $facts;
+                $sessionSalesFactsById[(int) $session->id] = $facts;
+            }
+        }
+
+        $salesStatus = $salesResolver->resolve($eventSalesFacts, $sessionSalesFacts, $now);
 
         return [
             'id' => $this->id,
@@ -43,6 +67,16 @@ class EventResource extends JsonResource
             'description' => $this->description,
             'short_description' => $this->short_description,
             'status' => $this->status,
+            // Единый эффективный статус продаж для публичной карточки. Считает
+            // его доменный резолвер по тем же фактам, что и `sales_open`:
+            // фронт показывает только это значение и не выводит второй статус
+            // события. `sales_session_id` — сеанс, к которому относится статус
+            // (его дату показывает карточка); для статусов уровня мероприятия
+            // он `null`.
+            'sales_status' => $salesStatus->status,
+            'salesStatus' => $salesStatus->status,
+            'sales_session_id' => $salesStatus->sessionId,
+            'salesSessionId' => $salesStatus->sessionId,
             'published_at' => $this->published_at?->toIso8601String(),
             'age_limit' => $this->age_limit,
             'duration_minutes' => $this->duration_minutes,
@@ -71,43 +105,49 @@ class EventResource extends JsonResource
             'price_from_minor' => $this->min_price_amount ?? null,
             'priceFromMinor' => $this->min_price_amount ?? null,
             'sessions' => $this->whenLoaded('sessions', fn() => $this->sessions
-                ->map(fn ($s) => [
-                    'id' => $s->id,
-                    'starts_at' => $s->starts_at?->toIso8601String(),
-                    'startsAt' => $s->starts_at?->toIso8601String(),
-                    'hall' => $s->hall?->name,
-                    // Аудит 1.2: каталог приносит `available_seats_count`
-                    // (один COUNT на страницу), а не весь инвентарь сеанса.
-                    // Фолбэк на коллекцию — для путей, где связь загружена,
-                    // но агрегат не считался (админские сценарии).
-                    'available_seats' => $s->available_seats_count
-                        ?? $s->inventoryItems
-                            ->filter(fn ($i) => ($i->available_quantity ?? 0) > 0
-                                && ($i->status === InventoryItemStateMachine::AVAILABLE
-                                    || ($i->type === 'standing' && ! in_array($i->status, [InventoryItemStateMachine::DISABLED, InventoryItemStateMachine::BLOCKED], true))))
-                            ->sum(fn ($i) => (int) ($i->available_quantity ?? 0)),
-                    'availableSeats' => $s->available_seats_count
-                        ?? $s->inventoryItems
-                            ->filter(fn ($i) => ($i->available_quantity ?? 0) > 0
-                                && ($i->status === InventoryItemStateMachine::AVAILABLE
-                                    || ($i->type === 'standing' && ! in_array($i->status, [InventoryItemStateMachine::DISABLED, InventoryItemStateMachine::BLOCKED], true))))
-                            ->sum(fn ($i) => (int) ($i->available_quantity ?? 0)),
-                    'total_seats' => $s->total_seats_count ?? $s->inventoryItems
-                        ->whereNotIn('status', [InventoryItemStateMachine::BLOCKED, InventoryItemStateMachine::DISABLED])
-                        ->sum(fn ($i) => (int) ($i->capacity ?? 0)),
-                    'totalSeats' => $s->total_seats_count ?? $s->inventoryItems
-                        ->whereNotIn('status', [InventoryItemStateMachine::BLOCKED, InventoryItemStateMachine::DISABLED])
-                        ->sum(fn ($i) => (int) ($i->capacity ?? 0)),
-                    'held_seats' => $s->held_seats_count ?? 0,
-                    'heldSeats' => $s->held_seats_count ?? 0,
-                    'sold_seats' => $s->sold_seats_count ?? 0,
-                    'soldSeats' => $s->sold_seats_count ?? 0,
-                    'status' => $s->status,
-                    // Серверный признак доступности продаж: учитывает статус
-                    // мероприятия, статус сеанса, окно продаж, цену и остаток.
-                    'sales_open' => self::isSessionSalesOpen($this->resource, $s),
-                    'salesOpen' => self::isSessionSalesOpen($this->resource, $s),
-                ])
+                ->map(function ($s) use ($salesResolver, $eventSalesFacts, $sessionSalesFactsById, $now) {
+                    $facts = $sessionSalesFactsById[(int) $s->id] ?? self::sessionSalesFacts($s);
+                    $salesOpen = $salesResolver->isSessionSalesOpen($eventSalesFacts, $facts, $now);
+
+                    return [
+                        'id' => $s->id,
+                        'starts_at' => $s->starts_at?->toIso8601String(),
+                        'startsAt' => $s->starts_at?->toIso8601String(),
+                        'hall' => $s->hall?->name,
+                        // Аудит 1.2: каталог приносит `available_seats_count`
+                        // (один COUNT на страницу), а не весь инвентарь сеанса.
+                        // Фолбэк на коллекцию — для путей, где связь загружена,
+                        // но агрегат не считался (админские сценарии).
+                        'available_seats' => $s->available_seats_count
+                            ?? $s->inventoryItems
+                                ->filter(fn ($i) => ($i->available_quantity ?? 0) > 0
+                                    && ($i->status === InventoryItemStateMachine::AVAILABLE
+                                        || ($i->type === 'standing' && ! in_array($i->status, [InventoryItemStateMachine::DISABLED, InventoryItemStateMachine::BLOCKED], true))))
+                                ->sum(fn ($i) => (int) ($i->available_quantity ?? 0)),
+                        'availableSeats' => $s->available_seats_count
+                            ?? $s->inventoryItems
+                                ->filter(fn ($i) => ($i->available_quantity ?? 0) > 0
+                                    && ($i->status === InventoryItemStateMachine::AVAILABLE
+                                        || ($i->type === 'standing' && ! in_array($i->status, [InventoryItemStateMachine::DISABLED, InventoryItemStateMachine::BLOCKED], true))))
+                                ->sum(fn ($i) => (int) ($i->available_quantity ?? 0)),
+                        'total_seats' => $s->total_seats_count ?? $s->inventoryItems
+                            ->whereNotIn('status', [InventoryItemStateMachine::BLOCKED, InventoryItemStateMachine::DISABLED])
+                            ->sum(fn ($i) => (int) ($i->capacity ?? 0)),
+                        'totalSeats' => $s->total_seats_count ?? $s->inventoryItems
+                            ->whereNotIn('status', [InventoryItemStateMachine::BLOCKED, InventoryItemStateMachine::DISABLED])
+                            ->sum(fn ($i) => (int) ($i->capacity ?? 0)),
+                        'held_seats' => $s->held_seats_count ?? 0,
+                        'heldSeats' => $s->held_seats_count ?? 0,
+                        'sold_seats' => $s->sold_seats_count ?? 0,
+                        'soldSeats' => $s->sold_seats_count ?? 0,
+                        'status' => $s->status,
+                        // Серверный признак доступности продаж: учитывает статус
+                        // мероприятия, статус сеанса, окно продаж, цену и остаток.
+                        // Считается тем же резолвером, что и `sales_status`.
+                        'sales_open' => $salesOpen,
+                        'salesOpen' => $salesOpen,
+                    ];
+                })
                 ->toArray()),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
@@ -115,40 +155,36 @@ class EventResource extends JsonResource
     }
 
     /**
-     * Серверный признак доступности продаж для одного сеанса.
+     * Факты сеанса для доменного резолвера.
      *
-     * Статус мероприятия должен допускать продажи, сеанс должен быть
-     * продаваемым по своему статусу и окну, а в наличии — хотя бы одно место
-     * с положительной ценой. `available_seats_count` уже посчитан агрегатом
-     * репозитория; если его нет (админские пути), считаем по загруженной
-     * коллекции инвентаря.
+     * Ничего не запрашивает сверх того, что ресурс читал и раньше: если
+     * агрегата `available_seats_count` нет (админские пути), фолбэк идёт по
+     * уже нужной для `available_seats` коллекции `inventoryItems`. На витрине
+     * агрегат всегда гидратирован репозиторием, поэтому инвентарь не
+     * загружается.
      */
-    private static function isSessionSalesOpen(\Nabilet\Modules\Events\Models\Event $event, \Nabilet\Modules\Sessions\Models\Session $session): bool
+    private static function sessionSalesFacts(\Nabilet\Modules\Sessions\Models\Session $session): SessionSalesFacts
     {
-        if (! in_array((string) $event->status, EventSalesService::ALLOWED_EVENT_STATUSES, true)) {
-            return false;
+        $inventoryItems = [];
+        if ($session->available_seats_count === null) {
+            $inventoryItems = $session->inventoryItems
+                ->map(static fn ($item): array => [
+                    'available_quantity' => (int) ($item->available_quantity ?? 0),
+                    'price_amount' => (int) ($item->price_amount ?? 0),
+                ])
+                ->all();
         }
 
-        if (! $session->isSellableAt()) {
-            return false;
-        }
-
-        $availableSeats = $session->available_seats_count ?? null;
-        if ($availableSeats === null) {
-            $availableSeats = $session->inventoryItems
-                ->filter(fn ($item) => (int) ($item->available_quantity ?? 0) > 0
-                    && (int) ($item->price_amount ?? 0) > 0)
-                ->sum(fn ($item) => (int) ($item->available_quantity ?? 0));
-        }
-        if ((int) $availableSeats <= 0) {
-            return false;
-        }
-
-        $minPrice = $event->min_price_amount ?? null;
-        if ($minPrice !== null && (int) $minPrice <= 0) {
-            return false;
-        }
-
-        return true;
+        return new SessionSalesFacts(
+            id: (int) $session->id,
+            status: (string) $session->status,
+            startsAt: $session->starts_at,
+            salesStartAt: $session->sales_start_at,
+            salesEndAt: $session->sales_end_at,
+            availableSeatsCount: $session->available_seats_count !== null
+                ? (int) $session->available_seats_count
+                : null,
+            inventoryItems: $inventoryItems,
+        );
     }
 }

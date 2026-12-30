@@ -31,12 +31,15 @@ use Nabilet\Modules\Venues\Models\HallSchemaVersion;
  */
 class EventSalesService
 {
-    /** Статусы мероприятия, при которых продажи допустимы. */
-    public const ALLOWED_EVENT_STATUSES = [
-        EventStatus::DRAFT,
-        EventStatus::SCHEDULED,
-        EventStatus::PUBLISHED,
-    ];
+    /**
+     * Статусы мероприятия, при которых продажи допустимы.
+     *
+     * Список живёт в домене (`EventStatus::SALES_ALLOWED`): тот же массив
+     * использует `EventSalesStatusResolver`, и две копии разошлись бы при
+     * первой правке. Имя и форма константы сохранены для существующих
+     * потребителей.
+     */
+    public const ALLOWED_EVENT_STATUSES = EventStatus::SALES_ALLOWED;
 
     /** Статусы сеанса, которые запуск продаж может перевести в работу. */
     private const OPENABLE_IMMEDIATE = [

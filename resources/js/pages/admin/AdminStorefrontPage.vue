@@ -19,8 +19,7 @@ import NSegmented from '@/components/ui/NSegmented.vue'
 import NCheckbox from '@/components/ui/NCheckbox.vue'
 import MediaPickerField from '@/components/admin/MediaPickerField.vue'
 import SectionInspector from '@/components/admin/SectionInspector.vue'
-import SectionShell from '@/components/storefront/widgets/SectionShell.vue'
-import { isFlushWidget, widgetComponent } from '@/components/storefront/widgets/index'
+import StorefrontPreviewPane from '@/components/admin/StorefrontPreviewPane.vue'
 import { useStorefrontStore } from '@/stores/storefront'
 import { useUiStore } from '@/stores/ui'
 import { useCatalogStore } from '@/stores/catalog'
@@ -301,8 +300,6 @@ function discard(): void {
   ui.notify('neutral', 'Изменения отменены')
 }
 
-/** Режим темы для предпросмотра: не трогаем глобальную тему админки. */
-const previewModeClass = computed(() => previewMode.value === 'dark' ? 'dark' : '')
 </script>
 
 <template>
@@ -743,77 +740,35 @@ const previewModeClass = computed(() => previewMode.value === 'dark' ? 'dark' : 
     <!-- ── Предпросмотр ───────────────────────────────────────────────── -->
     <div v-else class="mt-5">
       <div class="surface-card overflow-hidden">
-        <div class="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
-          <p class="text-sm text-muted">Так витрину увидит покупатель</p>
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <div class="min-w-0">
+            <p class="text-sm font-medium text-content">Так витрину увидит покупатель</p>
+            <p class="mt-0.5 text-xs text-subtle">Мобильная и десктопная версии обновляются сразу при изменении черновика.</p>
+          </div>
           <div class="flex items-center gap-2">
             <NButton variant="ghost" size="sm" @click="tab = 'sections'">К секциям</NButton>
             <NButton variant="primary" size="sm" :loading="saving" :disabled="!dirty" @click="save">Сохранить</NButton>
           </div>
         </div>
 
-        <!-- Внутри — настоящие виджеты витрины с кистями черновика, плюс
-             шапка/подвал: иначе вкладка «Предпросмотр» показывала только
-             секции и обещала «как увидит покупатель», хотя покупатель ещё
-             видит брендинг, меню и копирайт. -->
-        <div
-          :style="previewVars"
-          :data-preview-surface="draft.theme.surface"
-          :data-preview-mode="previewMode"
-          :class="[previewModeClass, 'max-h-[75vh] overflow-y-auto bg-canvas']"
-        >
-          <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
-            <span class="flex min-w-0 items-center gap-2.5">
-              <img
-                v-if="draft.branding.logoUrl"
-                :src="draft.branding.logoUrl"
-                :alt="draft.branding.name"
-                class="h-8 w-auto max-w-24 object-contain"
-              />
-              <span v-else class="grid h-8 w-8 place-items-center rounded-lg bg-brand-gradient text-sm font-bold text-brand-on">
-                {{ draft.branding.logoMark || draft.branding.name.slice(0, 1) }}
-              </span>
-              <span class="min-w-0">
-                <span class="block truncate text-sm font-bold text-content">{{ draft.branding.name }}</span>
-                <span class="block truncate text-2xs text-subtle">{{ draft.branding.tagline }}</span>
-              </span>
-            </span>
-            <span class="hidden flex-wrap gap-3 text-xs text-muted sm:flex">
-              <span v-for="(item, index) in draft.header.nav" :key="index">{{ item.label }}</span>
-            </span>
-            <span class="flex gap-2 text-xs text-subtle">
-              <span v-if="draft.header.showSearch">⌕</span>
-              <span v-if="draft.header.showCart">◯ Корзина</span>
-              <span v-if="draft.header.showThemeToggle">☾</span>
-            </span>
-          </header>
-
-          <template v-for="section in draft.sections.filter((s) => s.visible)" :key="section.id">
-            <SectionShell
-              v-if="widgetComponent(section.type)"
-              :title="section.title"
-              :subtitle="section.subtitle"
-              :flush="isFlushWidget(section.type)"
-            >
-              <component :is="widgetComponent(section.type)" :section="section" />
-            </SectionShell>
-          </template>
-          <p v-if="!draft.sections.filter((s) => s.visible).length" class="py-16 text-center text-sm text-subtle">
-            Все секции скрыты — витрина пустая.
-          </p>
-
-          <footer class="border-t border-line px-4 py-5 text-xs text-subtle">
-            <div class="mb-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div v-for="(column, index) in draft.footer.columns" :key="index">
-                <p class="mb-2 text-sm font-semibold text-content">{{ column.title }}</p>
-                <p v-for="(link, linkIndex) in column.links" :key="linkIndex" class="mt-1">{{ link.label }}</p>
-              </div>
-            </div>
-            <p>{{ draft.footer.text }}</p>
-            <p class="mt-2 flex flex-wrap gap-3">
-              <span v-for="(link, index) in draft.footer.links" :key="index">{{ link.label }}</span>
-              <span v-for="(link, index) in draft.footer.social" :key="`s${index}`" class="text-brand-500">{{ link.label }}</span>
-            </p>
-          </footer>
+        <!-- Два настоящих экрана с кистями черновика: телефон и компьютер.
+             Устройство задаётся явно, поэтому карточки не зависят от ширины
+             окна админки. -->
+        <div class="grid gap-4 p-4 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
+          <StorefrontPreviewPane
+            device="mobile"
+            label="Мобильная версия"
+            :config="draft"
+            :preview-vars="previewVars"
+            :preview-mode="previewMode"
+          />
+          <StorefrontPreviewPane
+            device="desktop"
+            label="Десктопная версия"
+            :config="draft"
+            :preview-vars="previewVars"
+            :preview-mode="previewMode"
+          />
         </div>
       </div>
     </div>

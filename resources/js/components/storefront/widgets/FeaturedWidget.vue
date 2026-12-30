@@ -2,22 +2,25 @@
 /**
  * Подборка: карусель или сетка выбранных событий.
  *
- * Два источника: «ближайшие» (события, у которых сеанс ещё впереди) или
- * «вручную» (список slug/id из конструктора). Ручной нужен, когда у площадки
- * есть премьера, которую надо держать на первом экране независимо от даты.
+ * Использует ту же карточку `EventCard`, что и афиша: статус продаж, цена,
+ * возраст и избранное не могут разойтись между виджетами. На телефоне слайды
+ * карусели занимают всю доступную ширину — горизонтальная карточка не сжимается
+ * до нечитаемой; в сетке на телефоне одна колонка, на планшете две, на десктопе три.
  */
-import { computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, inject, onMounted } from 'vue'
 import EventCard from '@/components/storefront/EventCard.vue'
 import { useCatalogStore } from '@/stores/catalog'
-import { money, dateFull, time } from '@/lib/format'
 import { setting } from '@/lib/storefront'
 import type { StorefrontSection } from '@/lib/storefront'
+import {
+  STOREFRONT_PREVIEW_DEVICE,
+  type StorefrontPreviewDevice,
+} from '@/lib/storefrontPreview'
 
 const props = defineProps<{ section: StorefrontSection }>()
 
 const catalog = useCatalogStore()
-const router = useRouter()
+const previewDevice = inject<StorefrontPreviewDevice | null>(STOREFRONT_PREVIEW_DEVICE, null)
 
 const source = computed(() => setting<'upcoming' | 'manual'>(props.section.settings, 'source', 'upcoming'))
 const limit = computed(() => setting<number>(props.section.settings, 'limit', 6))
@@ -34,10 +37,6 @@ const items = computed(() => {
   }
   return catalog.upcoming.slice(0, limit.value)
 })
-
-function open(slug: string | undefined, id: string): void {
-  router.push(`/event/${slug || id}`)
-}
 </script>
 
 <template>
@@ -48,51 +47,79 @@ function open(slug: string | undefined, id: string): void {
       Нет событий для подборки. Опубликуйте мероприятие или выберите их вручную в конструкторе.
     </div>
 
-    <!-- Карусель: скролл со snap. Стрелки не нужны — на мобильном жест есть,
-         на десктопе скролл колесом работает так же. -->
+    <!-- Карусель: на телефоне один слайд во всю ширину, на планшете два, на десктопе три. -->
     <div
       v-else-if="layout === 'carousel'"
-      class="-mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-2 no-scrollbar sm:-mx-6 sm:px-6"
+      class="featured-carousel -mx-4 flex snap-x snap-mandatory gap-4 overflow-x-auto px-4 pb-2 no-scrollbar sm:-mx-6 sm:px-6"
     >
       <div
         v-for="event in items"
         :key="event.id"
-        class="w-[78%] flex-none snap-start sm:w-[46%] lg:w-[31%]"
+        class="featured-slide flex-none snap-start"
+        :class="previewDevice === 'mobile' ? 'featured-slide--full' : ''"
       >
         <EventCard :event="event" />
       </div>
     </div>
 
-    <div v-else class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      <button
-        v-for="event in items"
-        :key="event.id"
-        type="button"
-        class="group overflow-hidden rounded-xl border border-line bg-surface text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-brand-500/40 hover:shadow-md"
-        @click="open(event.slug, event.id)"
-      >
-        <span
-          class="block aspect-[16/9] bg-cover bg-center"
-          :style="
-            event.poster
-              ? { backgroundImage: `url(${event.poster})` }
-              : { background: `linear-gradient(145deg, ${event.posterFrom ?? 'rgb(var(--brand-500))'} 0%, ${event.posterTo ?? 'rgb(var(--accent-500))'} 100%)` }
-          "
-          aria-hidden="true"
-        />
-        <span class="block p-3.5">
-          <span class="block truncate text-sm font-semibold text-content">{{ event.title }}</span>
-          <span class="mt-1 block text-xs text-muted">
-            <template v-if="event.sessions?.length">
-              {{ dateFull(event.sessions[0]?.startsAt ?? event.sessions[0]?.starts_at ?? '', event.timezone ?? event.sessions[0]?.timezone ?? undefined) }} ·
-              {{ time(event.sessions[0]?.startsAt ?? event.sessions[0]?.starts_at ?? '', event.timezone ?? event.sessions[0]?.timezone ?? undefined) }}
-            </template>
-          </span>
-          <span class="mt-2 block text-sm font-semibold tabular-nums text-content">
-            от {{ money(catalog.priceFrom(event)) }}
-          </span>
-        </span>
-      </button>
+    <div
+      v-else
+      class="featured-grid"
+      :class="previewDevice ? `featured-grid--preview-${previewDevice}` : ''"
+    >
+      <EventCard v-for="event in items" :key="event.id" :event="event" />
     </div>
   </div>
 </template>
+
+<style scoped>
+.featured-slide {
+  width: 86%;
+}
+
+@media (min-width: 601px) {
+  .featured-slide {
+    width: 46%;
+  }
+}
+
+@media (min-width: 1024px) {
+  .featured-slide {
+    width: 31%;
+  }
+}
+
+.featured-slide.featured-slide--full {
+  width: 100%;
+}
+
+.featured-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 12px;
+}
+
+@media (min-width: 601px) {
+  .featured-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .featured-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+}
+
+.featured-grid--preview-mobile {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.featured-grid--preview-desktop {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+</style>

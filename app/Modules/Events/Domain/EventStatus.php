@@ -44,6 +44,22 @@ final class EventStatus
     public const ARCHIVED = 'archived';
 
     /**
+     * Статусы мероприятия, при которых продажи допустимы.
+     *
+     * ЕДИНЫЙ ИСТОЧНИК для `EventSalesService::ALLOWED_EVENT_STATUSES` и
+     * эффективного статуса продаж (`EventSalesStatusResolver`): домен не должен
+     * зависеть от сервиса, чтобы правило проверялось без фреймворка, а два
+     * списка не разъехались.
+     *
+     * @var array<int, string>
+     */
+    public const SALES_ALLOWED = [
+        self::DRAFT,
+        self::SCHEDULED,
+        self::PUBLISHED,
+    ];
+
+    /**
      * All valid status values.
      *
      * @return array<int, string>

@@ -19,6 +19,9 @@ export type SectionType =
   | 'stats'
   | 'subscribe'
 
+/** Представление карточек афиши на телефоне (до 600 px). */
+export type MobileLayout = 'horizontal' | 'vertical' | 'compact'
+
 export interface ThemeConfig {
   preset: string
   brand: string
@@ -161,7 +164,15 @@ export function defaultSettings(type: SectionType): Record<string, unknown> {
         showSearch: true,
       }
     case 'posters':
-      return { layout: 'grid', columns: 3, limit: 12, sort: 'date', category: '', showFilters: true }
+      return {
+        layout: 'grid',
+        columns: 3,
+        mobileLayout: 'horizontal',
+        limit: 12,
+        sort: 'date',
+        category: '',
+        showFilters: true,
+      }
     case 'featured':
       return { source: 'upcoming', limit: 6, layout: 'carousel', ids: [] }
     case 'categories':

@@ -84,6 +84,9 @@ export type CheckinResult =
 /** Тональность статуса — не украшение, а соглашение: одинаковые статусы выглядят одинаково. */
 export type Tone = 'neutral' | 'brand' | 'accent' | 'sun' | 'mint' | 'rose' | 'sky'
 
+/** Эффективный статус продаж для карточки. Рассчитывается на бэкенде. */
+export type SalesStatus = 'on_sale' | 'coming_soon' | 'sold_out' | 'sales_closed' | 'cancelled' | 'ended'
+
 export interface EventCard {
   id: string
   /**
@@ -106,9 +109,21 @@ export interface EventCard {
   posterAccent?: string
   poster?: string
   cover?: string
+  /** Возрастная маркировка (`events.age_limit`): 0, 6, 12, 16, 18… */
+  age_limit?: number | string | null
   priceFromMinor?: number
   price_from_minor?: number
   status: EventStatus
+  /**
+   * Единый эффективный статус продаж с бэкенда (`EventResource`).
+   * Учитывает статус события и сеанса, окно продаж, остаток и цену.
+   * Карточка показывает только его и не выводит второй статус события.
+   */
+  sales_status?: SalesStatus
+  salesStatus?: SalesStatus
+  /** Сеанс, к которому относится `sales_status` — его дату и показывает карточка. */
+  sales_session_id?: string | number | null
+  salesSessionId?: string | number | null
   /** IANA-пояс мероприятия: контекст показа местного времени (wall-clock). */
   timezone?: string | null
   sessionsCount?: number

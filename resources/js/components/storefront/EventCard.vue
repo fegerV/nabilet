@@ -1,110 +1,105 @@
 <script setup lang="ts">
 /**
- * Карточка события.
+ * Карточка мероприятия публичной витрины.
  *
- * Постер организован так, чтобы карточка читалась даже без изображения:
- * градиент, крупный заголовок, цена и статус. Когда организатор загрузит
- * постер, он ложится под тот же текст — вёрстка от этого не ломается.
+ * Две раскладки:
+ *   • до 600 px — горизонтальная: афиша 2:3 слева, информация и действие справа;
+ *     организатор может переключить её на вертикальную или компактную сетку 2×N;
+ *   • от 601 px — крупная афиша сверху, информация снизу; в ряду карточки одной
+ *     высоты, цена и кнопка всегда стоят на одном месте.
+ *
+ * Афиша — главный визуальный элемент. Дата, цена, статус и избранное вынесены
+ * с изображения в информационную часть: они не перекрывают лица и логотипы на
+ * постере и остаются читаемыми на светлых и тёмных афишах. Статус — ровно один,
+ * из `lib/eventSales` (серверный `sales_status`), без второй плашки события.
  */
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import NBadge from '@/components/ui/NBadge.vue'
-import NStatusBadge from '@/components/ui/NStatusBadge.vue'
-import { money, dateFull, time } from '@/lib/format'
+import { dateFull, money, time } from '@/lib/format'
 import { isCustomerSession } from '@/lib/customer'
 import { useLoyaltyStore } from '@/stores/loyalty'
+import {
+  salesPresentation,
+  salesSession,
+  sessionStartsAt,
+} from '@/lib/eventSales'
+import {
+  STOREFRONT_PREVIEW_DEVICE,
+  type StorefrontPreviewDevice,
+} from '@/lib/storefrontPreview'
 import type { EventCard as EventCardType } from '@/lib/types'
+import type { MobileLayout } from '@/lib/storefront'
 
-const props = defineProps<{ event: EventCardType }>()
+const props = withDefaults(
+  defineProps<{
+    event: EventCardType
+    /** Представление на телефоне (≤ 600 px). На планшете и десктопе не влияет. */
+    mobileLayout?: MobileLayout
+  }>(),
+  { mobileLayout: 'horizontal' },
+)
+
 const router = useRouter()
 const route = useRoute()
 const loyalty = useLoyaltyStore()
+const previewDevice = inject<StorefrontPreviewDevice | null>(STOREFRONT_PREVIEW_DEVICE, null)
 
-const nextSession = computed(() => props.event.sessions?.[0])
+const presentation = computed(() => salesPresentation(props.event))
 
-/**
- * Минимальная цена билета в копейках или `null`, если цена неизвестна.
- *
- * Ровно `null`, а не 0: нуль на витрине означает «бесплатно», и покупатель
- * имеет право прийти на бесплатный концерт. Неизвестная цена — другой случай,
- * и путать их нельзя.
- */
+/** Сеанс, по которому сервер посчитал статус: его дату и показываем. */
+const nextSession = computed(() => salesSession(props.event))
+
+const eventUrl = computed(() => `/event/${props.event.slug || props.event.id}`)
+
+const posterSrc = computed(() => {
+  const source = props.event.poster ?? ''
+  return source.trim()
+})
+
 const priceFromMinor = computed<number | null>(() => {
   const raw = props.event.price_from_minor ?? props.event.priceFromMinor
   return typeof raw === 'number' && raw >= 0 ? raw : null
 })
 
 /**
- * «Нет мест» — по реальному признаку, а не по `status`.
- *
- * Здесь стояло `props.event.status === 'sold_out'`, и сравнение было МЁРТВЫМ:
- * `events.status` такого значения не знает — `sold_out` это статус сеанса и
- * состояние позиции склада. Пока фронтенд-тип `EventStatus` ошибочно содержал
- * `sold_out`, TypeScript молчал; когда словарь привели к бэкенду, `vue-tsc`
- * показал, что ветка недостижима (`TS2367`).
- *
- * Настоящий признак отдаёт `EventResource`: у ближайшего сеанса нет ни одной
- * позиции со `status = 'available'` и положительным остатком. Позиции, ушедшие
- * в корзины, имеют `sold_out`/`held` и в этот счёт не попадают — то есть
- * «Нет мест» показывается ровно тогда, когда купить действительно нечего.
+ * Цена — всегда в нижнем блоке, а не поверх афиши. `null` — «неизвестно»,
+ * а не «бесплатно»; ноль — честное «Бесплатно».
  */
-const soldOut = computed(() => {
-  const session = nextSession.value
-  if (!session) {
-    return false
-  }
-
-  const seats = session.availableSeats ?? session.available_seats
-
-  return seats === 0
+const priceLabel = computed(() => {
+  if (priceFromMinor.value === null) return 'Цена не указана'
+  if (priceFromMinor.value === 0) return 'Бесплатно'
+  return `от ${money(priceFromMinor.value)}`
 })
 
-/**
- * Статус продаж ближайшего сеанса: «открыты» только когда сеанс в `on_sale`.
- * Иначе карточка не должна обещать «В продаже», если организатор лишь
- * опубликовал анонс, но продажи не запустил (или закрыл их).
- */
-const sessionStatus = computed(() => nextSession.value?.status ?? '')
-const salesOpen = computed(() => {
-  const server = nextSession.value?.sales_open ?? nextSession.value?.salesOpen
-  if (typeof server === 'boolean') return server
-  return sessionStatus.value === 'on_sale'
-})
-const salesLabel = computed(() => {
-  if (soldOut.value && salesOpen.value) return 'Нет мест'
-  if (sessionStatus.value === 'sold_out') return 'Продано'
-  if (sessionStatus.value === 'closed') return 'Продажи закрыты'
-  if (sessionStatus.value === 'completed') return 'Завершён'
-  if (sessionStatus.value === 'cancelled') return 'Отменён'
-  if (salesOpen.value) return 'В продаже'
-  return 'Скоро в продаже'
+const ageLabel = computed(() => {
+  const raw = props.event.age_limit
+  if (raw === null || raw === undefined || raw === '') return ''
+  const text = String(raw).trim()
+  return /^\d+$/.test(text) ? `${text}+` : text
 })
 
-/** Нормализация для шаблона: API отдаёт category/venue то строкой, то объектом. */
 const categoryName = computed(() =>
-  typeof props.event.category === 'string' ? props.event.category : (props.event.category?.name ?? '')
-)
-const venueName = computed(() =>
-  typeof props.event.venue === 'string' ? props.event.venue : (props.event.venue?.name ?? props.event.city ?? '')
-)
-const venueCity = computed(() =>
-  typeof props.event.venue === 'string' ? '' : (props.event.venue?.city ?? '')
-)
-/** Даты сеанса: API может прислать camelCase или snake_case — берём что есть. */
-const sessionStartsAt = computed(
-  () => nextSession.value?.startsAt ?? nextSession.value?.starts_at ?? ''
-)
-/** Пояс мероприятия — контекст показа местного времени сеанса. */
-const eventTimezone = computed(
-  () => nextSession.value?.timezone ?? props.event.timezone ?? undefined
+  typeof props.event.category === 'string'
+    ? props.event.category
+    : (props.event.category?.name ?? ''),
 )
 
-/* ── «♡ Избранное» ─────────────────────────────────────────────────────────
- * Адресуем мероприятие `public_id`: внутри `EventResource` есть и внутренний
- * `id`, но `/me/events/{event}/favorite` резолвит событие только по `public_id`
- * (`LoyaltyController::resolveEvent`). Если постер пришёл без него (старая
- * выдача API), сердце не показываем — лучше отсутствующая кнопка, чем 404.
- */
+const venueLabel = computed(() => {
+  const venue = props.event.venue
+  const name = typeof venue === 'string' ? venue : (venue?.name ?? props.event.city ?? '')
+  const city = typeof venue === 'string' ? '' : (venue?.city ?? '')
+  if (!name) return city
+  if (!city || name.toLowerCase().includes(city.toLowerCase())) return name
+  return `${name}, ${city}`
+})
+
+const startsAt = computed(() => sessionStartsAt(nextSession.value))
+const timezone = computed(
+  () => nextSession.value?.timezone ?? props.event.timezone ?? undefined,
+)
+const dateLabel = computed(() => (startsAt.value ? dateFull(startsAt.value, timezone.value) : ''))
+const timeLabel = computed(() => (startsAt.value ? time(startsAt.value, timezone.value) : ''))
+
 const favoriteOn = computed(() => {
   const eventId = props.event.public_id ?? ''
   return eventId !== '' && loyalty.isFavorite(eventId)
@@ -114,113 +109,679 @@ async function onFavorite(): Promise<void> {
   const eventId = props.event.public_id ?? ''
   if (eventId === '') return
 
-  // Гостю нечего хранить: `/me/*` ответит 401. Отправляем войти и возвращаем
-  // на то же место — иначе «♡» на афише вела бы в кабинет, теряя страницу.
+  // Гость не хранит избранное на сервере: отправляем войти и возвращаем на карточку.
   if (!isCustomerSession()) {
-    router.push({ path: '/login', query: { redirect: route.fullPath } })
+    void router.push({ path: '/login', query: { redirect: route.fullPath } })
     return
   }
 
   try {
     await loyalty.toggleFavorite(eventId)
   } catch {
-    /* вид сердца уже не изменился — состояние двигает только ответ сервера */
+    /* состояние меняет только ответ сервера — при ошибке сердце остаётся прежним */
   }
 }
 </script>
 
 <template>
   <article
-    class="group relative flex flex-col overflow-hidden rounded-xl border border-line bg-surface transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-brand-500/40 hover:shadow-lg"
+    class="event-card group"
+    :class="[
+      `event-card--${mobileLayout}`,
+      previewDevice ? `event-card--preview-${previewDevice}` : '',
+    ]"
+    :data-mobile-layout="mobileLayout"
+    :data-sales-status="presentation.status"
+    :data-event-id="event.id"
   >
-    <!--
-      Постер занимает всю ширину и большую часть высоты карточки.
-      Афиша идёт вертикальной стопкой, текст — под ней: так карточка читается
-      как фотография, а не как «описание события с фоном». Это ориентир
-      дизайна kassa-ugra: витрина = афиша + короткая подпись, а не карточка
-      с тремя строками наложенного текста.
-    -->
-    <div class="relative aspect-[2/3] w-full overflow-hidden bg-surface-2">
-      <div
-        v-if="!event.poster"
-        class="absolute inset-0"
-        :style="{ background: `linear-gradient(145deg, ${event.posterFrom ?? 'rgb(var(--brand-500))'} 0%, ${event.posterTo ?? 'rgb(var(--accent-500))'} 100%)` }"
-        aria-hidden="true"
-      />
+    <!-- Афиша: только изображение или нейтральная заглушка. Никаких дат, цен,
+         градиентов и плашек поверх постера. -->
+    <div class="event-card__media">
       <img
-        v-else
-        :src="event.poster"
+        v-if="posterSrc"
+        :src="posterSrc"
         :alt="event.title ? `${event.title} — афиша` : 'Афиша'"
-        class="absolute inset-0 h-full w-full object-cover"
+        class="event-card__image"
         loading="lazy"
         decoding="async"
       >
+      <div v-else class="event-card__placeholder" role="img" aria-label="Афиша отсутствует">
+        <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <rect x="9" y="7" width="30" height="34" rx="4" stroke="currentColor" stroke-width="1.6" />
+          <path d="M15 18h18M15 24h18M15 30h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        </svg>
+      </div>
+    </div>
 
-      <!--
-        Лёгкая подложка снизу для контраста — нужна, чтобы на светлых
-        постерах (Руки Вверх, Пельмени) читалась дата и «от X ₽», но без
-        крупного заголовка поверх фотографии.
-      -->
-      <div class="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/70 via-black/25 to-transparent" aria-hidden="true" />
+    <div class="event-card__body">
+      <div class="event-card__head">
+        <div class="event-card__meta">
+          <span v-if="categoryName" class="event-card__category">{{ categoryName }}</span>
+          <span v-if="ageLabel" class="event-card__age" :aria-label="`Возрастное ограничение ${ageLabel}`">{{ ageLabel }}</span>
+        </div>
 
-      <div class="absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3">
-        <NBadge tone="brand" class="backdrop-blur">{{ categoryName }}</NBadge>
-        <div class="flex flex-none items-center gap-2">
-          <button
-            v-if="event.public_id"
-            type="button"
-            class="relative z-10 grid h-8 w-8 place-items-center rounded-lg bg-black/40 text-base text-white/90 backdrop-blur transition-colors hover:bg-black/60"
-            :class="favoriteOn ? 'text-rose-400' : ''"
-            :aria-label="favoriteOn ? 'Убрать из избранного' : 'Добавить в избранное'"
-            :aria-pressed="favoriteOn"
-            @click="onFavorite"
+        <!-- Избранное — в информационной части, а не поверх афиши. -->
+        <button
+          v-if="event.public_id"
+          type="button"
+          class="event-card__favorite"
+          :class="favoriteOn ? 'is-on' : ''"
+          :aria-label="favoriteOn ? 'Убрать из избранного' : 'Добавить в избранное'"
+          :aria-pressed="favoriteOn"
+          @click="onFavorite"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78Z"
+              :fill="favoriteOn ? 'currentColor' : 'none'"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <!-- Символ сохранён для прежних тестов/скринридеров: визуально
+               сердце рисует SVG, а этот текст скрыт от глаз и доступного дерева. -->
+          <span class="sr-only" aria-hidden="true">{{ favoriteOn ? '♥' : '♡' }}</span>
+        </button>
+      </div>
+
+      <h3 class="event-card__title">{{ event.title }}</h3>
+
+      <div class="event-card__details">
+        <p v-if="dateLabel" class="event-card__when">
+          <span>{{ dateLabel }}</span>
+          <span v-if="timeLabel" class="event-card__time">{{ timeLabel }}</span>
+        </p>
+        <p v-if="venueLabel" class="event-card__venue">{{ venueLabel }}</p>
+      </div>
+
+      <div class="event-card__footer">
+        <p class="event-card__status" :class="presentation.toneClass" :data-sales-status="presentation.status">
+          <span class="event-card__status-dot" aria-hidden="true" />
+          {{ presentation.label }}
+        </p>
+
+        <div class="event-card__purchase">
+          <span class="event-card__price">{{ priceLabel }}</span>
+          <RouterLink
+            :to="eventUrl"
+            class="event-card__cta"
+            :class="presentation.buttonClass"
+            :data-action="presentation.canPurchase ? 'buy' : 'details'"
           >
-            <span aria-hidden="true">{{ favoriteOn ? '♥' : '♡' }}</span>
-          </button>
-          <NStatusBadge kind="event" :status="event.status" />
+            {{ presentation.ctaLabel }}
+          </RouterLink>
         </div>
       </div>
-
-      <div v-if="nextSession" class="absolute inset-x-0 bottom-0 p-3 text-white">
-        <p class="text-2xs font-medium uppercase tracking-wide text-white/80">
-          {{ dateFull(sessionStartsAt, eventTimezone) }} · {{ time(sessionStartsAt, eventTimezone) }}
-        </p>
-        <p v-if="priceFromMinor !== null" class="mt-0.5 text-base font-semibold tabular-nums">
-          от {{ money(priceFromMinor) }}
-        </p>
-      </div>
     </div>
 
-    <!-- Подпись: название + площадка. Не дублируем дату и цену — они уже на постере. -->
-    <div class="flex flex-col gap-1 p-3.5">
-      <h3 class="text-balance text-sm font-semibold leading-snug text-content line-clamp-2">
-        {{ event.title }}
-      </h3>
-      <p class="truncate text-xs text-muted">
-        {{ venueName }}{{ venueCity ? `, ${venueCity}` : '' }}
-      </p>
-
-      <div class="mt-2 flex items-center justify-between gap-2">
-        <span
-          class="rounded-md px-2.5 py-1 text-2xs font-medium uppercase tracking-wide"
-          :class="salesOpen ? 'bg-mint-500/15 text-mint-400' : 'bg-surface-3 text-subtle'"
-        >
-          {{ salesLabel }}
-        </span>
-        <span
-          class="rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
-          :class="salesOpen && !soldOut ? 'bg-brand-500 text-white group-hover:bg-brand-400' : 'bg-surface-3 text-subtle'"
-        >
-          {{ salesOpen && !soldOut ? 'Выбрать' : 'Подробнее' }}
-        </span>
-      </div>
-    </div>
-
-    <!-- Вся карточка — ссылка: кликабельная область не должна быть только текстом -->
+    <!-- Вся карточка кликабельна; кнопка и избранное лежат выше по z-index.
+         Ссылка не вложена в ссылку и не перехватывает клавиатурный фокус. -->
     <RouterLink
-      :to="`/event/${event.slug || event.id}`"
-      class="absolute inset-0 rounded-xl"
-      :aria-label="`Открыть событие ${event.title}`"
+      :to="eventUrl"
+      class="event-card__overlay"
+      tabindex="-1"
+      aria-hidden="true"
     />
   </article>
 </template>
+
+<style scoped>
+.event-card {
+  --card-pad: 14px;
+  --card-radius: clamp(12px, var(--radius), 16px);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid rgb(var(--line));
+  border-radius: var(--card-radius);
+  background: rgb(var(--surface));
+  box-shadow: 0 1px 2px rgb(11 9 24 / 0.05);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms ease-out,
+    border-color 180ms ease-out;
+}
+
+.event-card__media {
+  position: relative;
+  flex: none;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  background: rgb(var(--surface-2));
+}
+
+.event-card__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.event-card__placeholder {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: rgb(var(--content-subtle) / 0.7);
+  background: rgb(var(--surface-2));
+}
+
+.event-card__placeholder svg {
+  width: clamp(40px, 28%, 72px);
+  height: auto;
+  opacity: 0.75;
+}
+
+.event-card__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px var(--card-pad) var(--card-pad);
+}
+
+.event-card__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.event-card__meta {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  min-height: 44px;
+  align-content: center;
+}
+
+.event-card__category {
+  min-width: 0;
+  color: rgb(var(--brand-600));
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+:global(.dark) .event-card__category {
+  color: rgb(var(--brand-300));
+}
+
+.event-card__age {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: rgb(var(--surface-3));
+  color: rgb(var(--content-muted));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.event-card__favorite {
+  z-index: 20;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -10px -10px 0 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgb(var(--content-subtle));
+  transition: color 150ms ease, background-color 150ms ease, transform 150ms ease;
+}
+
+.event-card__favorite svg {
+  width: 20px;
+  height: 20px;
+}
+
+.event-card__favorite:hover {
+  background: rgb(var(--surface-2));
+  color: rgb(var(--content));
+}
+
+.event-card__favorite:active {
+  transform: scale(0.94);
+}
+
+.event-card__favorite.is-on {
+  color: #e11d48;
+}
+
+.event-card__favorite:focus-visible {
+  outline: 2px solid rgb(var(--brand-400));
+  outline-offset: -4px;
+}
+
+.event-card__title {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  color: rgb(var(--content));
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.012em;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.event-card__details {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.event-card__when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 7px;
+  margin: 0;
+  color: rgb(var(--content-muted));
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.event-card__time {
+  color: rgb(var(--content));
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.event-card__venue {
+  margin: 0;
+  color: rgb(var(--content-muted));
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.event-card__footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.event-card__status {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: 0.015em;
+  overflow-wrap: anywhere;
+}
+
+.event-card__status-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.event-card__purchase {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+.event-card__price {
+  color: rgb(var(--content));
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.event-card__cta {
+  position: relative;
+  z-index: 10;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.005em;
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.event-card__cta:hover {
+  box-shadow: 0 8px 18px -12px rgb(var(--brand-500) / 0.55);
+}
+
+.event-card__cta:focus-visible {
+  outline: 2px solid rgb(var(--brand-300));
+  outline-offset: 2px;
+}
+
+.event-card__overlay {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.event-card__overlay:focus-visible {
+  outline: 2px solid rgb(var(--brand-400));
+  outline-offset: -3px;
+}
+
+/* ── Наведение: только тень, цвет и лёгкий подъём — без изменения размеров. ── */
+@media (hover: hover) {
+  .event-card:hover {
+    transform: translateY(-3px);
+    border-color: rgb(var(--line-strong));
+    box-shadow: 0 18px 38px -22px rgb(11 9 24 / 0.38);
+  }
+
+  .event-card:hover .event-card__image {
+    transform: scale(1.025);
+  }
+}
+
+/* ── Планшет и десктоп: вертикальная карточка, афиша сверху. ─────────────── */
+.event-card__purchase {
+  flex-direction: row;
+}
+
+/* ── До 600 px: представление из настроек витрины. ───────────────────────── */
+@media (max-width: 600px) {
+  .event-card:not(.event-card--preview-desktop) {
+    --card-pad: 12px;
+  }
+
+  /* Горизонтальная — по умолчанию. */
+  .event-card--horizontal:not(.event-card--preview-desktop) {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .event-card--horizontal:not(.event-card--preview-desktop) .event-card__media {
+    flex: 0 0 clamp(96px, 30%, 124px);
+    width: auto;
+    align-self: flex-start;
+    border-radius: calc(var(--card-radius) - 4px);
+  }
+
+  .event-card--horizontal:not(.event-card--preview-desktop) .event-card__body {
+    flex: 1 1 auto;
+    gap: 7px;
+    padding: 0;
+  }
+
+  .event-card--horizontal:not(.event-card--preview-desktop) .event-card__purchase {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .event-card--horizontal:not(.event-card--preview-desktop) .event-card__cta {
+    width: 100%;
+  }
+
+  /* Вертикальная — одна в ряд; отступы и типографика чуть плотнее десктопа. */
+  .event-card--vertical:not(.event-card--preview-desktop) .event-card__body {
+    padding: 12px;
+  }
+
+  /* Компактная сетка — две в ряд. Карточка вертикальная и предельно плотная. */
+  .event-card--compact:not(.event-card--preview-desktop) {
+    --card-pad: 12px;
+    border-radius: 14px;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__body {
+    gap: 6px;
+    padding: 12px;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__meta {
+    gap: 3px 5px;
+    min-height: 44px;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__favorite {
+    width: 44px;
+    height: 44px;
+    margin: -9px -8px 0 0;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__category {
+    font-size: 9px;
+    letter-spacing: 0.06em;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__age {
+    min-height: 18px;
+    padding: 0 4px;
+    font-size: 10px;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__title {
+    font-size: 13px;
+    line-height: 1.28;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__when,
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__venue {
+    font-size: 11px;
+    line-height: 1.35;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__time {
+    font-size: 11.5px;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__status {
+    font-size: 10px;
+    gap: 5px;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__price {
+    font-size: 13px;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__purchase {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .event-card--compact:not(.event-card--preview-desktop) .event-card__cta {
+    width: 100%;
+    padding: 0 8px;
+    font-size: 12px;
+  }
+}
+
+/* ── Принудительный мобильный предпросмотр в конструкторе. ──────────────── */
+.event-card--preview-mobile {
+  --card-pad: 12px;
+}
+
+.event-card--preview-mobile.event-card--horizontal {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+}
+
+.event-card--preview-mobile.event-card--horizontal .event-card__media {
+  flex: 0 0 clamp(96px, 30%, 124px);
+  width: auto;
+  align-self: flex-start;
+  border-radius: calc(var(--card-radius) - 4px);
+}
+
+.event-card--preview-mobile.event-card--horizontal .event-card__body {
+  flex: 1 1 auto;
+  gap: 7px;
+  padding: 0;
+}
+
+.event-card--preview-mobile.event-card--horizontal .event-card__purchase {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.event-card--preview-mobile.event-card--horizontal .event-card__cta {
+  width: 100%;
+}
+
+.event-card--preview-mobile.event-card--vertical .event-card__body {
+  padding: 12px;
+}
+
+.event-card--preview-mobile.event-card--compact {
+  --card-pad: 12px;
+  border-radius: 14px;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__body {
+  gap: 6px;
+  padding: 12px;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__meta {
+  gap: 3px 5px;
+  min-height: 44px;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__favorite {
+  width: 44px;
+  height: 44px;
+  margin: -9px -8px 0 0;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__category {
+  font-size: 9px;
+  letter-spacing: 0.06em;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__age {
+  min-height: 18px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__title {
+  font-size: 13px;
+  line-height: 1.28;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__when,
+.event-card--preview-mobile.event-card--compact .event-card__venue {
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__time {
+  font-size: 11.5px;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__status {
+  font-size: 10px;
+  gap: 5px;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__price {
+  font-size: 13px;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__purchase {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.event-card--preview-mobile.event-card--compact .event-card__cta {
+  width: 100%;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* Десктопный предпросмотр живёт внутри админки: он не должен сжиматься
+   админскими медиазапросами, даже если окно конструктора узкое. */
+.event-card--preview-desktop {
+  --card-pad: 14px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+}
+
+.event-card--preview-desktop .event-card__media {
+  flex: none;
+  width: 100%;
+  border-radius: 0;
+}
+
+.event-card--preview-desktop .event-card__body {
+  padding: 12px var(--card-pad) var(--card-pad);
+}
+
+.event-card--preview-desktop .event-card__purchase {
+  flex-direction: row;
+  align-items: center;
+}
+
+.event-card--preview-desktop .event-card__cta {
+  width: auto;
+  padding: 0 14px;
+  font-size: 13px;
+}
+</style>
