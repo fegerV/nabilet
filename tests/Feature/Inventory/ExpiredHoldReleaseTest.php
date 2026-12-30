@@ -59,7 +59,7 @@ final class ExpiredHoldReleaseTest extends TestCase
 
         $result = app(HoldSweeper::class)->sweep();
 
-        self::assertGreaterThanOrEqual(1, (int) ($result['released'] ?? 0));
+        self::assertGreaterThanOrEqual(1, (int) $result['released']);
 
         $item = DB::table('inventory_items')->where('id', $inventoryItemId)->first();
         self::assertNotNull($item);

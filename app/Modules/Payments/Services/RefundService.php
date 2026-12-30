@@ -17,6 +17,7 @@ use Nabilet\Modules\Payments\Repositories\PaymentRepository;
 use Nabilet\Modules\Payments\StateMachines\PaymentStateMachine;
 use Nabilet\Modules\Payments\StateMachines\RefundStateMachine;
 use Nabilet\Modules\Orders\StateMachines\OrderStateMachine;
+use Nabilet\Modules\Inventory\StateMachines\InventoryItemStateMachine;
 use Nabilet\Modules\Tickets\Models\Ticket;
 use Nabilet\Modules\Tickets\StateMachines\TicketStateMachine;
 use Nabilet\Modules\Orders\Models\OrderItem;
@@ -376,6 +377,49 @@ final class RefundService
                                 'ticket_status' => TicketStateMachine::REFUNDED,
                                 'refunded_at' => now(),
                             ]);
+
+                        // Возврат места возвращает его в продажу: это прямо
+                        // предусмотрено архитектурой (возврат + перепродажа дают
+                        // новый билет на ту же пару session+seat). Раньше
+                        // инвентарь оставался `sold`, поэтому место навсегда
+                        // выпадало из продажи после полного возврата.
+                        //
+                        // Только `sold`: если строка уже `available` (например,
+                        // повторный проход после частичного сбоя), не увеличиваем
+                        // остаток второй раз. Для стоячих зон возвращаем именно
+                        // количество из order_items, а не единицу.
+                        // Оплата может разбить одну позицию заказа на несколько
+                        // строк (по одной на билет). Поэтому сначала суммируем
+                        // количество по inventory_item, и только потом меняем
+                        // статус: иначе после первой строки он станет available,
+                        // а остальные будут пропущены и остаток вернётся не весь.
+                        $release = [];
+                        foreach ($order->items()->with('inventoryItem')->get() as $item) {
+                            $inventoryItem = $item->inventoryItem;
+
+                            if ($inventoryItem === null
+                                || $inventoryItem->status !== InventoryItemStateMachine::SOLD
+                            ) {
+                                continue;
+                            }
+
+                            $release[$inventoryItem->id] ??= [
+                                'item' => $inventoryItem,
+                                'quantity' => 0,
+                            ];
+                            $release[$inventoryItem->id]['quantity'] += (int) $item->quantity;
+                        }
+
+                        foreach ($release as $entry) {
+                            $inventoryItem = $entry['item'];
+                            $inventoryItem->increment('available_quantity', $entry['quantity']);
+
+                            if ((int) $inventoryItem->available_quantity > 0) {
+                                $inventoryItem->update([
+                                    'status' => InventoryItemStateMachine::AVAILABLE,
+                                ]);
+                            }
+                        }
                     }
                 }
             }

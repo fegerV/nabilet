@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Nabilet\Core\Errors\DomainRuleViolation;
 use Nabilet\Modules\Core\Users\Models\User;
+use Nabilet\Modules\Inventory\StateMachines\InventoryItemStateMachine;
 use Nabilet\Modules\Orders\Services\OrderService;
 use Nabilet\Modules\Orders\StateMachines\OrderStateMachine;
 use Nabilet\Modules\Payments\Domain\TransactionType;
@@ -676,6 +677,78 @@ class PaymentWritePathTest extends TestCase
 
         // RefundLedger выводит статус заказа из денег: полный возврат → refunded.
         $this->assertSame(
+            OrderStateMachine::REFUNDED,
+            DB::table('orders')->where('id', $order->id)->value('status'),
+        );
+    }
+
+    /**
+     * Полный возврат обязан вернуть место в продажу.
+     *
+     * Раньше RefundService отзывал билеты и переводил заказ в `refunded`, но
+     * inventory_items оставался `sold` с нулевым остатком. Место выпадало из
+     * продажи навсегда, хотя возврат и перепродажа того же места — штатный
+     * сценарий. Проверяем и количество (стоячая зона, 2 единицы), и статус.
+     */
+    public function test_a_full_refund_returns_paid_inventory_to_sale(): void
+    {
+        $order = $this->pendingOrder(quantity: 2);
+        $item = DB::table('order_items')->where('order_id', $order->id)->first();
+        self::assertNotNull($item);
+        $inventoryId = (int) $item->inventory_item_id;
+        self::assertSame(2, (int) $item->quantity, 'предусловие: в заказе две единицы');
+
+        self::assertSame(
+            8,
+            (int) DB::table('inventory_items')->where('id', $inventoryId)->value('available_quantity'),
+            'предусловие: заказ удержал 2 из 10 единиц',
+        );
+
+        $payment = $this->payments->createPayment($order->id, [
+            'provider' => 'yookassa',
+            'provider_payment_id' => 'yk-refund-inventory-1',
+        ]);
+
+        $this->payments->processWebhook('yookassa', [
+            'event' => 'payment.succeeded',
+            'object' => [
+                'id' => 'yk-refund-inventory-1',
+                'status' => 'succeeded',
+                'amount' => ['value' => '100000.00', 'currency' => 'RUB'],
+            ],
+        ]);
+
+        self::assertSame(
+            InventoryItemStateMachine::SOLD,
+            (string) DB::table('inventory_items')->where('id', $inventoryId)->value('status'),
+            'предусловие: оплата переводит позицию в sold',
+        );
+        self::assertSame(
+            8,
+            (int) DB::table('inventory_items')->where('id', $inventoryId)->value('available_quantity'),
+            'предусловие: оплата не меняет уже списанный остаток',
+        );
+
+        $this->configureYooKassa();
+        Http::fake([
+            '*/refunds' => Http::response([
+                'id' => 'rf-inventory-1',
+                'status' => 'succeeded',
+                'amount' => ['value' => '100000.00', 'currency' => 'RUB'],
+            ], 200),
+        ]);
+
+        $this->app->make(RefundService::class)->refund($payment, null, 'QA: возврат места');
+
+        $inventory = DB::table('inventory_items')->where('id', $inventoryId)->first();
+        self::assertNotNull($inventory);
+        self::assertSame(10, (int) $inventory->available_quantity, 'возврат должен вернуть обе единицы');
+        self::assertSame(
+            InventoryItemStateMachine::AVAILABLE,
+            (string) $inventory->status,
+            'место обязано снова стать продаваемым',
+        );
+        self::assertSame(
             OrderStateMachine::REFUNDED,
             DB::table('orders')->where('id', $order->id)->value('status'),
         );
