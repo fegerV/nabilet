@@ -161,7 +161,12 @@ function eventFixtures() {
     }),
     one('cancelled', 'Отменённый спектакль «Три сестры»', 12, 'cancelled', { age_limit: 16 }),
     one('coming-soon', 'Линда', 26, 'coming_soon', { age_limit: 12 }),
-    one('sales-closed', 'Xcho', 55, 'sales_closed', { age_limit: 12 }),
+    // Ссылка задана, но файл недоступен: карточка обязана показать заглушку,
+    // а не пустой прямоугольник (такой случай был на реальном стенде).
+    one('sales-closed', 'Xcho', 55, 'sales_closed', {
+      age_limit: 12,
+      poster: 'data:image/svg+xml;charset=utf-8,%3Cnot-an-image',
+    }),
     one('ended', 'Завершившийся концерт', -5, 'ended', {
       age_limit: null,
       price_from_minor: null,
@@ -474,6 +479,13 @@ test.describe('Карточки афиши / длинные названия и 
       await expect(card.locator('.event-card__placeholder')).toBeVisible()
       await expect(card.locator('.event-card__placeholder')).toHaveAttribute('aria-label', 'Афиша отсутствует')
     }
+    // Битая ссылка: изображение ленивое, поэтому сначала прокручиваем к нему —
+    // браузер пытается загрузить файл, получает ошибку и карточка переключается
+    // на ту же заглушку.
+    const broken = page.locator('.event-card[data-event-id="sales-closed"]')
+    await broken.scrollIntoViewIfNeeded()
+    await expect(broken.locator('.event-card__placeholder')).toBeVisible()
+    await expect(broken.locator('.event-card__media img')).toHaveCount(0)
     const styles = await page.evaluate(() =>
       [...document.querySelectorAll<HTMLElement>('.event-card__placeholder')].map((el) => {
         const style = getComputedStyle(el)

@@ -118,6 +118,18 @@ describe('EventCard / афиша и информация', () => {
     expect(wrapper.find('.event-card__media').attributes('style')).toBeUndefined()
   })
 
+  it('битая ссылка на афишу превращается в ту же нейтральную заглушку', async () => {
+    const wrapper = mountCard({ poster: 'https://cdn.example.test/missing.jpg' })
+    expect(wrapper.find('.event-card__media img').exists()).toBe(true)
+
+    await wrapper.find('.event-card__media img').trigger('error')
+
+    expect(wrapper.find('.event-card__media img').exists()).toBe(false)
+    expect(wrapper.find('.event-card__placeholder').exists()).toBe(true)
+    expect(wrapper.find('.event-card__placeholder').attributes('aria-label')).toBe('Афиша отсутствует')
+    expect(wrapper.find('.event-card__media').text().trim()).toBe('')
+  })
+
   it('длинное название не обрезается в DOM: доступен полный текст и три строки в CSS', () => {
     const longTitle = 'Международный фестиваль современной музыки и визуального искусства «Северное сияние»: гала-концерт с участием симфонического оркестра'
     const wrapper = mountCard({ title: longTitle })

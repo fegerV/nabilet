@@ -13,7 +13,7 @@
  * постере и остаются читаемыми на светлых и тёмных афишах. Статус — ровно один,
  * из `lib/eventSales` (серверный `sales_status`), без второй плашки события.
  */
-import { computed, inject } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { dateFull, money, time } from '@/lib/format'
 import { isCustomerSession } from '@/lib/customer'
@@ -55,6 +55,21 @@ const posterSrc = computed(() => {
   const source = props.event.poster ?? ''
   return source.trim()
 })
+
+/**
+ * URL афиши может быть задан, но не открываться (файл удалён, CDN ответил
+ * ошибкой). Пустой прямоугольник вместо афиши выглядит как сломанная карточка,
+ * поэтому при ошибке загрузки показываем ту же нейтральную заглушку, что и для
+ * мероприятия без изображения. При смене URL (перерендер/другой event) ошибка
+ * сбрасывается, чтобы новая афиша получила шанс загрузиться.
+ */
+const imageFailed = ref(false)
+const imageLoaded = ref(false)
+watch(posterSrc, () => {
+  imageFailed.value = false
+  imageLoaded.value = false
+})
+const showPoster = computed(() => posterSrc.value !== '' && !imageFailed.value)
 
 const priceFromMinor = computed<number | null>(() => {
   const raw = props.event.price_from_minor ?? props.event.priceFromMinor
@@ -138,14 +153,23 @@ async function onFavorite(): Promise<void> {
          градиентов и плашек поверх постера. -->
     <div class="event-card__media">
       <img
-        v-if="posterSrc"
+        v-if="showPoster"
         :src="posterSrc"
         :alt="event.title ? `${event.title} — афиша` : 'Афиша'"
         class="event-card__image"
         loading="lazy"
         decoding="async"
+        @load="imageLoaded = true"
+        @error="imageFailed = true"
       >
-      <div v-else class="event-card__placeholder" role="img" aria-label="Афиша отсутствует">
+      <!-- Заглушка видна, пока афиша грузится, и остаётся, если её нет или
+           ссылка битая. После успешной загрузки изображение её закрывает. -->
+      <div
+        v-show="!showPoster || !imageLoaded"
+        class="event-card__placeholder"
+        role="img"
+        aria-label="Афиша отсутствует"
+      >
         <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
           <rect x="9" y="7" width="30" height="34" rx="4" stroke="currentColor" stroke-width="1.6" />
           <path d="M15 18h18M15 24h18M15 30h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
@@ -259,6 +283,8 @@ async function onFavorite(): Promise<void> {
 }
 
 .event-card__image {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
@@ -267,6 +293,9 @@ async function onFavorite(): Promise<void> {
 }
 
 .event-card__placeholder {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
   display: grid;
   place-items: center;
   width: 100%;
