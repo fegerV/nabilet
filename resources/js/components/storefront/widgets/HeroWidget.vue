@@ -77,16 +77,16 @@ function submitSearch(): void {
           {{ badge }}
         </p>
 
-        <h1 class="text-balance text-3xl font-bold leading-tight tracking-tight text-content sm:text-5xl">
+        <h1 class="text-balance font-display text-[2.125rem] font-bold leading-[1.15] tracking-[-0.025em] text-content sm:text-[3.5rem] sm:leading-[1.1]">
           {{ title }}
         </h1>
 
-        <p v-if="subtitle" class="mt-4 text-pretty text-base text-muted sm:text-lg">{{ subtitle }}</p>
+        <p v-if="subtitle" class="mt-4 text-pretty text-[1rem] leading-relaxed text-muted sm:text-[1.125rem]">{{ subtitle }}</p>
 
         <div v-if="ctaLabel" :class="['mt-7 flex flex-wrap gap-3', align === 'center' ? 'justify-center' : '']">
           <button
             type="button"
-            class="inline-flex h-12 items-center gap-2 rounded-lg bg-brand-500 px-6 text-base font-medium text-brand-on shadow-brand transition-all duration-120 hover:bg-brand-400 active:bg-brand-600"
+            class="inline-flex h-12 items-center gap-2 rounded-lg bg-brand-500 px-6 text-[1rem] font-semibold text-brand-on shadow-brand transition-all duration-120 hover:bg-brand-400 active:bg-brand-600"
             @click="goCta"
           >
             {{ ctaLabel }}
