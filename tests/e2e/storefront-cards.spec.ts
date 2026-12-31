@@ -595,3 +595,25 @@ test.describe('Карточки афиши / наведение и светла�
     expect(docOverflow).toBe(true)
   })
 })
+
+// Типографика не должна возвращаться к мелким размерам после редизайна.
+test('карточки: читаемые размеры текста на десктопе и телефоне', async ({ page }) => {
+  for (const [width, titleMin, metaMin, priceMin] of [[1440, 19, 14, 18], [390, 17, 13, 17]]) {
+    await openCatalog(page, width)
+    const metrics = await page.locator('.event-card').first().evaluate((card) => {
+      const style = (selector: string) => getComputedStyle(card.querySelector(selector)!)
+      return {
+        title: parseFloat(style('.event-card__title').fontSize),
+        family: style('.event-card__title').fontFamily,
+        venue: parseFloat(style('.event-card__venue').fontSize),
+        price: parseFloat(style('.event-card__price').fontSize),
+        ctaHeight: card.querySelector('.event-card__cta')!.getBoundingClientRect().height,
+      }
+    })
+    expect(metrics.title).toBeGreaterThanOrEqual(titleMin)
+    expect(metrics.family).toMatch(/^Manrope/)
+    expect(metrics.venue).toBeGreaterThanOrEqual(metaMin)
+    expect(metrics.price).toBeGreaterThanOrEqual(priceMin)
+    expect(metrics.ctaHeight).toBeGreaterThanOrEqual(44)
+  }
+})
