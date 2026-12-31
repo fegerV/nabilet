@@ -610,8 +610,17 @@ test('карточки: читаемые размеры текста на дес
         ctaHeight: card.querySelector('.event-card__cta')!.getBoundingClientRect().height,
       }
     })
+    const loaded = await page.evaluate(async () => {
+      const faces = await Promise.all([
+        document.fonts.load('700 19px "Nabilet Manrope"', 'Афиша'),
+        document.fonts.load('400 14px "Nabilet Inter"', 'Билеты ₽'),
+        document.fonts.load('700 18px "Nabilet Inter"', '2 500 ₽'),
+      ])
+      return faces.every((group) => group.length > 0 && group.every((face) => face.status === 'loaded'))
+    })
+    expect(loaded).toBe(true)
     expect(metrics.title).toBeGreaterThanOrEqual(titleMin)
-    expect(metrics.family).toMatch(/^Manrope/)
+    expect(metrics.family).toContain('Nabilet Manrope')
     expect(metrics.venue).toBeGreaterThanOrEqual(metaMin)
     expect(metrics.price).toBeGreaterThanOrEqual(priceMin)
     expect(metrics.ctaHeight).toBeGreaterThanOrEqual(44)

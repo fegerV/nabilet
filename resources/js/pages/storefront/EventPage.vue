@@ -457,7 +457,7 @@ const widgetSessions = computed<WidgetSession[]>(() =>
             Письмо о новых сеансах и открытии продажи придёт на {{ customerUser()?.email ?? 'ваш адрес' }}.
           </p>
 
-          <h1 class="mt-3 text-balance font-display text-[2rem] font-bold leading-[1.15] tracking-tight text-content sm:text-[2.75rem]">
+          <h1 class="mt-3 text-balance font-storefront-display text-[2rem] font-bold leading-[1.15] tracking-tight text-content sm:text-[2.75rem]">
             {{ event.title }}
           </h1>
           <p v-if="event.short_description ?? event.description" class="mt-2 max-w-prose text-[1rem] leading-relaxed text-muted">
@@ -540,7 +540,7 @@ const widgetSessions = computed<WidgetSession[]>(() =>
         полоса рядом с афишей дешевле, чем схема за первым экраном.
       -->
       <section class="mt-10 max-w-prose">
-        <h2 class="font-display text-[1.375rem] font-bold leading-snug text-content">О событии</h2>
+        <h2 class="font-storefront-display text-[1.375rem] font-bold leading-snug text-content">О событии</h2>
         <p class="mt-2 text-pretty text-[1rem] leading-relaxed text-muted">
           {{ event.description ?? event.short_description ?? '' }}
         </p>
@@ -556,7 +556,7 @@ const widgetSessions = computed<WidgetSession[]>(() =>
         отдавал ни одного маршрута.
       -->
       <section v-if="gallery.length" class="mt-8">
-        <h2 class="font-display text-[1.375rem] font-bold leading-snug text-content">Фотографии и видео</h2>
+        <h2 class="font-storefront-display text-[1.375rem] font-bold leading-snug text-content">Фотографии и видео</h2>
         <ul class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
           <li v-for="item in gallery" :key="item.id">
             <button

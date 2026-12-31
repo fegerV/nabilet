@@ -140,7 +140,7 @@ async function onFavorite(): Promise<void> {
 
 <template>
   <article
-    class="event-card group"
+    class="event-card group font-storefront"
     :class="[
       `event-card--${mobileLayout}`,
       previewDevice ? `event-card--preview-${previewDevice}` : '',
@@ -210,7 +210,7 @@ async function onFavorite(): Promise<void> {
         </button>
       </div>
 
-      <h3 class="event-card__title font-display">{{ event.title }}</h3>
+      <h3 class="event-card__title font-storefront-display">{{ event.title }}</h3>
 
       <div class="event-card__details">
         <p v-if="dateLabel" class="event-card__when">

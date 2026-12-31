@@ -102,6 +102,8 @@ const config: Config = {
       fontFamily: {
         sans: ['Inter', 'Manrope', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
         display: ['Manrope', 'Inter', 'Segoe UI', 'system-ui', 'sans-serif'],
+        storefront: ['Nabilet Inter', 'Inter', 'Segoe UI', 'system-ui', 'sans-serif'],
+        'storefront-display': ['Nabilet Manrope', 'Manrope', 'Inter', 'Segoe UI', 'system-ui', 'sans-serif'],
         mono: ['JetBrains Mono', 'Cascadia Mono', 'Consolas', 'monospace'],
       },
       fontSize: {

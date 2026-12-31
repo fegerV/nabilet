@@ -167,7 +167,7 @@ function eventTimeZone(event: { timezone?: string | null; sessions?: Array<{ tim
             aria-hidden="true"
           />
           <span class="min-w-0 flex-1">
-            <span class="block break-words font-display text-[1rem] font-bold leading-snug text-content sm:text-[1.125rem]">{{ event.title }}</span>
+            <span class="block break-words font-storefront-display text-[1rem] font-bold leading-snug text-content sm:text-[1.125rem]">{{ event.title }}</span>
             <span class="mt-0.5 block truncate text-[0.8125rem] text-muted sm:text-[0.875rem]">
               {{ catalog.venueName(event) }}<template v-if="catalog.venueCity(event)"> · {{ catalog.venueCity(event) }}</template>
             </span>

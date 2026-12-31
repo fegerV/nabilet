@@ -77,7 +77,7 @@ function submitSearch(): void {
           {{ badge }}
         </p>
 
-        <h1 class="text-balance font-display text-[2.125rem] font-bold leading-[1.15] tracking-[-0.025em] text-content sm:text-[3.5rem] sm:leading-[1.1]">
+        <h1 class="text-balance font-storefront-display text-[2.125rem] font-bold leading-[1.15] tracking-[-0.025em] text-content sm:text-[3.5rem] sm:leading-[1.1]">
           {{ title }}
         </h1>
 
