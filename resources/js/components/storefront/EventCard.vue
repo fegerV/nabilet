@@ -210,7 +210,7 @@ async function onFavorite(): Promise<void> {
         </button>
       </div>
 
-      <h3 class="event-card__title">{{ event.title }}</h3>
+      <h3 class="event-card__title font-display">{{ event.title }}</h3>
 
       <div class="event-card__details">
         <p v-if="dateLabel" class="event-card__when">
@@ -255,6 +255,10 @@ async function onFavorite(): Promise<void> {
 <style scoped>
 .event-card {
   --card-pad: 14px;
+  --card-title-size: 1.1875rem;
+  --card-meta-size: 0.875rem;
+  --card-price-size: 1.125rem;
+  --card-cta-size: 0.875rem;
   --card-radius: clamp(12px, var(--radius), 16px);
   position: relative;
   display: flex;
@@ -340,7 +344,7 @@ async function onFavorite(): Promise<void> {
 .event-card__category {
   min-width: 0;
   color: rgb(var(--brand-600));
-  font-size: 10px;
+  font-size: 0.6875rem;
   font-weight: 700;
   line-height: 1.35;
   letter-spacing: 0.09em;
@@ -411,10 +415,10 @@ async function onFavorite(): Promise<void> {
   overflow: hidden;
   margin: 0;
   color: rgb(var(--content));
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--card-title-size);
+  font-weight: 700;
   line-height: 1.3;
-  letter-spacing: -0.012em;
+  letter-spacing: -0.015em;
   text-wrap: pretty;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -436,15 +440,15 @@ async function onFavorite(): Promise<void> {
   gap: 2px 7px;
   margin: 0;
   color: rgb(var(--content-muted));
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--card-meta-size);
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
 .event-card__time {
   color: rgb(var(--content));
-  font-size: 13px;
-  font-weight: 650;
+  font-size: var(--card-meta-size);
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -452,8 +456,8 @@ async function onFavorite(): Promise<void> {
 .event-card__venue {
   margin: 0;
   color: rgb(var(--content-muted));
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: var(--card-meta-size);
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
@@ -471,9 +475,9 @@ async function onFavorite(): Promise<void> {
   align-items: flex-start;
   gap: 6px;
   margin: 0;
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.35;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.4;
   letter-spacing: 0.015em;
   overflow-wrap: anywhere;
 }
@@ -498,7 +502,7 @@ async function onFavorite(): Promise<void> {
 
 .event-card__price {
   color: rgb(var(--content));
-  font-size: 15px;
+  font-size: var(--card-price-size);
   font-weight: 700;
   line-height: 1.3;
   letter-spacing: -0.01em;
@@ -516,9 +520,9 @@ async function onFavorite(): Promise<void> {
   min-height: 44px;
   padding: 0 14px;
   border-radius: 10px;
-  font-size: 13px;
-  font-weight: 650;
-  line-height: 1.2;
+  font-size: var(--card-cta-size);
+  font-weight: 700;
+  line-height: 1.25;
   letter-spacing: -0.005em;
   text-align: center;
   text-decoration: none;
@@ -569,6 +573,10 @@ async function onFavorite(): Promise<void> {
 @media (max-width: 600px) {
   .event-card:not(.event-card--preview-desktop) {
     --card-pad: 12px;
+    --card-title-size: 1.0625rem;
+    --card-meta-size: 0.8125rem;
+    --card-price-size: 1.0625rem;
+    --card-cta-size: 0.8125rem;
   }
 
   /* Горизонтальная — по умолчанию. */
@@ -630,7 +638,7 @@ async function onFavorite(): Promise<void> {
   }
 
   .event-card--compact:not(.event-card--preview-desktop) .event-card__category {
-    font-size: 9px;
+    font-size: 0.625rem;
     letter-spacing: 0.06em;
   }
 
@@ -641,27 +649,27 @@ async function onFavorite(): Promise<void> {
   }
 
   .event-card--compact:not(.event-card--preview-desktop) .event-card__title {
-    font-size: 13px;
-    line-height: 1.28;
+    font-size: 0.875rem;
+    line-height: 1.3;
   }
 
   .event-card--compact:not(.event-card--preview-desktop) .event-card__when,
   .event-card--compact:not(.event-card--preview-desktop) .event-card__venue {
-    font-size: 11px;
-    line-height: 1.35;
+    font-size: 0.75rem;
+    line-height: 1.4;
   }
 
   .event-card--compact:not(.event-card--preview-desktop) .event-card__time {
-    font-size: 11.5px;
+    font-size: 0.75rem;
   }
 
   .event-card--compact:not(.event-card--preview-desktop) .event-card__status {
-    font-size: 10px;
+    font-size: 0.6875rem;
     gap: 5px;
   }
 
   .event-card--compact:not(.event-card--preview-desktop) .event-card__price {
-    font-size: 13px;
+    font-size: 0.875rem;
   }
 
   .event-card--compact:not(.event-card--preview-desktop) .event-card__purchase {
@@ -680,6 +688,10 @@ async function onFavorite(): Promise<void> {
 /* ── Принудительный мобильный предпросмотр в конструкторе. ──────────────── */
 .event-card--preview-mobile {
   --card-pad: 12px;
+  --card-title-size: 1.0625rem;
+  --card-meta-size: 0.8125rem;
+  --card-price-size: 1.0625rem;
+  --card-cta-size: 0.8125rem;
 }
 
 .event-card--preview-mobile.event-card--horizontal {
@@ -738,7 +750,7 @@ async function onFavorite(): Promise<void> {
 }
 
 .event-card--preview-mobile.event-card--compact .event-card__category {
-  font-size: 9px;
+  font-size: 0.625rem;
   letter-spacing: 0.06em;
 }
 
@@ -749,27 +761,27 @@ async function onFavorite(): Promise<void> {
 }
 
 .event-card--preview-mobile.event-card--compact .event-card__title {
-  font-size: 13px;
-  line-height: 1.28;
+  font-size: 0.875rem;
+  line-height: 1.3;
 }
 
 .event-card--preview-mobile.event-card--compact .event-card__when,
 .event-card--preview-mobile.event-card--compact .event-card__venue {
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: 0.75rem;
+  line-height: 1.4;
 }
 
 .event-card--preview-mobile.event-card--compact .event-card__time {
-  font-size: 11.5px;
+  font-size: 0.75rem;
 }
 
 .event-card--preview-mobile.event-card--compact .event-card__status {
-  font-size: 10px;
+  font-size: 0.6875rem;
   gap: 5px;
 }
 
 .event-card--preview-mobile.event-card--compact .event-card__price {
-  font-size: 13px;
+  font-size: 0.875rem;
 }
 
 .event-card--preview-mobile.event-card--compact .event-card__purchase {
@@ -812,6 +824,6 @@ async function onFavorite(): Promise<void> {
 .event-card--preview-desktop .event-card__cta {
   width: auto;
   padding: 0 14px;
-  font-size: 13px;
+  font-size: var(--card-cta-size);
 }
 </style>
