@@ -31,10 +31,10 @@ withDefaults(
     <div v-else class="mx-auto max-w-content px-4 sm:px-6">
       <header v-if="title || subtitle" class="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div class="min-w-0">
-          <h2 v-if="title" class="text-balance text-2xl font-bold tracking-tight text-content sm:text-3xl">
+          <h2 v-if="title" class="text-balance font-display text-[1.75rem] font-bold leading-[1.2] tracking-tight text-content sm:text-[2.125rem]">
             {{ title }}
           </h2>
-          <p v-if="subtitle" class="mt-1.5 max-w-2xl text-pretty text-sm text-muted sm:text-base">{{ subtitle }}</p>
+          <p v-if="subtitle" class="mt-1.5 max-w-2xl text-pretty text-[0.9375rem] leading-relaxed text-muted sm:text-[1rem]">{{ subtitle }}</p>
         </div>
         <div class="flex-none"><slot name="aside" /></div>
       </header>
