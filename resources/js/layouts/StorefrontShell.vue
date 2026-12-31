@@ -143,7 +143,7 @@ if (isInsideIframe()) {
 </script>
 
 <template>
-  <div class="flex min-h-dvh flex-col bg-canvas">
+  <div class="flex min-h-dvh flex-col bg-canvas font-storefront">
     <header class="glass sticky top-0 z-40 border-b border-line">
       <div class="mx-auto flex h-16 max-w-content items-center gap-3 px-4 sm:gap-5 sm:px-6">
         <!-- Логотип: картинка площадки или литера из бренд-градиента -->
@@ -159,7 +159,7 @@ if (isInsideIframe()) {
             class="grid h-9 w-9 place-items-center rounded-lg bg-brand-gradient text-base font-bold text-brand-on shadow-brand"
             aria-hidden="true"
           >{{ branding.logoMark || branding.name.slice(0, 1) }}</span>
-          <span class="hidden text-lg font-bold tracking-tight text-content sm:block">{{ branding.name }}</span>
+          <span class="hidden font-storefront-display text-lg font-bold tracking-tight text-content sm:block">{{ branding.name }}</span>
         </RouterLink>
 
         <!-- Поиск: на витрине ищут событие, а не раздел -->

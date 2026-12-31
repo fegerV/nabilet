@@ -167,17 +167,17 @@ function eventTimeZone(event: { timezone?: string | null; sessions?: Array<{ tim
             aria-hidden="true"
           />
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-sm font-semibold text-content">{{ event.title }}</span>
-            <span class="mt-0.5 block truncate text-xs text-muted">
+            <span class="block break-words font-storefront-display text-[1rem] font-bold leading-snug text-content sm:text-[1.125rem]">{{ event.title }}</span>
+            <span class="mt-0.5 block truncate text-[0.8125rem] text-muted sm:text-[0.875rem]">
               {{ catalog.venueName(event) }}<template v-if="catalog.venueCity(event)"> · {{ catalog.venueCity(event) }}</template>
             </span>
-            <span v-if="sessionStartsAt(event)" class="mt-0.5 block text-xs text-subtle">
+            <span v-if="sessionStartsAt(event)" class="mt-0.5 block text-[0.8125rem] text-muted sm:text-[0.875rem]">
               {{ dateFull(sessionStartsAt(event), eventTimeZone(event)) }} · {{ time(sessionStartsAt(event), eventTimeZone(event)) }}
             </span>
           </span>
           <span class="flex-none text-right">
             <span class="block text-2xs uppercase tracking-wide text-subtle">от</span>
-            <span class="block text-sm font-semibold tabular-nums text-content">{{ money(catalog.priceFrom(event)) }}</span>
+            <span class="block text-[1.0625rem] font-bold tabular-nums text-content">{{ money(catalog.priceFrom(event)) }}</span>
           </span>
         </button>
       </li>
